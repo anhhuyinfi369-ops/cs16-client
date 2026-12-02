@@ -72,6 +72,10 @@ public:
 	virtual void CalculateYawBlend(entity_state_t *pplayer);
 	virtual void CalculatePitchBlend(entity_state_t *pplayer);
 
+	// first person: the engine does not draw the local player, so draw the shadow and
+	// the lower body (cl_legs) ourselves. Called from HUD_DrawNormalTriangles.
+	void StudioDrawLocalBody(void);
+
 private:
 	void SavePlayerState(entity_state_t *pplayer);
 	void SetupClientAnimation(entity_state_t *pplayer);
@@ -81,6 +85,8 @@ private:
 private:
 	int m_nPlayerGaitSequences[MAX_CLIENTS];
 	bool m_bLocal;
+	cl_entity_t *m_pForcedEntity;
+	void StudioDrawLegs(entity_state_t *pplayer, cl_entity_t *lp);
 };
 
 extern CGameStudioModelRenderer g_StudioRenderer;

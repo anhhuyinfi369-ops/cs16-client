@@ -82,6 +82,18 @@ cvar_t	*cl_waterdist;
 cvar_t	*cl_chasedist;
 cvar_t	*cl_weaponlag;
 cvar_t	*cl_quakeguns;
+cvar_t	*cl_vm_x;
+cvar_t	*cl_vm_y;
+cvar_t	*cl_vm_z;
+// CS:GO style view model motion, filled by V_CalcViewModelMotion and applied in
+// CStudioModelRenderer::StudioSetUpTransform (in the model's own axes)
+float g_vmMotionOfs[3];   // forward, right, up (world units)
+float g_vmMotionAng[3];   // pitch, yaw, roll (degrees)
+cvar_t	*cl_vm_bob;        // 1 = figure-8 walking bob
+cvar_t	*cl_vm_bob_scale;
+cvar_t	*cl_vm_sway;       // 1 = sway when turning the view (swipe)
+cvar_t	*cl_vm_sway_scale;
+cvar_t	*cl_vm_alpha;   // view model opacity 0..255 (used by StudioModelRenderer.cpp)
 
 // These cvars are not registered (so users can't cheat), so set the ->value field directly
 // Register these cvars in V_Init() if needed for easy tweaking
@@ -620,6 +632,119 @@ void V_CalcQuakeGuns()
 
 
 //==========================
+// V_CalcViewModelMotion
+// Figure-8 bob while moving (side-to-side at half the frequency of the
+// up-down motion) and a smooth sway that lags behind view rotation.
+//==========================
+static inline float V_AngleDelta( float a, float b )
+{
+	float d = a - b;
+
+	while( d > 180.0f ) d -= 360.0f;
+	while( d < -180.0f ) d += 360.0f;
+
+	return d;
+}
+
+static void V_CalcViewModelMotion( ref_params_t *pparams )
+{
+	static float phase = 0.0f, intensity = 0.0f;
+	static float swayRight = 0.0f, swayUp = 0.0f, swayRoll = 0.0f, swayPitch = 0.0f;
+	static float lastYaw = 0.0f, lastPitch = 0.0f;
+	static bool haveLast = false;
+
+	const float dt = pparams->frametime;
+
+	if( dt <= 0.0f ) // paused: keep what we had
+		return;
+
+	const float yaw = pparams->cl_viewangles[YAW];
+	const float pitch = pparams->cl_viewangles[PITCH];
+
+	if( !haveLast || dt > 0.25f || pparams->health <= 0 )
+	{
+		haveLast = true;
+		lastYaw = yaw;
+		lastPitch = pitch;
+		intensity = swayRight = swayUp = swayRoll = swayPitch = 0.0f;
+
+		for( int i = 0; i < 3; i++ )
+			g_vmMotionOfs[i] = g_vmMotionAng[i] = 0.0f;
+
+		return;
+	}
+
+	float ofsRight = 0.0f, ofsUp = 0.0f, ofsFwd = 0.0f, angRoll = 0.0f, angPitch = 0.0f;
+	const float blend = fminf( 1.0f, dt * 10.0f );
+
+	// ---- figure-8 bob ----
+	if( cl_vm_bob && cl_vm_bob->value != 0.0f )
+	{
+		const float speed = sqrtf( pparams->simvel[0] * pparams->simvel[0] + pparams->simvel[1] * pparams->simvel[1] );
+		const float ratio = fminf( speed / 250.0f, 1.2f );
+		const float target = ( pparams->onground != -1 ) ? ratio : 0.0f;
+		const float scale = cl_vm_bob_scale ? cl_vm_bob_scale->value : 1.0f;
+
+		intensity += ( target - intensity ) * fminf( 1.0f, dt * 6.0f );
+
+		if( speed > 5.0f )
+			phase += 2.0f * (float)M_PI * ( speed / 160.0f ) * dt; // one full figure-8 per two steps
+
+		if( phase > 2.0f * (float)M_PI * 100.0f )
+			phase -= 2.0f * (float)M_PI * 100.0f;
+
+		const float s1 = sinf( phase );
+		const float s2 = sinf( 2.0f * phase );
+
+		ofsRight += s1 * 0.60f * intensity * scale;
+		ofsUp += s2 * 0.35f * intensity * scale;
+		ofsFwd += cosf( 2.0f * phase ) * 0.10f * intensity * scale;
+		angRoll += s1 * 0.9f * intensity * scale;
+		angPitch += s2 * 0.5f * intensity * scale;
+	}
+	else
+	{
+		intensity = 0.0f;
+	}
+
+	// ---- sway when the view turns ----
+	if( cl_vm_sway && cl_vm_sway->value != 0.0f )
+	{
+		const float scale = cl_vm_sway_scale ? cl_vm_sway_scale->value : 1.0f;
+		float yawRate = V_AngleDelta( yaw, lastYaw ) / dt;
+		float pitchRate = V_AngleDelta( pitch, lastPitch ) / dt;
+
+		yawRate = fmaxf( -600.0f, fminf( 600.0f, yawRate ) );
+		pitchRate = fmaxf( -600.0f, fminf( 600.0f, pitchRate ) );
+
+		// the gun lags behind: it moves against the turn, then eases back to rest
+		swayRight += ( yawRate * 0.0040f - swayRight ) * blend;
+		swayUp += ( pitchRate * 0.0030f - swayUp ) * blend;
+		swayRoll += ( yawRate * 0.0100f - swayRoll ) * blend;
+		swayPitch += ( pitchRate * 0.0080f - swayPitch ) * blend;
+
+		ofsRight += swayRight * scale;
+		ofsUp += swayUp * scale;
+		angRoll += swayRoll * scale;
+		angPitch += swayPitch * scale;
+	}
+	else
+	{
+		swayRight = swayUp = swayRoll = swayPitch = 0.0f;
+	}
+
+	lastYaw = yaw;
+	lastPitch = pitch;
+
+	g_vmMotionOfs[0] = ofsFwd;
+	g_vmMotionOfs[1] = ofsRight;
+	g_vmMotionOfs[2] = ofsUp;
+	g_vmMotionAng[0] = angPitch;
+	g_vmMotionAng[1] = 0.0f;
+	g_vmMotionAng[2] = angRoll;
+}
+
+//==========================
 // V_CalcViewModelLag
 //==========================
 void V_CalcViewModelLag( ref_params_t *pparams, Vector &origin, Vector &angles )
@@ -954,6 +1079,7 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
 
 	V_CalcQuakeGuns();
 	V_CalcViewModelLag( pparams, view->origin, view->angles );
+	V_CalcViewModelMotion( pparams );
 
 	// Smooth out whole view in multiplayer when on trains, lifts
 	if ( cl_vsmoothing && cl_vsmoothing->value && ( pparams->smoothing && ( pparams->maxclients > 1 ) ) )
@@ -1890,4 +2016,14 @@ void V_Init (void)
 
 	cl_quakeguns		= gEngfuncs.pfnRegisterVariable( "cl_quakeguns", "0", FCVAR_ARCHIVE );
 	cl_weaponlag		= gEngfuncs.pfnRegisterVariable( "cl_weaponlag", "0", FCVAR_ARCHIVE );
+
+	// view model offset, applied in StudioSetUpTransform: x forward (- closer), y right, z up
+	cl_vm_x				= gEngfuncs.pfnRegisterVariable( "cl_vm_x", "0", FCVAR_ARCHIVE );
+	cl_vm_y				= gEngfuncs.pfnRegisterVariable( "cl_vm_y", "0", FCVAR_ARCHIVE );
+	cl_vm_z				= gEngfuncs.pfnRegisterVariable( "cl_vm_z", "0", FCVAR_ARCHIVE );
+	cl_vm_alpha			= gEngfuncs.pfnRegisterVariable( "cl_vm_alpha", "255", FCVAR_ARCHIVE );
+	cl_vm_bob			= gEngfuncs.pfnRegisterVariable( "cl_vm_bob", "1", FCVAR_ARCHIVE );
+	cl_vm_bob_scale		= gEngfuncs.pfnRegisterVariable( "cl_vm_bob_scale", "1", FCVAR_ARCHIVE );
+	cl_vm_sway			= gEngfuncs.pfnRegisterVariable( "cl_vm_sway", "1", FCVAR_ARCHIVE );
+	cl_vm_sway_scale	= gEngfuncs.pfnRegisterVariable( "cl_vm_sway_scale", "1", FCVAR_ARCHIVE );
 }

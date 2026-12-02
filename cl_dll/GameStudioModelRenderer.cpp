@@ -39,6 +39,7 @@
 #include "pm_defs.h"
 #include "camera.h"
 #include "eventscripts.h"
+#include "ragdoll.h"
 
 #define ANIM_WALK_SEQUENCE 3
 #define ANIM_JUMP_SEQUENCE 6
@@ -80,6 +81,7 @@ static client_anim_state_t g_clientstate;
 CGameStudioModelRenderer::CGameStudioModelRenderer(void)
 {
 	m_bLocal = false;
+	m_pForcedEntity = NULL;
 }
 
 mstudioanim_t *CGameStudioModelRenderer::LookupAnimation(mstudioseqdesc_t *pseqdesc, int index)
@@ -766,7 +768,7 @@ int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplaye
 
 	m_pplayer = pplayer;
 
-	if (m_bLocal && IEngineStudio.GetCurrentEntity() == gEngfuncs.GetLocalPlayer())
+	if (m_bLocal && (m_pForcedEntity ? m_pForcedEntity : IEngineStudio.GetCurrentEntity()) == gEngfuncs.GetLocalPlayer())
 		isLocalPlayer = true;
 
 	if (isLocalPlayer)
@@ -780,7 +782,11 @@ int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplaye
 	if (isLocalPlayer)
 		RestorePlayerState(pplayer);
 
-	if( m_pCvarShadows->value != 0.0f )
+	if( m_pCvarShadows->value >= 2.0f )
+	{
+		StudioDrawPlanarShadow( pplayer );
+	}
+	else if( m_pCvarShadows->value != 0.0f )
 	{
 		Vector chestpos;
 
@@ -821,7 +827,7 @@ bool WeaponHasAttachments(entity_state_t *pplayer)
 
 int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplayer)
 {
-	m_pCurrentEntity = IEngineStudio.GetCurrentEntity();
+	m_pCurrentEntity = m_pForcedEntity ? m_pForcedEntity : IEngineStudio.GetCurrentEntity();
 
 	IEngineStudio.GetTimes(&m_nFrameCount, &m_clTime, &m_clOldTime);
 	IEngineStudio.GetViewInfo(m_vRenderOrigin, m_vUp, m_vRight, m_vNormal);
@@ -937,6 +943,13 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 	m_pPlayerInfo = IEngineStudio.PlayerInfo(m_nPlayerIndex);
 
 	StudioSetupBones();
+
+	// dying: no death animation, the body turns into a ragdoll at once
+	if (StudioIsDeathSequence(pplayer->sequence) || Ragdoll_HasPlayer(m_pCurrentEntity, m_clTime))
+		StudioRagdoll(pplayer->number);
+	else
+		StudioRagdollRelease();
+
 	StudioSaveBones();
 
 	m_pPlayerInfo->renderframe = m_nFrameCount;
@@ -1077,6 +1090,272 @@ void CGameStudioModelRenderer::StudioFxTransform(cl_entity_t *ent, float transfo
 
 		break;
 	}
+	}
+}
+
+// ---- first person: shadow and lower body of the local player ----
+//   cl_legs        - 0/1 draw the legs in first person (default 1)
+//   cl_legs_offset - how far the body is moved back, units (default 8)
+static bool LegNameHas(const char *name, const char *part)
+{
+	char low[40];
+	int i = 0;
+
+	for (; name[i] && i < 39; i++)
+		low[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
+
+	low[i] = 0;
+	return strstr(low, part) != NULL;
+}
+
+void CGameStudioModelRenderer::StudioDrawLocalBody(void)
+{
+	static cvar_t *pLegs = NULL;
+
+	if (!pLegs)
+	{
+		pLegs = CVAR_CREATE("cl_legs", "1", FCVAR_ARCHIVE);
+		CVAR_CREATE("cl_legs_offset", "10", FCVAR_ARCHIVE);
+		CVAR_CREATE("cl_legs_body", "1", FCVAR_ARCHIVE);
+	}
+
+	if (!g_iXash || !IEngineStudio.IsHardware() || !m_pCvarShadows)
+		return;
+
+	// third person and spectating: the engine draws the player itself
+	if (CL_IsThirdPerson() || g_iUser1)
+		return;
+
+	const bool wantLegs = pLegs->value > 0.0f;
+	const bool wantShadow = m_pCvarShadows->value >= 2.0f;
+
+	if (!wantLegs && !wantShadow)
+		return;
+
+	cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
+
+	if (!lp || !lp->model || lp->index <= 0 || gHUD.m_Health.m_iHealth <= 0)
+		return;
+
+	entity_state_t *st = IEngineStudio.GetPlayerState(lp->index - 1);
+
+	if (!st)
+		return;
+
+	entity_state_t state = *st;
+	state.number = lp->index;
+
+	// The view pitch drives the "aim up/down" pose of the torso. Looking down would bend the
+	// whole body over, so the body is posed as if looking straight ahead.
+	const float savedAng = lp->angles[0], savedCur = lp->curstate.angles[0], savedPrev = lp->latched.prevangles[0];
+	const unsigned char savedBlend = lp->curstate.blending[1];
+
+	lp->angles[0] = 0.0f;
+	lp->curstate.angles[0] = 0.0f;
+	lp->latched.prevangles[0] = 0.0f;
+	state.angles[0] = 0.0f;
+
+	m_pForcedEntity = lp;
+	const int ok = StudioDrawPlayer(0, &state); // bones only (no STUDIO_RENDER), plus the shadow
+	m_pForcedEntity = NULL;
+
+	lp->angles[0] = savedAng;
+	lp->curstate.angles[0] = savedCur;
+	lp->latched.prevangles[0] = savedPrev;
+	lp->curstate.blending[1] = savedBlend;
+
+	if (ok && wantLegs)
+		StudioDrawLegs(&state, lp);
+}
+
+void CGameStudioModelRenderer::StudioDrawLegs(entity_state_t *pplayer, cl_entity_t *lp)
+{
+	static cvar_t *pOfs = NULL;
+	studiohdr_t *hdr = m_pStudioHeader;
+
+	if (!pOfs)
+		pOfs = gEngfuncs.pfnGetCvarPointer("cl_legs_offset");
+
+	if (!hdr || hdr->numbodyparts == 0 || m_nCachedBones < hdr->numbones || hdr->numbones > MAXSTUDIOBONES)
+		return;
+
+	// which bones belong to the lower body: pelvis, belly and everything below the thighs
+	static cvar_t *pBody = NULL;
+
+	if (!pBody)
+		pBody = gEngfuncs.pfnGetCvarPointer("cl_legs_body");
+
+	const int bodyLevel = pBody ? (int)pBody->value : 1;
+	bool chain[MAXSTUDIOBONES], leg[MAXSTUDIOBONES];
+	mstudiobone_t *pbones = (mstudiobone_t *)((byte *)hdr + hdr->boneindex);
+
+	for (int i = 0; i < hdr->numbones; i++)
+	{
+		const int p = pbones[i].parent;
+
+		chain[i] = LegNameHas(pbones[i].name, "thigh") || (p >= 0 && chain[p]);
+		leg[i] = chain[i] || LegNameHas(pbones[i].name, "pelvis");
+
+		// the belly: cl_legs_body 1 adds the lower spine, 2 the whole spine (chest)
+		if (bodyLevel >= 1 && LegNameHas(pbones[i].name, "spine"))
+		{
+			const bool upper = LegNameHas(pbones[i].name, "spine2") || LegNameHas(pbones[i].name, "spine3");
+
+			if (!upper || bodyLevel >= 2)
+				leg[i] = true;
+		}
+	}
+
+	mstudiotexture_t *ptex = hdr->textureindex ? (mstudiotexture_t *)((byte *)hdr + hdr->textureindex) : NULL;
+	const short *pskinref = hdr->skinindex ? (const short *)((const byte *)hdr + hdr->skinindex) : NULL;
+
+	// light at the player's feet
+	float light[3] = { 1.0f, 1.0f, 1.0f };
+	Vector org = lp->origin;
+
+	gEngfuncs.pTriAPI->LightAtPoint(org, light);
+
+	float mx = max(light[0], max(light[1], light[2]));
+
+	if (mx > 1.5f)
+	{
+		light[0] /= 255.0f; light[1] /= 255.0f; light[2] /= 255.0f;
+	}
+
+	for (int i = 0; i < 3; i++)
+		light[i] = max(0.25f, min(1.0f, light[i]));
+
+	// body moved back along the view direction so the thighs are not in the camera
+	const float yaw = lp->angles[1] * (M_PI / 180.0f);
+	const float back = pOfs ? pOfs->value : 8.0f;
+	const Vector shift = Vector(-cos(yaw) * back, -sin(yaw) * back, 0.0f);
+
+	static Vector world[4096];
+
+	gEngfuncs.pTriAPI->RenderMode(kRenderNormal);
+	gEngfuncs.pTriAPI->CullFace(TRI_NONE);
+
+	mstudiobodyparts_t *pbodyparts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+
+	for (int bp = 0; bp < hdr->numbodyparts; bp++)
+	{
+		if (pbodyparts[bp].nummodels <= 0 || pbodyparts[bp].base <= 0)
+			continue;
+
+		const int sel = (pplayer->body / pbodyparts[bp].base) % pbodyparts[bp].nummodels;
+		mstudiomodel_t *psub = (mstudiomodel_t *)((byte *)hdr + pbodyparts[bp].modelindex) + sel;
+
+		if (psub->numverts <= 0 || psub->numverts > 4096)
+			continue;
+
+		const byte *pvertbone = (const byte *)hdr + psub->vertinfoindex;
+		const vec3_t *pverts = (const vec3_t *)((const byte *)hdr + psub->vertindex);
+
+		for (int v = 0; v < psub->numverts; v++)
+		{
+			Vector w;
+			const int bone = pvertbone[v];
+
+			if (bone >= hdr->numbones)
+			{
+				world[v] = Vector(0.0f, 0.0f, 0.0f);
+				continue;
+			}
+
+			VectorTransform(pverts[v], m_rgCachedBoneTransform[bone], w);
+			world[v] = w + shift;
+		}
+
+		mstudiomesh_t *pmesh = (mstudiomesh_t *)((byte *)hdr + psub->meshindex);
+
+		for (int m = 0; m < psub->nummesh; m++, pmesh++)
+		{
+			float sscale = 1.0f / 256.0f, tscale = 1.0f / 256.0f;
+			unsigned int texnum = gHUD.m_WhiteTex;
+
+			if (ptex && pskinref)
+			{
+				mstudiotexture_t *pt = &ptex[pskinref[pmesh->skinref]];
+
+				if (pt->width > 0 && pt->height > 0 && pt->index > 0)
+				{
+					sscale = 1.0f / pt->width;
+					tscale = 1.0f / pt->height;
+					texnum = pt->index;
+				}
+			}
+
+			gRenderAPI.GL_Bind(0, texnum);
+			gEngfuncs.pTriAPI->Color4f(light[0], light[1], light[2], 1.0f);
+			gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+
+			const short *ptricmds = (const short *)((const byte *)hdr + pmesh->triindex);
+			int count;
+
+			while ((count = *(ptricmds++)) != 0)
+			{
+				const bool fan = count < 0;
+
+				if (fan)
+					count = -count;
+
+				const short *first = ptricmds, *p1 = NULL, *p2 = NULL;
+
+				for (int k = 0; k < count; k++, ptricmds += 4)
+				{
+					if (k == 0)
+					{
+						p1 = ptricmds;
+						continue;
+					}
+
+					if (k == 1)
+					{
+						p2 = ptricmds;
+						continue;
+					}
+
+					const short *a, *b, *c = ptricmds;
+
+					if (fan)
+					{
+						a = first; b = p2;
+						p2 = c;
+					}
+					else
+					{
+						a = p1; b = p2;
+						p1 = p2;
+						p2 = c;
+					}
+
+					const short *tri[3] = { a, b, c };
+					bool draw = true;
+
+					for (int t = 0; t < 3; t++)
+					{
+						const int idx = tri[t][0];
+
+						if (idx < 0 || idx >= psub->numverts || pvertbone[idx] >= hdr->numbones || !leg[pvertbone[idx]])
+						{
+							draw = false;
+							break;
+						}
+					}
+
+					if (!draw)
+						continue;
+
+					for (int t = 0; t < 3; t++)
+					{
+						gEngfuncs.pTriAPI->TexCoord2f(tri[t][2] * sscale, tri[t][3] * tscale);
+						gEngfuncs.pTriAPI->Vertex3fv(world[tri[t][0]]);
+					}
+				}
+			}
+
+			gEngfuncs.pTriAPI->End();
+		}
 	}
 }
 

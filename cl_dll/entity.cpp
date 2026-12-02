@@ -26,6 +26,7 @@
 #include "ev_hldm.h"
 #include "particleman.h"
 #include "particleman_internal.h"
+#include "ragdoll.h"
 
 extern vec3_t v_origin;
 
@@ -39,6 +40,8 @@ HUD_AddEntity
 */
 int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname )
 {
+	Ragdoll_NoteEntity( ent, modelname );
+
 	switch ( type )
 	{
 	case ET_NORMAL:

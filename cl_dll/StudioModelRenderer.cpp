@@ -41,10 +41,43 @@
 #include "pm_defs.h"
 
 #include "com_weapons.h"
+#include "ragdoll.h"
 
 extern CGameStudioModelRenderer g_StudioRenderer;
 extern engine_studio_api_t IEngineStudio;
 typedef struct pmtrace_s pmtrace_t;
+
+// ---- view model hands: file naming and console commands ----
+// index 0 -> models/hand/v_hand.mdl, index N -> models/hand/v_hand_N.mdl
+#define VIEWHAND_DIR "models/hand/"
+#define VIEWHAND_MAX 20 // highest index tried by viewhand_next / viewhand_prev / viewhand_list
+
+static void ViewHandPath(int index, char *out, size_t size)
+{
+	if( index <= 0 )
+		snprintf( out, size, VIEWHAND_DIR "v_hand.mdl" );
+	else
+		snprintf( out, size, VIEWHAND_DIR "v_hand_%d.mdl", index );
+}
+
+static bool ViewHandFileExists(int index)
+{
+	char path[64];
+
+	ViewHandPath( index, path, sizeof( path ) );
+
+	byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+
+	if( !file )
+		return false;
+
+	gEngfuncs.COM_FreeFile( file );
+	return true;
+}
+
+static void Cmd_ViewHandNext(void) { g_StudioRenderer.ViewHandCycle( 1 ); }
+static void Cmd_ViewHandPrev(void) { g_StudioRenderer.ViewHandCycle( -1 ); }
+static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 
 void CStudioModelRenderer::Init(void)
 {
@@ -52,6 +85,18 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarDeveloper = IEngineStudio.GetCvar("developer");
 	m_pCvarDrawEntities = IEngineStudio.GetCvar("r_drawentities");
 	m_pCvarShadows = CVAR_CREATE("cl_shadows", "1", FCVAR_ARCHIVE );
+
+	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
+
+	static bool bViewHandCmds = false;
+
+	if( !bViewHandCmds )
+	{
+		bViewHandCmds = true;
+		gEngfuncs.pfnAddCommand( "viewhand_next", Cmd_ViewHandNext );
+		gEngfuncs.pfnAddCommand( "viewhand_prev", Cmd_ViewHandPrev );
+		gEngfuncs.pfnAddCommand( "viewhand_list", Cmd_ViewHandList );
+	}
 #ifndef NDEBUG
 	m_pCvarDebug = CVAR_CREATE( "r_smr_debug", "0", 0 );
 #endif
@@ -86,6 +131,10 @@ CStudioModelRenderer::CStudioModelRenderer(void)
 	m_pPlayerInfo = NULL;
 	m_pRenderModel = NULL;
 	m_iShadowSprite = 0;
+	m_pCvarViewHand = NULL;
+	m_pHandModel = NULL;
+	m_szHandName[0] = 0;
+	m_szHandLevel[0] = 0;
 }
 
 CStudioModelRenderer::~CStudioModelRenderer(void)
@@ -368,6 +417,9 @@ void CStudioModelRenderer::StudioPlayerBlend(mstudioseqdesc_t *pseqdesc, int *pB
 	}
 }
 
+extern float g_vmMotionOfs[3];
+extern float g_vmMotionAng[3];
+
 void CStudioModelRenderer::StudioSetUpTransform(int trivial_accept)
 {
 	int i;
@@ -386,6 +438,15 @@ void CStudioModelRenderer::StudioSetUpTransform(int trivial_accept)
 	}
 
 	angles[PITCH] = -angles[PITCH];
+
+	// CS:GO style bob / sway (see V_CalcViewModelMotion in view.cpp)
+	if (m_pCurrentEntity == gEngfuncs.GetViewModel())
+	{
+		angles[PITCH] += g_vmMotionAng[0];
+		angles[YAW] += g_vmMotionAng[1];
+		angles[ROLL] += g_vmMotionAng[2];
+	}
+
 	AngleMatrix(angles, (*m_protationmatrix));
 
 	if (!IEngineStudio.IsHardware())
@@ -410,6 +471,34 @@ void CStudioModelRenderer::StudioSetUpTransform(int trivial_accept)
 				(*m_paliastransform)[0][i] *= m_fSoftwareXScale * (1.0 / (ZISCALE * 0x10000));
 				(*m_paliastransform)[1][i] *= m_fSoftwareYScale * (1.0 / (ZISCALE * 0x10000));
 				(*m_paliastransform)[2][i] *= 1.0 / (ZISCALE * 0x10000);
+			}
+		}
+	}
+
+	// user offset of the view model, in the model's own axes
+	// (x = forward, y = right, z = up), so it follows the gun when you look up/down
+	if (m_pCurrentEntity == gEngfuncs.GetViewModel())
+	{
+		static cvar_t *vmx = NULL, *vmy = NULL, *vmz = NULL;
+
+		if (!vmx)
+		{
+			vmx = gEngfuncs.pfnGetCvarPointer("cl_vm_x");
+			vmy = gEngfuncs.pfnGetCvarPointer("cl_vm_y");
+			vmz = gEngfuncs.pfnGetCvarPointer("cl_vm_z");
+		}
+
+		if (vmx && vmy && vmz)
+		{
+			const float ox = vmx->value + g_vmMotionOfs[0];
+			const float oy = -( vmy->value + g_vmMotionOfs[1] ); // model Y axis points left
+			const float oz = vmz->value + g_vmMotionOfs[2];
+
+			for (i = 0; i < 3; i++)
+			{
+				modelpos[i] += ox * (*m_protationmatrix)[i][0]
+							 + oy * (*m_protationmatrix)[i][1]
+							 + oz * (*m_protationmatrix)[i][2];
 			}
 		}
 	}
@@ -737,6 +826,66 @@ void CStudioModelRenderer::StudioSetupBones(void)
 	}
 }
 
+// the sequences CS player models use when dying (activity DIESIMPLE..DIEVIOLENT, or by name)
+bool CStudioModelRenderer::StudioIsDeathSequence(int seq)
+{
+	if (!m_pStudioHeader || seq < 0 || seq >= m_pStudioHeader->numseq)
+		return false;
+
+	mstudioseqdesc_t *pseq = (mstudioseqdesc_t *)((byte *)m_pStudioHeader + m_pStudioHeader->seqindex) + seq;
+
+	if (pseq->activity >= 36 && pseq->activity <= 39)
+		return true;
+
+	static const char *names[] = { "death", "die", "head", "gutshot", "chest", "left", "right", "back", "forward" };
+
+	char low[32];
+	int i = 0;
+
+	for (; pseq->label[i] && i < 31; i++)
+		low[i] = (pseq->label[i] >= 'A' && pseq->label[i] <= 'Z') ? pseq->label[i] + 32 : pseq->label[i];
+
+	low[i] = 0;
+
+	for (int n = 0; n < 9; n++)
+	{
+		if (n < 2)
+		{
+			if (strncmp(low, names[n], strlen(names[n])) == 0)
+				return true;
+		}
+		else if (strcmp(low, names[n]) == 0)
+			return true;
+	}
+
+	return false;
+}
+
+void CStudioModelRenderer::StudioRagdollRelease(void)
+{
+	Ragdoll_Release(m_pCurrentEntity);
+}
+
+// playerNum > 0: the entity is a player that is playing a death animation: the ragdoll starts
+// right when he dies. playerNum == 0: a corpse entity; it takes over the ragdoll of the player
+// that died at the same place (or starts a new one when that player was never drawn).
+// The physics are in ragdoll.cpp.
+void CStudioModelRenderer::StudioRagdoll(int playerNum)
+{
+	cl_entity_t *ent = m_pCurrentEntity;
+
+	if (!g_iXash || !ent || !m_pRenderModel || !m_pStudioHeader)
+		return;
+
+	const bool isPlayer = playerNum > 0;
+
+	// corpses are temporary entities (index 0) that use a player model
+	if (!isPlayer && (ent->index != 0 || strncmp(m_pRenderModel->name, "models/player/", 14) != 0))
+		return;
+
+	Ragdoll_Process(ent, isPlayer, m_pStudioHeader, m_pbonetransform, m_plighttransform, m_clTime, m_nFrameCount);
+}
+
 void CStudioModelRenderer::StudioSaveBones(void)
 {
 	int i;
@@ -831,6 +980,217 @@ void CStudioModelRenderer::StudioMergeBones(model_t *pSubModel)
 	}
 }
 
+// Returns the hand model selected by cl_viewhand, or NULL when it's off (-1) or can't be loaded.
+// The lookup is cached, so a missing file is not searched for on every frame.
+model_t *CStudioModelRenderer::StudioGetViewHandModel(void)
+{
+	const int index = m_pCvarViewHand ? (int)m_pCvarViewHand->value : -1;
+
+	if( index < 0 )
+	{
+		m_pHandModel = NULL;
+		m_szHandName[0] = 0;
+		return NULL;
+	}
+
+	char name[64];
+	ViewHandPath( index, name, sizeof( name ) );
+
+	const char *level = gEngfuncs.pfnGetLevelName();
+
+	if( !level )
+		level = "";
+
+	if( strcmp( name, m_szHandName ) != 0 || strcmp( level, m_szHandLevel ) != 0 )
+	{
+		strncpy( m_szHandName, name, sizeof( m_szHandName ) - 1 );
+		m_szHandName[sizeof( m_szHandName ) - 1] = 0;
+		strncpy( m_szHandLevel, level, sizeof( m_szHandLevel ) - 1 );
+		m_szHandLevel[sizeof( m_szHandLevel ) - 1] = 0;
+
+		m_pHandModel = (model_t *)IEngineStudio.Mod_ForName( name, 0 ); // 0 = don't crash if missing
+
+		if( m_pHandModel && m_pHandModel->type != mod_studio )
+			m_pHandModel = NULL;
+
+		// stay quiet about the default hand: it's fine if that file doesn't exist
+		if( !m_pHandModel && index != 0 )
+			gEngfuncs.Con_Printf( "cl_viewhand: can't load %s\n", name );
+	}
+
+	return m_pHandModel;
+}
+
+// viewhand_next / viewhand_prev: go to the next/previous hand that exists, wrapping around.
+// Index -1 (off) is part of the cycle, so you can also switch the hands off.
+void CStudioModelRenderer::ViewHandCycle(int dir)
+{
+	int current = m_pCvarViewHand ? (int)m_pCvarViewHand->value : -1;
+	const int count = VIEWHAND_MAX + 2; // -1 .. VIEWHAND_MAX
+
+	if( current < -1 || current > VIEWHAND_MAX )
+		current = -1;
+
+	for( int step = 1; step <= count; step++ )
+	{
+		int candidate = ( ( current + 1 + dir * step ) % count + count ) % count - 1;
+
+		if( candidate == -1 || ViewHandFileExists( candidate ) )
+		{
+			gEngfuncs.Cvar_SetValue( "cl_viewhand", (float)candidate );
+
+			if( candidate == -1 )
+			{
+				gEngfuncs.Con_Printf( "Hands: off\n" );
+			}
+			else
+			{
+				char path[64];
+				ViewHandPath( candidate, path, sizeof( path ) );
+				gEngfuncs.Con_Printf( "Hands: %d (%s)\n", candidate, path );
+			}
+
+			return;
+		}
+	}
+}
+
+// viewhand_list: print every hand model that was found
+void CStudioModelRenderer::ViewHandList(void)
+{
+	const int current = m_pCvarViewHand ? (int)m_pCvarViewHand->value : -1;
+	int found = 0;
+
+	for( int i = 0; i <= VIEWHAND_MAX; i++ )
+	{
+		if( !ViewHandFileExists( i ) )
+			continue;
+
+		char path[64];
+		ViewHandPath( i, path, sizeof( path ) );
+		gEngfuncs.Con_Printf( "%s %d: %s\n", i == current ? "*" : " ", i, path );
+		found++;
+	}
+
+	if( !found )
+		gEngfuncs.Con_Printf( "No hand models found in " VIEWHAND_DIR "\n" );
+
+	gEngfuncs.Con_Printf( "Use: cl_viewhand <number>  (-1 = off), viewhand_next, viewhand_prev\n" );
+}
+
+// Fills the bone transforms of the hand model: every bone that also exists in the
+// weapon model (same name) takes the weapon's animated transform. Bones that only
+// the hand model has are posed with frame 0 of its first sequence.
+// m_pStudioHeader must already point to the hand model.
+void CStudioModelRenderer::StudioMergeBonesFromWeapon(model_t *pHandModel)
+{
+	static float pos[MAXSTUDIOBONES][3];
+	static vec4_t q[MAXSTUDIOBONES];
+	float bonematrix[3][4];
+
+	mstudiobone_t *pbones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	mstudioseqdesc_t *pseqdesc = (mstudioseqdesc_t *)((byte *)m_pStudioHeader + m_pStudioHeader->seqindex);
+	mstudioanim_t *panim = StudioGetAnim( pHandModel, pseqdesc );
+
+	StudioCalcRotations( pos, q, pseqdesc, panim, 0.0 );
+
+	for( int i = 0; i < m_pStudioHeader->numbones; i++ )
+	{
+		int j;
+
+		for( j = 0; j < m_nCachedBones; j++ )
+		{
+			if( stricmp( pbones[i].name, m_nCachedBoneNames[j] ) == 0 )
+			{
+				MatrixCopy( m_rgCachedBoneTransform[j], (*m_pbonetransform)[i] );
+				MatrixCopy( m_rgCachedLightTransform[j], (*m_plighttransform)[i] );
+				break;
+			}
+		}
+
+		if( j < m_nCachedBones )
+			continue;
+
+		QuaternionMatrix( q[i], bonematrix );
+
+		bonematrix[0][3] = pos[i][0];
+		bonematrix[1][3] = pos[i][1];
+		bonematrix[2][3] = pos[i][2];
+
+		if( pbones[i].parent == -1 )
+		{
+			if( IEngineStudio.IsHardware() )
+			{
+				ConcatTransforms( (*m_protationmatrix), bonematrix, (*m_pbonetransform)[i] );
+				MatrixCopy( (*m_pbonetransform)[i], (*m_plighttransform)[i] );
+			}
+			else
+			{
+				ConcatTransforms( (*m_paliastransform), bonematrix, (*m_pbonetransform)[i] );
+				ConcatTransforms( (*m_protationmatrix), bonematrix, (*m_plighttransform)[i] );
+			}
+		}
+		else
+		{
+			ConcatTransforms( (*m_pbonetransform)[pbones[i].parent], bonematrix, (*m_pbonetransform)[i] );
+			ConcatTransforms( (*m_plighttransform)[pbones[i].parent], bonematrix, (*m_plighttransform)[i] );
+		}
+	}
+}
+
+// Draws the hand model over the weapon view model that was just rendered.
+void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
+{
+	model_t *pHandModel = StudioGetViewHandModel();
+
+	if( !pHandModel )
+		return;
+
+	studiohdr_t *pHandHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata( pHandModel );
+
+	if( !pHandHeader || pHandHeader->numbodyparts == 0 || pHandHeader->numseq == 0 || m_nCachedBones == 0 )
+		return;
+
+	// Only draw hands on weapons that share the arm skeleton. Weapons that don't (for
+	// example the stock CS models, which already have their own arms) would get the
+	// hands posed at rest in the wrong place, so they are skipped.
+	{
+		mstudiobone_t *pHandBones = (mstudiobone_t *)((byte *)pHandHeader + pHandHeader->boneindex);
+		int matched = 0;
+
+		for( int i = 0; i < pHandHeader->numbones; i++ )
+		{
+			for( int j = 0; j < m_nCachedBones; j++ )
+			{
+				if( stricmp( pHandBones[i].name, m_nCachedBoneNames[j] ) == 0 )
+				{
+					matched++;
+					break;
+				}
+			}
+		}
+
+		if( matched * 2 < pHandHeader->numbones ) // less than half of the hand bones found in the weapon
+			return;
+	}
+
+	model_t *pWeaponModel = m_pRenderModel;
+	studiohdr_t *pWeaponHeader = m_pStudioHeader;
+
+	m_pRenderModel = pHandModel;
+	m_pStudioHeader = pHandHeader;
+	IEngineStudio.StudioSetHeader( pHandHeader );
+	IEngineStudio.SetRenderModel( pHandModel );
+
+	StudioMergeBonesFromWeapon( pHandModel );
+	StudioRenderModel( lightdir );
+
+	m_pRenderModel = pWeaponModel;
+	m_pStudioHeader = pWeaponHeader;
+	IEngineStudio.StudioSetHeader( pWeaponHeader );
+	IEngineStudio.SetRenderModel( pWeaponModel );
+}
+
 int CStudioModelRenderer::StudioDrawModel(int flags)
 {
 	bool bChangedRightHand = false;
@@ -914,7 +1274,10 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 	if (m_pCurrentEntity->curstate.movetype == MOVETYPE_FOLLOW)
 		StudioMergeBones(m_pRenderModel);
 	else
+	{
 		StudioSetupBones();
+		StudioRagdoll(0);
+	}
 
 	StudioSaveBones();
 
@@ -947,6 +1310,11 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		IEngineStudio.StudioSetRemapColors(m_nTopColor, m_nBottomColor);
 
 		StudioRenderModel(dir);
+
+		// hands go right after the weapon, while its bones are still cached
+		// and cl_righthand is still flipped for knives/shields
+		if( bIsViewModel )
+			StudioDrawViewHands(dir);
 	}
 
 	if( bChangedRightHand )
@@ -1264,8 +1632,18 @@ void CStudioModelRenderer::StudioCalcAttachments(void)
 		VectorTransform(pattachment[i].org, (*m_plighttransform)[pattachment[i].bone], m_pCurrentEntity->attachment[i]);
 }
 
+extern cvar_t *cl_vm_alpha;
+
 void CStudioModelRenderer::StudioRenderModel(float *lightdir)
 {
+    // Apply alpha only to the local first-person viewmodel, restoring state below.
+    bool isViewModel = (gEngfuncs.GetViewModel() == m_pCurrentEntity);
+    int savedMode = m_pCurrentEntity->curstate.rendermode;
+    int savedAmt = m_pCurrentEntity->curstate.renderamt;
+    if (isViewModel && cl_vm_alpha && cl_vm_alpha->value < 255.0f) {
+        m_pCurrentEntity->curstate.rendermode = kRenderTransTexture;
+        m_pCurrentEntity->curstate.renderamt = (int)max(0.0f, min(255.0f, cl_vm_alpha->value));
+    }
 	IEngineStudio.SetChromeOrigin();
 
 	int iSaveRenderMode =  m_pCurrentEntity->curstate.rendermode;
@@ -1280,7 +1658,7 @@ void CStudioModelRenderer::StudioRenderModel(float *lightdir)
 	{
 		m_pCurrentEntity->curstate.renderfx = kRenderFxGlowShell;
 
-		gEngfuncs.pTriAPI->SpriteTexture(m_pChromeSprite, 0);
+		gEngfuncs.pTriAPI->SpriteTexture(m_pChromeSprite, 0.0f);
 
 		IEngineStudio.SetForceFaceFlags(STUDIO_NF_CHROME);
 		StudioRenderFinal();
@@ -1290,6 +1668,8 @@ void CStudioModelRenderer::StudioRenderModel(float *lightdir)
 	m_pCurrentEntity->curstate.rendermode = iSaveRenderMode;
 	m_pCurrentEntity->curstate.renderfx = iSaveRenderFx;
 	m_pCurrentEntity->curstate.renderamt = iSaveRenderAmt;
+    m_pCurrentEntity->curstate.rendermode = savedMode;
+    m_pCurrentEntity->curstate.renderamt = savedAmt;
 }
 
 void CStudioModelRenderer::StudioRenderFinal_Software(void)
@@ -1380,6 +1760,382 @@ void CStudioModelRenderer::StudioRenderFinal(void)
 		StudioRenderFinal_Hardware();
 	else
 		StudioRenderFinal_Software();
+}
+
+// ---- cl_shadows 2: a real shadow, shaped like the player ----
+// Every vertex of the player model is moved along the light direction onto the floor under the
+// player. The flattened triangles are filled into a small mask image on the CPU (overlapping
+// triangles just fill the same pixels), the mask is softened and drawn as ONE textured quad
+// on the floor. So the shadow has the same darkness everywhere, whatever cl_shadow_alpha is.
+//   cl_shadow_alpha  - darkness 0..255 (default 90)
+//   cl_shadow_soft   - blur of the edges, 0..3 (default 1)
+//   cl_shadow_dirx/y - sideways tilt of the light direction (default 0.25 / 0.15)
+#define SHADOW_RES 64
+
+typedef void (*PFN_GLENABLE)(unsigned int);
+typedef void (*PFN_GLBLEND)(unsigned int, unsigned int);
+typedef void (*PFN_GLDEPTHMASK)(unsigned char);
+typedef void (*PFN_GLCOLOR4F)(float, float, float, float);
+typedef void (*PFN_GLTEXSUBIMAGE2D)(unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void *);
+
+struct ShadowGL
+{
+	bool tried;
+	PFN_GLENABLE Enable;
+	PFN_GLBLEND BlendFunc;
+	PFN_GLDEPTHMASK DepthMask;
+	PFN_GLCOLOR4F Color4f;
+	PFN_GLTEXSUBIMAGE2D TexSubImage2D;
+};
+
+static ShadowGL &ShadowGLInit(void)
+{
+	static ShadowGL gl = { false };
+
+	if (gl.tried)
+		return gl;
+
+	gl.tried = true;
+
+	if (!gRenderAPI.GL_GetProcAddress)
+		return gl;
+
+	gl.Enable = (PFN_GLENABLE)gRenderAPI.GL_GetProcAddress("glEnable");
+	gl.BlendFunc = (PFN_GLBLEND)gRenderAPI.GL_GetProcAddress("glBlendFunc");
+	gl.DepthMask = (PFN_GLDEPTHMASK)gRenderAPI.GL_GetProcAddress("glDepthMask");
+	gl.Color4f = (PFN_GLCOLOR4F)gRenderAPI.GL_GetProcAddress("glColor4f");
+	gl.TexSubImage2D = (PFN_GLTEXSUBIMAGE2D)gRenderAPI.GL_GetProcAddress("glTexSubImage2D");
+
+	return gl;
+}
+
+// fill one triangle (pixel coordinates) into the mask
+static void ShadowFillTriangle(byte *mask, float x0, float y0, float x1, float y1, float x2, float y2)
+{
+	const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+
+	if (fabs(area) < 1e-6f)
+		return;
+
+	int minx = (int)floor(min(x0, min(x1, x2)));
+	int maxx = (int)ceil(max(x0, max(x1, x2)));
+	int miny = (int)floor(min(y0, min(y1, y2)));
+	int maxy = (int)ceil(max(y0, max(y1, y2)));
+
+	minx = max(minx, 0); miny = max(miny, 0);
+	maxx = min(maxx, SHADOW_RES - 1); maxy = min(maxy, SHADOW_RES - 1);
+
+	const float inv = 1.0f / area;
+
+	for (int y = miny; y <= maxy; y++)
+	{
+		const float py = y + 0.5f;
+
+		for (int x = minx; x <= maxx; x++)
+		{
+			const float px = x + 0.5f;
+			const float w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
+			const float w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
+			const float w2 = 1.0f - w0 - w1;
+
+			if (w0 >= -0.01f && w1 >= -0.01f && w2 >= -0.01f)
+				mask[y * SHADOW_RES + x] = 255;
+		}
+	}
+}
+
+void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
+{
+	static cvar_t *pAlpha = NULL, *pDirX = NULL, *pDirY = NULL, *pSoft = NULL;
+	static Vector projected[8192];
+	static byte mask[SHADOW_RES * SHADOW_RES], blur[SHADOW_RES * SHADOW_RES];
+	static byte pixels[SHADOW_RES * SHADOW_RES * 4];
+	static int texnum[MAX_PLAYERS + 1];
+	static float tri2d[8192][2];
+
+	if (!pAlpha)
+	{
+		pAlpha = CVAR_CREATE("cl_shadow_alpha", "90", FCVAR_ARCHIVE);
+		pDirX = CVAR_CREATE("cl_shadow_dirx", "0.25", FCVAR_ARCHIVE);
+		pDirY = CVAR_CREATE("cl_shadow_diry", "0.15", FCVAR_ARCHIVE);
+		pSoft = CVAR_CREATE("cl_shadow_soft", "1", FCVAR_ARCHIVE);
+	}
+
+	if (!g_iXash || !IEngineStudio.IsHardware() || !pplayer)
+		return;
+
+	const int alpha = max(0, min(255, (int)pAlpha->value));
+
+	if (alpha == 0 || m_nPlayerIndex < 0 || m_nPlayerIndex > MAX_PLAYERS)
+		return;
+
+	model_t *pModel = IEngineStudio.SetupPlayerModel(m_nPlayerIndex);
+
+	if (!pModel)
+		return;
+
+	studiohdr_t *hdr = (studiohdr_t *)IEngineStudio.Mod_Extradata(pModel);
+
+	// bone transforms of the player model were cached while it was drawn
+	if (!hdr || hdr->numbodyparts == 0 || m_nCachedBones < hdr->numbones)
+		return;
+
+	// the floor under the player
+	Vector origin = pplayer->origin;
+	Vector endPoint = origin;
+	pmtrace_t tr;
+
+	endPoint.z -= 200.0f;
+
+	gEngfuncs.pEventAPI->EV_SetUpPlayerPrediction(false, true);
+	gEngfuncs.pEventAPI->EV_PushPMStates();
+		gEngfuncs.pEventAPI->EV_SetSolidPlayers(-1);
+		gEngfuncs.pEventAPI->EV_SetTraceHull(2);
+		gEngfuncs.pEventAPI->EV_PlayerTrace(origin, endPoint, PM_STUDIO_IGNORE | PM_GLASS_IGNORE, -1, &tr);
+	gEngfuncs.pEventAPI->EV_PopPMStates();
+
+	if (tr.startsolid || tr.fraction >= 1.0f)
+		return;
+
+	Vector n = tr.plane.normal.Normalize();
+
+	if (n.z <= 0.7f) // too steep
+		return;
+
+	Vector L = Vector(pDirX->value, pDirY->value, -1.0f).Normalize();
+	const float denom = DotProduct(n, L);
+
+	if (denom > -0.2f)
+		return;
+
+	const Vector planePoint = tr.endpos + n * 1.0f; // lifted a little, against z-fighting
+
+	// two axes on the floor plane
+	Vector axisU = CrossProduct(fabs(n.x) < 0.9f ? Vector(1.0f, 0.0f, 0.0f) : Vector(0.0f, 1.0f, 0.0f), n).Normalize();
+	Vector axisV = CrossProduct(n, axisU);
+
+	// ---- 1. flatten every vertex onto the floor (plane coordinates) and find the extent
+	float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+	int nTris = 0;
+	static float triUV[8192 * 3][2];
+
+	mstudiobodyparts_t *pbodyparts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+
+	for (int bp = 0; bp < hdr->numbodyparts; bp++)
+	{
+		if (pbodyparts[bp].nummodels <= 0 || pbodyparts[bp].base <= 0)
+			continue;
+
+		const int sel = (pplayer->body / pbodyparts[bp].base) % pbodyparts[bp].nummodels;
+		mstudiomodel_t *psub = (mstudiomodel_t *)((byte *)hdr + pbodyparts[bp].modelindex) + sel;
+
+		if (psub->numverts <= 0 || psub->numverts > 8192)
+			continue;
+
+		const byte *pvertbone = (const byte *)hdr + psub->vertinfoindex;
+		const vec3_t *pverts = (const vec3_t *)((const byte *)hdr + psub->vertindex);
+
+		for (int v = 0; v < psub->numverts; v++)
+		{
+			Vector world;
+			const int bone = pvertbone[v];
+
+			if (bone >= hdr->numbones)
+			{
+				projected[v] = planePoint;
+			}
+			else
+			{
+				VectorTransform(pverts[v], m_rgCachedBoneTransform[bone], world);
+
+				float t = DotProduct(n, planePoint - world) / denom;
+
+				if (t < 0.0f)
+					t = 0.0f;
+
+				projected[v] = world + L * t;
+			}
+
+			const Vector d = projected[v] - planePoint;
+			tri2d[v][0] = DotProduct(d, axisU);
+			tri2d[v][1] = DotProduct(d, axisV);
+
+			minU = min(minU, tri2d[v][0]); maxU = max(maxU, tri2d[v][0]);
+			minV = min(minV, tri2d[v][1]); maxV = max(maxV, tri2d[v][1]);
+		}
+
+		mstudiomesh_t *pmesh = (mstudiomesh_t *)((byte *)hdr + psub->meshindex);
+
+		for (int m = 0; m < psub->nummesh; m++, pmesh++)
+		{
+			const short *ptricmds = (const short *)((const byte *)hdr + pmesh->triindex);
+			int count;
+
+			while ((count = *(ptricmds++)) != 0)
+			{
+				const bool fan = count < 0;
+
+				if (fan)
+					count = -count;
+
+				int first = ptricmds[0], prev1 = -1, prev2 = -1;
+
+				for (int k = 0; k < count; k++, ptricmds += 4)
+				{
+					const int idx = ptricmds[0];
+
+					if (idx < 0 || idx >= psub->numverts)
+						continue;
+
+					if (k == 0) { prev1 = idx; continue; }
+					if (k == 1) { prev2 = idx; continue; }
+
+					int a, b;
+
+					if (fan) { a = first; b = prev2; prev2 = idx; }
+					else { a = prev1; b = prev2; prev1 = prev2; prev2 = idx; }
+
+					if (a < 0 || b < 0 || nTris >= 8192)
+						continue;
+
+					triUV[nTris * 3 + 0][0] = tri2d[a][0];   triUV[nTris * 3 + 0][1] = tri2d[a][1];
+					triUV[nTris * 3 + 1][0] = tri2d[b][0];   triUV[nTris * 3 + 1][1] = tri2d[b][1];
+					triUV[nTris * 3 + 2][0] = tri2d[idx][0]; triUV[nTris * 3 + 2][1] = tri2d[idx][1];
+					nTris++;
+				}
+			}
+		}
+	}
+
+	if (!nTris || maxU <= minU || maxV <= minV)
+		return;
+
+	// a square around the shadow, with a border for the blur
+	const float cu = (minU + maxU) * 0.5f, cv = (minV + maxV) * 0.5f;
+	const float half = max(maxU - minU, maxV - minV) * 0.5f + 4.0f;
+	const float scale = SHADOW_RES / (half * 2.0f);
+
+	// ---- 2. fill the mask
+	memset(mask, 0, sizeof(mask));
+
+	for (int i = 0; i < nTris; i++)
+	{
+		const float *p0 = triUV[i * 3 + 0], *p1 = triUV[i * 3 + 1], *p2 = triUV[i * 3 + 2];
+
+		ShadowFillTriangle(mask,
+			(p0[0] - cu + half) * scale, (p0[1] - cv + half) * scale,
+			(p1[0] - cu + half) * scale, (p1[1] - cv + half) * scale,
+			(p2[0] - cu + half) * scale, (p2[1] - cv + half) * scale);
+	}
+
+	// ---- 3. soft edges: a few box blur passes
+	const int passes = max(0, min(3, (int)pSoft->value));
+
+	for (int p = 0; p < passes; p++)
+	{
+		for (int y = 0; y < SHADOW_RES; y++)
+		{
+			for (int x = 0; x < SHADOW_RES; x++)
+			{
+				int sum = 0, cnt = 0;
+
+				for (int dy = -1; dy <= 1; dy++)
+				{
+					const int yy = y + dy;
+
+					if (yy < 0 || yy >= SHADOW_RES)
+						continue;
+
+					for (int dx = -1; dx <= 1; dx++)
+					{
+						const int xx = x + dx;
+
+						if (xx < 0 || xx >= SHADOW_RES)
+							continue;
+
+						sum += mask[yy * SHADOW_RES + xx];
+						cnt++;
+					}
+				}
+
+				blur[y * SHADOW_RES + x] = (byte)(sum / cnt);
+			}
+		}
+
+		memcpy(mask, blur, sizeof(mask));
+	}
+
+	for (int i = 0; i < SHADOW_RES * SHADOW_RES; i++)
+	{
+		pixels[i * 4 + 0] = 0;
+		pixels[i * 4 + 1] = 0;
+		pixels[i * 4 + 2] = 0;
+		pixels[i * 4 + 3] = (byte)((mask[i] * alpha) / 255);
+	}
+
+	// ---- 4. upload into this player's texture
+	ShadowGL &gl = ShadowGLInit();
+	char texName[32];
+
+	snprintf(texName, sizeof(texName), "*plshadow%d", m_nPlayerIndex);
+
+	// textures are thrown away on a map change: then make it again
+	if (texnum[m_nPlayerIndex] > 0 && gRenderAPI.GL_FindTexture && gRenderAPI.GL_FindTexture(texName) <= 0)
+		texnum[m_nPlayerIndex] = 0;
+
+	if (texnum[m_nPlayerIndex] <= 0 || !gl.TexSubImage2D)
+	{
+		// first time (or no glTexSubImage2D): create / replace the whole texture
+		texnum[m_nPlayerIndex] = gRenderAPI.GL_CreateTexture(texName, SHADOW_RES, SHADOW_RES, pixels,
+			(texFlags_t)(TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA | TF_UPDATE));
+	}
+	else
+	{
+		gRenderAPI.GL_Bind(0, texnum[m_nPlayerIndex]);
+		gl.TexSubImage2D(0x0DE1 /* GL_TEXTURE_2D */, 0, 0, 0, SHADOW_RES, SHADOW_RES,
+			0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, pixels);
+	}
+
+	if (texnum[m_nPlayerIndex] <= 0)
+		return;
+
+	// ---- 5. one quad on the floor
+	const Vector c = planePoint + axisU * cu + axisV * cv;
+	const Vector du = axisU * half, dv = axisV * half;
+	Vector q0 = c - du - dv, q1 = c + du - dv, q2 = c + du + dv, q3 = c - du + dv;
+
+	gEngfuncs.pTriAPI->RenderMode(kRenderTransTexture);
+	gEngfuncs.pTriAPI->CullFace(TRI_NONE);
+	gRenderAPI.GL_Bind(0, texnum[m_nPlayerIndex]);
+	gEngfuncs.pTriAPI->Color4ub(255, 255, 255, 255);
+
+	if (gl.Enable && gl.BlendFunc)
+	{
+		gl.Enable(0x0BE2); // GL_BLEND
+		gl.BlendFunc(0x0302, 0x0303); // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
+	}
+
+	if (gl.Color4f)
+		gl.Color4f(1.0f, 1.0f, 1.0f, 1.0f);
+
+	if (gl.DepthMask)
+		gl.DepthMask(0);
+
+	// texture rows follow the V axis, columns the U axis
+	gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q0);
+		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q1);
+		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q2);
+
+		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q0);
+		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q2);
+		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q3);
+	gEngfuncs.pTriAPI->End();
+
+	if (gl.DepthMask)
+		gl.DepthMask(1);
+
+	gEngfuncs.pTriAPI->RenderMode(kRenderNormal);
 }
 
 void CStudioModelRenderer::StudioSetShadowSprite(int idx)
