@@ -180,7 +180,7 @@ public:
 	Vector BonePos(int i) const;
 	void Impulse(const Vector &pt, const Vector &dir, float power);
 	void Explode(const Vector &origin, float radius, float power);
-	bool HitByRay(const Vector &start, const Vector &dir, float length, float power);
+	bool HitByRay(const Vector &start, const Vector &dir, float length, float power, Vector *hitPos = NULL);
 	void PushAll(const Vector &dir, float speed);
 	float pushed;	// total speed given by PushAll (a burst or a shotgun must not launch the body)
 
@@ -451,7 +451,7 @@ void CRagdoll::Explode(const Vector &origin, float radius, float power)
 	lying = 0.0f;
 }
 
-bool CRagdoll::HitByRay(const Vector &start, const Vector &dir, float length, float power)
+bool CRagdoll::HitByRay(const Vector &start, const Vector &dir, float length, float power, Vector *hitPos)
 {
 	int best = -1;
 	float bestT = length;
@@ -478,6 +478,9 @@ bool CRagdoll::HitByRay(const Vector &start, const Vector &dir, float length, fl
 
 	if (best < 0)
 		return false;
+
+	if (hitPos)
+		*hitPos = bestPos;
 
 	Impulse(bestPos, dir, power);
 	return true;
@@ -884,15 +887,75 @@ static void AddEvent(const RagEvent &e)
 	g_nEvents++;
 }
 
-static void ApplyEvent(CRagdoll &rd, const RagEvent &e)
+// blood when a dead body is shot: a blood sprite at the hit point and a blood decal on the
+// surface behind it (the server only makes blood for living players)
+static void RagdollBlood(const Vector &pos, const Vector &dir)
+{
+	static int sprSpray = 0, sprDrop = 0;
+
+	if (!sprSpray)
+		sprSpray = gEngfuncs.pEventAPI->EV_FindModelIndex("sprites/bloodspray.spr");
+
+	if (!sprDrop)
+		sprDrop = gEngfuncs.pEventAPI->EV_FindModelIndex("sprites/blood.spr");
+
+	Vector org = pos;
+
+	if (sprSpray > 0 && sprDrop > 0)
+		gEngfuncs.pEfxAPI->R_BloodSprite(org, 247, sprSpray, sprDrop, 3.0f);	// 247: red blood
+
+	if (CVAR_GET_FLOAT("r_decals") <= 0.0f)
+		return;
+
+	// the floor or the wall behind the body
+	pmtrace_t tr;
+	Vector end = pos + dir * 80.0f;
+
+	end.z -= 24.0f;
+
+	gEngfuncs.pEventAPI->EV_SetUpPlayerPrediction(false, true);
+	gEngfuncs.pEventAPI->EV_PushPMStates();
+	gEngfuncs.pEventAPI->EV_SetSolidPlayers(-1);
+	gEngfuncs.pEventAPI->EV_SetTraceHull(2);
+	gEngfuncs.pEventAPI->EV_PlayerTrace(org, end, PM_STUDIO_IGNORE, -1, &tr);
+	gEngfuncs.pEventAPI->EV_PopPMStates();
+
+	if (tr.fraction >= 1.0f || tr.allsolid)
+		return;
+
+	physent_t *pe = gEngfuncs.pEventAPI->EV_GetPhysent(tr.ent);
+
+	if (!pe || (pe->solid != SOLID_BSP && pe->movetype != MOVETYPE_PUSHSTEP))
+		return;
+
+	char name[16];
+	snprintf(name, sizeof(name), "{blood%d", gEngfuncs.pfnRandomLong(1, 6));
+
+	const int decal = gEngfuncs.pEfxAPI->Draw_DecalIndexFromName(name);
+
+	if (decal)
+		gEngfuncs.pEfxAPI->R_DecalShoot(gEngfuncs.pEfxAPI->Draw_DecalIndex(decal),
+			gEngfuncs.pEventAPI->EV_IndexFromTrace(&tr), 0, tr.endpos, 0);
+}
+
+// fx: make blood (not for the shots replayed when the ragdoll starts: the server already
+// made blood for them, the player was still alive)
+static void ApplyEvent(CRagdoll &rd, const RagEvent &e, bool fx = false)
 {
 	if (e.type == 0)
 	{
 		// the shot that kills throws the body back
 		const bool justDied = rd.timer < 0.4f && !rd.asleep;
+		Vector hit;
 
-		if (rd.HitByRay(e.a, e.b, e.v1, e.v2) && justDied)
-			rd.PushAll(e.b, e.v2 * 0.35f);
+		if (rd.HitByRay(e.a, e.b, e.v1, e.v2, &hit))
+		{
+			if (justDied)
+				rd.PushAll(e.b, e.v2 * 0.35f);
+
+			if (fx)
+				RagdollBlood(hit, e.b);
+		}
 	}
 	else
 		rd.Explode(e.a, e.v1, e.v2);
@@ -929,7 +992,7 @@ void Ragdoll_Shot(const float *start, const float *dir, float length, float powe
 
 	for (int i = 0; i < ENTRIES_MAX; i++)
 		if (g_Entries[i].used)
-			ApplyEvent(g_Entries[i].rd, e);
+			ApplyEvent(g_Entries[i].rd, e, true);
 }
 
 void Ragdoll_Explosion(const float *origin, float radius, float power)

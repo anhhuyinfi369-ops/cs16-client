@@ -1762,15 +1762,21 @@ void CStudioModelRenderer::StudioRenderFinal(void)
 		StudioRenderFinal_Software();
 }
 
-// ---- cl_shadows 2: a real shadow, shaped like the player ----
-// Every vertex of the player model is moved along the light direction onto the floor under the
-// player. The flattened triangles are filled into a small mask on the CPU (overlapping triangles
-// just fill the same cells), then the filled cells are drawn as quads that never overlap, with a
-// black texture whose alpha is cl_shadow_alpha. So the whole shadow has one even darkness.
-// No texture is created or changed while playing (only one 4x4 texture per alpha value).
+// ---- cl_shadows 2: a real shadow, shaped like the player and his weapon ----
+// Every vertex of the player model (and of the weapon in his hands) is moved along the light
+// direction onto the floor under the player. The flattened triangles are filled into a mask on
+// the CPU (overlapping triangles just fill the same cells), then the cells are drawn as quads
+// that never overlap, with a black texture whose alpha is the darkness. So the shadow has one
+// even darkness. Edge cells get a lighter texture (anti-aliasing), from a finer mask.
+// No texture is changed while playing (a few 4x4 textures, one per darkness value).
 //   cl_shadow_alpha  - darkness 0..255 (default 90)
+//   cl_shadow_res    - detail of the shadow, 32..256 cells (default 128)
+//   cl_shadow_smooth - smoothing of the edges: 0 off, 1 (2x2), 2 (4x4) (default 1)
+//   cl_shadow_weapon - 0/1 shadow of the weapon too (default 1)
 //   cl_shadow_dirx/y - sideways tilt of the light direction (default 0.25 / 0.15)
-#define SHADOW_RES 96
+#define SHADOW_MASK_MAX	512
+#define SHADOW_RES_MAX	256
+#define SHADOW_TRIS_MAX	12288
 
 typedef void (*PFN_GLENABLE)(unsigned int);
 typedef void (*PFN_GLBLEND)(unsigned int, unsigned int);
@@ -1806,20 +1812,19 @@ static ShadowGL &ShadowGLInit(void)
 	return gl;
 }
 
-// a 4x4 black texture whose alpha is the darkness of the shadow (made again when it changes)
+// a 4x4 black texture with the given alpha (made once per value, again after a map change)
 static int ShadowTexture(int alpha)
 {
-	static int tex = 0;
-	static int texAlpha = -1;
+	static int tex[256];
 	char name[32];
 
+	alpha = max(1, min(255, alpha));
 	snprintf(name, sizeof(name), "*playershadow%d", alpha);
 
-	// textures are thrown away on a map change: then make it again
-	if (texAlpha == alpha && gRenderAPI.GL_FindTexture && gRenderAPI.GL_FindTexture(name) <= 0)
-		texAlpha = -1;
+	if (tex[alpha] > 0 && gRenderAPI.GL_FindTexture && gRenderAPI.GL_FindTexture(name) <= 0)
+		tex[alpha] = 0;
 
-	if (texAlpha != alpha)
+	if (tex[alpha] <= 0)
 	{
 		byte pixels[4 * 4 * 4];
 
@@ -1831,31 +1836,32 @@ static int ShadowTexture(int alpha)
 			pixels[i * 4 + 3] = (byte)alpha;
 		}
 
-		int existing = gRenderAPI.GL_FindTexture ? gRenderAPI.GL_FindTexture(name) : 0;
+		const int existing = gRenderAPI.GL_FindTexture ? gRenderAPI.GL_FindTexture(name) : 0;
 
-		tex = existing > 0 ? existing : gRenderAPI.GL_CreateTexture(name, 4, 4, pixels,
+		tex[alpha] = existing > 0 ? existing : gRenderAPI.GL_CreateTexture(name, 4, 4, pixels,
 			(texFlags_t)(TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA | TF_NEAREST));
-		texAlpha = alpha;
 	}
 
-	return tex;
+	return tex[alpha];
 }
 
 // fill one triangle (pixel coordinates) into the mask
-static void ShadowFillTriangle(byte *mask, float x0, float y0, float x1, float y1, float x2, float y2)
+static void ShadowFillTriangle(byte *mask, int size, float x0, float y0, float x1, float y1, float x2, float y2)
 {
 	const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
 
-	if (fabs(area) < 1e-6f)
+	if (!(fabs(area) >= 1e-6f)) // also false for NaN
 		return;
 
-	int minx = (int)floor(min(x0, min(x1, x2)));
-	int maxx = (int)ceil(max(x0, max(x1, x2)));
-	int miny = (int)floor(min(y0, min(y1, y2)));
-	int maxy = (int)ceil(max(y0, max(y1, y2)));
+	// clamped before the conversion to int (huge values would overflow)
+	const float lim = (float)size + 1.0f;
+	int minx = (int)floor(max(-1.0f, min(lim, min(x0, min(x1, x2)))));
+	int maxx = (int)ceil(max(-1.0f, min(lim, max(x0, max(x1, x2)))));
+	int miny = (int)floor(max(-1.0f, min(lim, min(y0, min(y1, y2)))));
+	int maxy = (int)ceil(max(-1.0f, min(lim, max(y0, max(y1, y2)))));
 
 	minx = max(minx, 0); miny = max(miny, 0);
-	maxx = min(maxx, SHADOW_RES - 1); maxy = min(maxy, SHADOW_RES - 1);
+	maxx = min(maxx, size - 1); maxy = min(maxy, size - 1);
 
 	const float inv = 1.0f / area;
 
@@ -1871,23 +1877,130 @@ static void ShadowFillTriangle(byte *mask, float x0, float y0, float x1, float y
 			const float w2 = 1.0f - w0 - w1;
 
 			if (w0 >= -0.01f && w1 >= -0.01f && w2 >= -0.01f)
-				mask[y * SHADOW_RES + x] = 255;
+				mask[y * size + x] = 1;
 		}
 	}
 }
 
+struct ShadowPlane
+{
+	Vector n, L, point, axisU, axisV;
+	float denom;
+};
+
+// flattens the triangles of one model onto the floor plane (plane coordinates)
+static int ShadowCollect(studiohdr_t *hdr, int body, float (*bones)[3][4], const ShadowPlane &sp,
+						 float (*triUV)[2], int nTris, float *bounds)
+{
+	static float uv[8192][2];
+
+	if (!hdr || hdr->numbodyparts <= 0)
+		return nTris;
+
+	mstudiobodyparts_t *pbodyparts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+
+	for (int bp = 0; bp < hdr->numbodyparts; bp++)
+	{
+		if (pbodyparts[bp].nummodels <= 0 || pbodyparts[bp].base <= 0)
+			continue;
+
+		const int sel = (body / pbodyparts[bp].base) % pbodyparts[bp].nummodels;
+		mstudiomodel_t *psub = (mstudiomodel_t *)((byte *)hdr + pbodyparts[bp].modelindex) + sel;
+
+		if (psub->numverts <= 0 || psub->numverts > 8192)
+			continue;
+
+		const byte *pvertbone = (const byte *)hdr + psub->vertinfoindex;
+		const vec3_t *pverts = (const vec3_t *)((const byte *)hdr + psub->vertindex);
+
+		for (int v = 0; v < psub->numverts; v++)
+		{
+			Vector p = sp.point;
+			const int bone = pvertbone[v];
+
+			if (bone < hdr->numbones)
+			{
+				Vector world;
+				VectorTransform(pverts[v], bones[bone], world);
+
+				float t = DotProduct(sp.n, sp.point - world) / sp.denom;
+
+				if (t < 0.0f)
+					t = 0.0f;
+
+				p = world + sp.L * t;
+			}
+
+			const Vector d = p - sp.point;
+			uv[v][0] = DotProduct(d, sp.axisU);
+			uv[v][1] = DotProduct(d, sp.axisV);
+
+			bounds[0] = min(bounds[0], uv[v][0]); bounds[1] = max(bounds[1], uv[v][0]);
+			bounds[2] = min(bounds[2], uv[v][1]); bounds[3] = max(bounds[3], uv[v][1]);
+		}
+
+		mstudiomesh_t *pmesh = (mstudiomesh_t *)((byte *)hdr + psub->meshindex);
+
+		for (int m = 0; m < psub->nummesh; m++, pmesh++)
+		{
+			const short *ptricmds = (const short *)((const byte *)hdr + pmesh->triindex);
+			int count;
+
+			while ((count = *(ptricmds++)) != 0)
+			{
+				const bool fan = count < 0;
+
+				if (fan)
+					count = -count;
+
+				int first = ptricmds[0], prev1 = -1, prev2 = -1;
+
+				for (int k = 0; k < count; k++, ptricmds += 4)
+				{
+					const int idx = ptricmds[0];
+
+					if (idx < 0 || idx >= psub->numverts)
+						continue;
+
+					if (k == 0) { prev1 = idx; continue; }
+					if (k == 1) { prev2 = idx; continue; }
+
+					int a, b;
+
+					if (fan) { a = first; b = prev2; prev2 = idx; }
+					else { a = prev1; b = prev2; prev1 = prev2; prev2 = idx; }
+
+					if (a < 0 || b < 0 || a >= psub->numverts || b >= psub->numverts || nTris >= SHADOW_TRIS_MAX)
+						continue;
+
+					triUV[nTris * 3 + 0][0] = uv[a][0];   triUV[nTris * 3 + 0][1] = uv[a][1];
+					triUV[nTris * 3 + 1][0] = uv[b][0];   triUV[nTris * 3 + 1][1] = uv[b][1];
+					triUV[nTris * 3 + 2][0] = uv[idx][0]; triUV[nTris * 3 + 2][1] = uv[idx][1];
+					nTris++;
+				}
+			}
+		}
+	}
+
+	return nTris;
+}
+
 void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 {
-	static cvar_t *pAlpha = NULL, *pDirX = NULL, *pDirY = NULL;
-	static Vector projected[8192];
-	static byte mask[SHADOW_RES * SHADOW_RES];
-	static float tri2d[8192][2];
+	static cvar_t *pAlpha = NULL, *pDirX, *pDirY, *pRes, *pSmooth, *pWeapon;
+	static float triUV[SHADOW_TRIS_MAX * 3][2];
+	static byte mask[SHADOW_MASK_MAX * SHADOW_MASK_MAX];
+	static byte level[SHADOW_RES_MAX * SHADOW_RES_MAX];
+	static float weaponBones[MAXSTUDIOBONES][3][4];
 
 	if (!pAlpha)
 	{
 		pAlpha = CVAR_CREATE("cl_shadow_alpha", "90", FCVAR_ARCHIVE);
 		pDirX = CVAR_CREATE("cl_shadow_dirx", "0.25", FCVAR_ARCHIVE);
 		pDirY = CVAR_CREATE("cl_shadow_diry", "0.15", FCVAR_ARCHIVE);
+		pRes = CVAR_CREATE("cl_shadow_res", "128", FCVAR_ARCHIVE);
+		pSmooth = CVAR_CREATE("cl_shadow_smooth", "1", FCVAR_ARCHIVE);
+		pWeapon = CVAR_CREATE("cl_shadow_weapon", "1", FCVAR_ARCHIVE);
 	}
 
 	if (!g_iXash || !IEngineStudio.IsHardware() || !pplayer)
@@ -1926,151 +2039,108 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 	if (tr.startsolid || tr.fraction >= 1.0f)
 		return;
 
-	Vector n = tr.plane.normal.Normalize();
+	ShadowPlane sp;
 
-	if (n.z <= 0.7f) // too steep
+	sp.n = tr.plane.normal.Normalize();
+
+	if (sp.n.z <= 0.7f) // too steep
 		return;
 
-	Vector L = Vector(pDirX->value, pDirY->value, -1.0f).Normalize();
-	const float denom = DotProduct(n, L);
+	sp.L = Vector(pDirX->value, pDirY->value, -1.0f).Normalize();
+	sp.denom = DotProduct(sp.n, sp.L);
 
-	if (denom > -0.2f)
+	if (sp.denom > -0.2f)
 		return;
 
-	const Vector planePoint = tr.endpos + n * 1.0f; // lifted a little, against z-fighting
+	sp.point = tr.endpos + sp.n * 1.0f; // lifted a little, against z-fighting
+	sp.axisU = CrossProduct(fabs(sp.n.x) < 0.9f ? Vector(1.0f, 0.0f, 0.0f) : Vector(0.0f, 1.0f, 0.0f), sp.n).Normalize();
+	sp.axisV = CrossProduct(sp.n, sp.axisU);
 
-	// two axes on the floor plane
-	Vector axisU = CrossProduct(fabs(n.x) < 0.9f ? Vector(1.0f, 0.0f, 0.0f) : Vector(0.0f, 1.0f, 0.0f), n).Normalize();
-	Vector axisV = CrossProduct(n, axisU);
+	// ---- 1. flatten the player, then the weapon
+	float bounds[4] = { 1e9f, -1e9f, 1e9f, -1e9f };
+	int nTris = ShadowCollect(hdr, pplayer->body, m_rgCachedBoneTransform, sp, triUV, 0, bounds);
 
-	// ---- 1. flatten every vertex onto the floor (plane coordinates) and find the extent
-	float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
-	int nTris = 0;
-	static float triUV[8192 * 3][2];
-
-	mstudiobodyparts_t *pbodyparts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
-
-	for (int bp = 0; bp < hdr->numbodyparts; bp++)
+	if (pWeapon->value > 0.0f && pplayer->weaponmodel)
 	{
-		if (pbodyparts[bp].nummodels <= 0 || pbodyparts[bp].base <= 0)
-			continue;
+		model_t *pWeaponModel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
+		studiohdr_t *whdr = pWeaponModel ? (studiohdr_t *)IEngineStudio.Mod_Extradata(pWeaponModel) : NULL;
 
-		const int sel = (pplayer->body / pbodyparts[bp].base) % pbodyparts[bp].nummodels;
-		mstudiomodel_t *psub = (mstudiomodel_t *)((byte *)hdr + pbodyparts[bp].modelindex) + sel;
-
-		if (psub->numverts <= 0 || psub->numverts > 8192)
-			continue;
-
-		const byte *pvertbone = (const byte *)hdr + psub->vertinfoindex;
-		const vec3_t *pverts = (const vec3_t *)((const byte *)hdr + psub->vertindex);
-
-		for (int v = 0; v < psub->numverts; v++)
+		if (whdr && whdr->numbones > 0 && whdr->numbones <= MAXSTUDIOBONES)
 		{
-			Vector world;
-			const int bone = pvertbone[v];
+			// the weapon bones follow the player bones of the same name (like StudioMergeBones)
+			mstudiobone_t *pbones = (mstudiobone_t *)((byte *)whdr + whdr->boneindex);
 
-			if (bone >= hdr->numbones)
+			for (int i = 0; i < whdr->numbones; i++)
 			{
-				projected[v] = planePoint;
+				int j;
+
+				for (j = 0; j < m_nCachedBones; j++)
+					if (!stricmp(pbones[i].name, m_nCachedBoneNames[j]))
+						break;
+
+				if (j < m_nCachedBones)
+					memcpy(weaponBones[i], m_rgCachedBoneTransform[j], sizeof(weaponBones[i]));
+				else if (pbones[i].parent >= 0 && pbones[i].parent < i)
+					memcpy(weaponBones[i], weaponBones[pbones[i].parent], sizeof(weaponBones[i]));
+				else
+					memcpy(weaponBones[i], m_rgCachedBoneTransform[0], sizeof(weaponBones[i]));
 			}
-			else
-			{
-				VectorTransform(pverts[v], m_rgCachedBoneTransform[bone], world);
 
-				float t = DotProduct(n, planePoint - world) / denom;
-
-				if (t < 0.0f)
-					t = 0.0f;
-
-				projected[v] = world + L * t;
-			}
-
-			const Vector d = projected[v] - planePoint;
-			tri2d[v][0] = DotProduct(d, axisU);
-			tri2d[v][1] = DotProduct(d, axisV);
-
-			minU = min(minU, tri2d[v][0]); maxU = max(maxU, tri2d[v][0]);
-			minV = min(minV, tri2d[v][1]); maxV = max(maxV, tri2d[v][1]);
-		}
-
-		mstudiomesh_t *pmesh = (mstudiomesh_t *)((byte *)hdr + psub->meshindex);
-
-		for (int m = 0; m < psub->nummesh; m++, pmesh++)
-		{
-			const short *ptricmds = (const short *)((const byte *)hdr + pmesh->triindex);
-			int count;
-
-			while ((count = *(ptricmds++)) != 0)
-			{
-				const bool fan = count < 0;
-
-				if (fan)
-					count = -count;
-
-				int first = ptricmds[0], prev1 = -1, prev2 = -1;
-
-				for (int k = 0; k < count; k++, ptricmds += 4)
-				{
-					const int idx = ptricmds[0];
-
-					if (idx < 0 || idx >= psub->numverts)
-						continue;
-
-					if (k == 0) { prev1 = idx; continue; }
-					if (k == 1) { prev2 = idx; continue; }
-
-					int a, b;
-
-					if (fan) { a = first; b = prev2; prev2 = idx; }
-					else { a = prev1; b = prev2; prev1 = prev2; prev2 = idx; }
-
-					if (a < 0 || b < 0 || nTris >= 8192)
-						continue;
-
-					triUV[nTris * 3 + 0][0] = tri2d[a][0];   triUV[nTris * 3 + 0][1] = tri2d[a][1];
-					triUV[nTris * 3 + 1][0] = tri2d[b][0];   triUV[nTris * 3 + 1][1] = tri2d[b][1];
-					triUV[nTris * 3 + 2][0] = tri2d[idx][0]; triUV[nTris * 3 + 2][1] = tri2d[idx][1];
-					nTris++;
-				}
-			}
+			nTris = ShadowCollect(whdr, 0, weaponBones, sp, triUV, nTris, bounds);
 		}
 	}
 
-	if (!nTris || maxU <= minU || maxV <= minV)
+	if (!nTris || bounds[1] <= bounds[0] || bounds[3] <= bounds[2])
 		return;
 
-	// a square around the shadow, with a border for the blur
-	const float cu = (minU + maxU) * 0.5f, cv = (minV + maxV) * 0.5f;
-	const float half = max(maxU - minU, maxV - minV) * 0.5f + 1.0f;
-	const float scale = SHADOW_RES / (half * 2.0f);
+	// ---- 2. fill the mask: res cells, each cell ss x ss mask pixels
+	const int res = max(32, min(SHADOW_RES_MAX, (int)pRes->value));
+	int ss = 1 << max(0, min(2, (int)pSmooth->value));
 
-	// ---- 2. fill the mask
-	memset(mask, 0, sizeof(mask));
+	while (res * ss > SHADOW_MASK_MAX && ss > 1)
+		ss >>= 1;
+
+	const int size = res * ss;
+	const float cu = (bounds[0] + bounds[1]) * 0.5f, cv = (bounds[2] + bounds[3]) * 0.5f;
+	const float half = max(bounds[1] - bounds[0], bounds[3] - bounds[2]) * 0.5f + 1.0f;
+	const float scale = size / (half * 2.0f);
+
+	memset(mask, 0, size * size);
 
 	for (int i = 0; i < nTris; i++)
 	{
 		const float *p0 = triUV[i * 3 + 0], *p1 = triUV[i * 3 + 1], *p2 = triUV[i * 3 + 2];
 
-		ShadowFillTriangle(mask,
+		ShadowFillTriangle(mask, size,
 			(p0[0] - cu + half) * scale, (p0[1] - cv + half) * scale,
 			(p1[0] - cu + half) * scale, (p1[1] - cv + half) * scale,
 			(p2[0] - cu + half) * scale, (p2[1] - cv + half) * scale);
 	}
 
-	// ---- 3. draw the filled cells: one quad per horizontal run of cells
-	const int tex = ShadowTexture(alpha);
+	// coverage of every cell: 0 empty .. 4 full
+	const int total = ss * ss;
 
-	if (tex <= 0)
-		return;
+	for (int y = 0; y < res; y++)
+	{
+		for (int x = 0; x < res; x++)
+		{
+			int cnt = 0;
 
+			for (int sy = 0; sy < ss; sy++)
+				for (int sx = 0; sx < ss; sx++)
+					cnt += mask[(y * ss + sy) * size + x * ss + sx];
+
+			level[y * res + x] = (byte)((cnt * 4 + total / 2) / total);
+		}
+	}
+
+	// ---- 3. draw
 	ShadowGL &gl = ShadowGLInit();
-	const float cell = (half * 2.0f) / SHADOW_RES;
-	const Vector origin2d = planePoint + axisU * (cu - half) + axisV * (cv - half);
+	const float cell = (half * 2.0f) / res;
+	const Vector origin2d = sp.point + sp.axisU * (cu - half) + sp.axisV * (cv - half);
 
 	gEngfuncs.pTriAPI->RenderMode(kRenderTransTexture);
 	gEngfuncs.pTriAPI->CullFace(TRI_NONE);
-	gRenderAPI.GL_Bind(0, tex);
-	gEngfuncs.pTriAPI->Color4ub(255, 255, 255, 255);
 
 	if (gl.Enable && gl.BlendFunc)
 	{
@@ -2078,57 +2148,74 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 		gl.BlendFunc(0x0302, 0x0303); // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
 	}
 
-	if (gl.Color4f)
-		gl.Color4f(1.0f, 1.0f, 1.0f, 1.0f);
-
 	if (gl.DepthMask)
 		gl.DepthMask(0);
 
-	int quads = 0;
-
-	gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
-
-	for (int y = 0; y < SHADOW_RES; y++)
+	// lv 4: runs of full cells; lv 1..3: single edge cells, lighter
+	for (int lv = 4; lv >= 1; lv--)
 	{
-		int x = 0;
+		const int tex = ShadowTexture(alpha * lv / 4);
 
-		while (x < SHADOW_RES)
+		if (tex <= 0 || alpha * lv / 4 < 1)
+			continue;
+
+		gRenderAPI.GL_Bind(0, tex);
+		gEngfuncs.pTriAPI->Color4ub(255, 255, 255, 255);
+
+		if (gl.Color4f)
+			gl.Color4f(1.0f, 1.0f, 1.0f, 1.0f);
+
+		int quads = 0;
+
+		gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+
+		for (int y = 0; y < res; y++)
 		{
-			if (!mask[y * SHADOW_RES + x])
+			int x = 0;
+
+			while (x < res)
 			{
+				if (level[y * res + x] != lv)
+				{
+					x++;
+					continue;
+				}
+
+				const int x0 = x;
+
 				x++;
-				continue;
-			}
 
-			const int x0 = x;
+				if (lv == 4)
+				{
+					while (x < res && level[y * res + x] == 4)
+						x++;
+				}
 
-			while (x < SHADOW_RES && mask[y * SHADOW_RES + x])
-				x++;
+				Vector q0 = origin2d + sp.axisU * (x0 * cell) + sp.axisV * (y * cell);
+				Vector q1 = origin2d + sp.axisU * (x * cell) + sp.axisV * (y * cell);
+				Vector q2 = origin2d + sp.axisU * (x * cell) + sp.axisV * ((y + 1) * cell);
+				Vector q3 = origin2d + sp.axisU * (x0 * cell) + sp.axisV * ((y + 1) * cell);
 
-			Vector q0 = origin2d + axisU * (x0 * cell) + axisV * (y * cell);
-			Vector q1 = origin2d + axisU * (x * cell) + axisV * (y * cell);
-			Vector q2 = origin2d + axisU * (x * cell) + axisV * ((y + 1) * cell);
-			Vector q3 = origin2d + axisU * (x0 * cell) + axisV * ((y + 1) * cell);
+				gEngfuncs.pTriAPI->TexCoord2f(0.5f, 0.5f);
+				gEngfuncs.pTriAPI->Vertex3fv(q0);
+				gEngfuncs.pTriAPI->Vertex3fv(q1);
+				gEngfuncs.pTriAPI->Vertex3fv(q2);
+				gEngfuncs.pTriAPI->Vertex3fv(q0);
+				gEngfuncs.pTriAPI->Vertex3fv(q2);
+				gEngfuncs.pTriAPI->Vertex3fv(q3);
 
-			gEngfuncs.pTriAPI->TexCoord2f(0.5f, 0.5f);
-			gEngfuncs.pTriAPI->Vertex3fv(q0);
-			gEngfuncs.pTriAPI->Vertex3fv(q1);
-			gEngfuncs.pTriAPI->Vertex3fv(q2);
-			gEngfuncs.pTriAPI->Vertex3fv(q0);
-			gEngfuncs.pTriAPI->Vertex3fv(q2);
-			gEngfuncs.pTriAPI->Vertex3fv(q3);
-
-			// keep every batch small
-			if (++quads >= 128)
-			{
-				quads = 0;
-				gEngfuncs.pTriAPI->End();
-				gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+				// keep every batch small
+				if (++quads >= 128)
+				{
+					quads = 0;
+					gEngfuncs.pTriAPI->End();
+					gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+				}
 			}
 		}
-	}
 
-	gEngfuncs.pTriAPI->End();
+		gEngfuncs.pTriAPI->End();
+	}
 
 	if (gl.DepthMask)
 		gl.DepthMask(1);
