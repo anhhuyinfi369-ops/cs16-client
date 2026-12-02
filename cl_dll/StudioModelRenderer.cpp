@@ -1764,19 +1764,18 @@ void CStudioModelRenderer::StudioRenderFinal(void)
 
 // ---- cl_shadows 2: a real shadow, shaped like the player ----
 // Every vertex of the player model is moved along the light direction onto the floor under the
-// player. The flattened triangles are filled into a small mask image on the CPU (overlapping
-// triangles just fill the same pixels), the mask is softened and drawn as ONE textured quad
-// on the floor. So the shadow has the same darkness everywhere, whatever cl_shadow_alpha is.
+// player. The flattened triangles are filled into a small mask on the CPU (overlapping triangles
+// just fill the same cells), then the filled cells are drawn as quads that never overlap, with a
+// black texture whose alpha is cl_shadow_alpha. So the whole shadow has one even darkness.
+// No texture is created or changed while playing (only one 4x4 texture per alpha value).
 //   cl_shadow_alpha  - darkness 0..255 (default 90)
-//   cl_shadow_soft   - blur of the edges, 0..3 (default 1)
 //   cl_shadow_dirx/y - sideways tilt of the light direction (default 0.25 / 0.15)
-#define SHADOW_RES 64
+#define SHADOW_RES 96
 
 typedef void (*PFN_GLENABLE)(unsigned int);
 typedef void (*PFN_GLBLEND)(unsigned int, unsigned int);
 typedef void (*PFN_GLDEPTHMASK)(unsigned char);
 typedef void (*PFN_GLCOLOR4F)(float, float, float, float);
-typedef void (*PFN_GLTEXSUBIMAGE2D)(unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void *);
 
 struct ShadowGL
 {
@@ -1785,7 +1784,6 @@ struct ShadowGL
 	PFN_GLBLEND BlendFunc;
 	PFN_GLDEPTHMASK DepthMask;
 	PFN_GLCOLOR4F Color4f;
-	PFN_GLTEXSUBIMAGE2D TexSubImage2D;
 };
 
 static ShadowGL &ShadowGLInit(void)
@@ -1804,9 +1802,43 @@ static ShadowGL &ShadowGLInit(void)
 	gl.BlendFunc = (PFN_GLBLEND)gRenderAPI.GL_GetProcAddress("glBlendFunc");
 	gl.DepthMask = (PFN_GLDEPTHMASK)gRenderAPI.GL_GetProcAddress("glDepthMask");
 	gl.Color4f = (PFN_GLCOLOR4F)gRenderAPI.GL_GetProcAddress("glColor4f");
-	gl.TexSubImage2D = (PFN_GLTEXSUBIMAGE2D)gRenderAPI.GL_GetProcAddress("glTexSubImage2D");
 
 	return gl;
+}
+
+// a 4x4 black texture whose alpha is the darkness of the shadow (made again when it changes)
+static int ShadowTexture(int alpha)
+{
+	static int tex = 0;
+	static int texAlpha = -1;
+	char name[32];
+
+	snprintf(name, sizeof(name), "*playershadow%d", alpha);
+
+	// textures are thrown away on a map change: then make it again
+	if (texAlpha == alpha && gRenderAPI.GL_FindTexture && gRenderAPI.GL_FindTexture(name) <= 0)
+		texAlpha = -1;
+
+	if (texAlpha != alpha)
+	{
+		byte pixels[4 * 4 * 4];
+
+		for (int i = 0; i < 16; i++)
+		{
+			pixels[i * 4 + 0] = 0;
+			pixels[i * 4 + 1] = 0;
+			pixels[i * 4 + 2] = 0;
+			pixels[i * 4 + 3] = (byte)alpha;
+		}
+
+		int existing = gRenderAPI.GL_FindTexture ? gRenderAPI.GL_FindTexture(name) : 0;
+
+		tex = existing > 0 ? existing : gRenderAPI.GL_CreateTexture(name, 4, 4, pixels,
+			(texFlags_t)(TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA | TF_NEAREST));
+		texAlpha = alpha;
+	}
+
+	return tex;
 }
 
 // fill one triangle (pixel coordinates) into the mask
@@ -1846,11 +1878,9 @@ static void ShadowFillTriangle(byte *mask, float x0, float y0, float x1, float y
 
 void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 {
-	static cvar_t *pAlpha = NULL, *pDirX = NULL, *pDirY = NULL, *pSoft = NULL;
+	static cvar_t *pAlpha = NULL, *pDirX = NULL, *pDirY = NULL;
 	static Vector projected[8192];
-	static byte mask[SHADOW_RES * SHADOW_RES], blur[SHADOW_RES * SHADOW_RES];
-	static byte pixels[SHADOW_RES * SHADOW_RES * 4];
-	static int texnum[MAX_PLAYERS + 1];
+	static byte mask[SHADOW_RES * SHADOW_RES];
 	static float tri2d[8192][2];
 
 	if (!pAlpha)
@@ -1858,7 +1888,6 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 		pAlpha = CVAR_CREATE("cl_shadow_alpha", "90", FCVAR_ARCHIVE);
 		pDirX = CVAR_CREATE("cl_shadow_dirx", "0.25", FCVAR_ARCHIVE);
 		pDirY = CVAR_CREATE("cl_shadow_diry", "0.15", FCVAR_ARCHIVE);
-		pSoft = CVAR_CREATE("cl_shadow_soft", "1", FCVAR_ARCHIVE);
 	}
 
 	if (!g_iXash || !IEngineStudio.IsHardware() || !pplayer)
@@ -1866,7 +1895,7 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 
 	const int alpha = max(0, min(255, (int)pAlpha->value));
 
-	if (alpha == 0 || m_nPlayerIndex < 0 || m_nPlayerIndex > MAX_PLAYERS)
+	if (alpha == 0)
 		return;
 
 	model_t *pModel = IEngineStudio.SetupPlayerModel(m_nPlayerIndex);
@@ -2012,7 +2041,7 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 
 	// a square around the shadow, with a border for the blur
 	const float cu = (minU + maxU) * 0.5f, cv = (minV + maxV) * 0.5f;
-	const float half = max(maxU - minU, maxV - minV) * 0.5f + 4.0f;
+	const float half = max(maxU - minU, maxV - minV) * 0.5f + 1.0f;
 	const float scale = SHADOW_RES / (half * 2.0f);
 
 	// ---- 2. fill the mask
@@ -2028,85 +2057,19 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 			(p2[0] - cu + half) * scale, (p2[1] - cv + half) * scale);
 	}
 
-	// ---- 3. soft edges: a few box blur passes
-	const int passes = max(0, min(3, (int)pSoft->value));
+	// ---- 3. draw the filled cells: one quad per horizontal run of cells
+	const int tex = ShadowTexture(alpha);
 
-	for (int p = 0; p < passes; p++)
-	{
-		for (int y = 0; y < SHADOW_RES; y++)
-		{
-			for (int x = 0; x < SHADOW_RES; x++)
-			{
-				int sum = 0, cnt = 0;
-
-				for (int dy = -1; dy <= 1; dy++)
-				{
-					const int yy = y + dy;
-
-					if (yy < 0 || yy >= SHADOW_RES)
-						continue;
-
-					for (int dx = -1; dx <= 1; dx++)
-					{
-						const int xx = x + dx;
-
-						if (xx < 0 || xx >= SHADOW_RES)
-							continue;
-
-						sum += mask[yy * SHADOW_RES + xx];
-						cnt++;
-					}
-				}
-
-				blur[y * SHADOW_RES + x] = (byte)(sum / cnt);
-			}
-		}
-
-		memcpy(mask, blur, sizeof(mask));
-	}
-
-	for (int i = 0; i < SHADOW_RES * SHADOW_RES; i++)
-	{
-		pixels[i * 4 + 0] = 0;
-		pixels[i * 4 + 1] = 0;
-		pixels[i * 4 + 2] = 0;
-		pixels[i * 4 + 3] = (byte)((mask[i] * alpha) / 255);
-	}
-
-	// ---- 4. upload into this player's texture
-	ShadowGL &gl = ShadowGLInit();
-	char texName[32];
-
-	snprintf(texName, sizeof(texName), "*plshadow%d", m_nPlayerIndex);
-
-	// textures are thrown away on a map change: then make it again
-	if (texnum[m_nPlayerIndex] > 0 && gRenderAPI.GL_FindTexture && gRenderAPI.GL_FindTexture(texName) <= 0)
-		texnum[m_nPlayerIndex] = 0;
-
-	if (texnum[m_nPlayerIndex] <= 0 || !gl.TexSubImage2D)
-	{
-		// first time (or no glTexSubImage2D): create / replace the whole texture
-		texnum[m_nPlayerIndex] = gRenderAPI.GL_CreateTexture(texName, SHADOW_RES, SHADOW_RES, pixels,
-			(texFlags_t)(TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA | TF_UPDATE));
-	}
-	else
-	{
-		gRenderAPI.GL_Bind(0, texnum[m_nPlayerIndex]);
-		gl.TexSubImage2D(0x0DE1 /* GL_TEXTURE_2D */, 0, 0, 0, SHADOW_RES, SHADOW_RES,
-			0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, pixels);
-	}
-
-	if (texnum[m_nPlayerIndex] <= 0)
+	if (tex <= 0)
 		return;
 
-	// ---- 5. one quad on the floor
-	const Vector c = planePoint + axisU * cu + axisV * cv;
-	const Vector du = axisU * half, dv = axisV * half;
-	Vector q0 = c - du - dv, q1 = c + du - dv, q2 = c + du + dv, q3 = c - du + dv;
+	ShadowGL &gl = ShadowGLInit();
+	const float cell = (half * 2.0f) / SHADOW_RES;
+	const Vector origin2d = planePoint + axisU * (cu - half) + axisV * (cv - half);
 
 	gEngfuncs.pTriAPI->RenderMode(kRenderTransTexture);
 	gEngfuncs.pTriAPI->CullFace(TRI_NONE);
-	gRenderAPI.GL_Bind(0, texnum[m_nPlayerIndex]);
+	gRenderAPI.GL_Bind(0, tex);
 	gEngfuncs.pTriAPI->Color4ub(255, 255, 255, 255);
 
 	if (gl.Enable && gl.BlendFunc)
@@ -2121,15 +2084,50 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 	if (gl.DepthMask)
 		gl.DepthMask(0);
 
-	// texture rows follow the V axis, columns the U axis
-	gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
-		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q0);
-		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q1);
-		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q2);
+	int quads = 0;
 
-		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 0.0f); gEngfuncs.pTriAPI->Vertex3fv(q0);
-		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q2);
-		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 1.0f); gEngfuncs.pTriAPI->Vertex3fv(q3);
+	gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+
+	for (int y = 0; y < SHADOW_RES; y++)
+	{
+		int x = 0;
+
+		while (x < SHADOW_RES)
+		{
+			if (!mask[y * SHADOW_RES + x])
+			{
+				x++;
+				continue;
+			}
+
+			const int x0 = x;
+
+			while (x < SHADOW_RES && mask[y * SHADOW_RES + x])
+				x++;
+
+			Vector q0 = origin2d + axisU * (x0 * cell) + axisV * (y * cell);
+			Vector q1 = origin2d + axisU * (x * cell) + axisV * (y * cell);
+			Vector q2 = origin2d + axisU * (x * cell) + axisV * ((y + 1) * cell);
+			Vector q3 = origin2d + axisU * (x0 * cell) + axisV * ((y + 1) * cell);
+
+			gEngfuncs.pTriAPI->TexCoord2f(0.5f, 0.5f);
+			gEngfuncs.pTriAPI->Vertex3fv(q0);
+			gEngfuncs.pTriAPI->Vertex3fv(q1);
+			gEngfuncs.pTriAPI->Vertex3fv(q2);
+			gEngfuncs.pTriAPI->Vertex3fv(q0);
+			gEngfuncs.pTriAPI->Vertex3fv(q2);
+			gEngfuncs.pTriAPI->Vertex3fv(q3);
+
+			// keep every batch small
+			if (++quads >= 128)
+			{
+				quads = 0;
+				gEngfuncs.pTriAPI->End();
+				gEngfuncs.pTriAPI->Begin(TRI_TRIANGLES);
+			}
+		}
+	}
+
 	gEngfuncs.pTriAPI->End();
 
 	if (gl.DepthMask)
