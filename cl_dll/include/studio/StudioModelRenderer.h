@@ -57,6 +57,20 @@ public:
 	virtual void StudioProcessGait(entity_state_t *pplayer);
 	virtual void StudioSetShadowSprite(int idx);
 	void StudioDrawShadow(Vector origin, float scale);
+	void StudioRagdoll(int playerNum); // cl_ragdoll: physics for dying players and corpses
+	void StudioRagdollRelease(void);
+	bool StudioIsDeathSequence(int seq);
+	void StudioDrawPlanarShadow(entity_state_t *pplayer); // cl_shadows 2: shadow shaped like the player
+
+	// ---- view model hands ----
+	// models/hand/v_hand*.mdl (arms only) are drawn on top of the weapon view model
+	// (weapon only). Both share the arm skeleton, so the hand model just reuses the
+	// weapon's animated bones, matched by bone name.
+	model_t *StudioGetViewHandModel(void);
+	void StudioMergeBonesFromWeapon(model_t *pHandModel);
+	void StudioDrawViewHands(float *lightdir);
+	void ViewHandCycle(int dir);   // viewhand_next / viewhand_prev
+	void ViewHandList(void);       // viewhand_list
 
 
 public:
@@ -98,6 +112,11 @@ public:
 	float (*m_pbonetransform)[MAXSTUDIOBONES][3][4];
 	float (*m_plighttransform)[MAXSTUDIOBONES][3][4];
 	entity_state_t *m_pplayer;
+
+	cvar_t *m_pCvarViewHand;     // cl_viewhand: -1 = off, 0 = v_hand.mdl, N = v_hand_N.mdl
+	model_t *m_pHandModel;
+	char m_szHandName[64];       // name we resolved m_pHandModel for
+	char m_szHandLevel[64];      // level we resolved it on (model pointers die with the level)
 };
 
 #endif
