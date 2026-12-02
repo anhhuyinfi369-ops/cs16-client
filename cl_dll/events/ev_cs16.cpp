@@ -41,6 +41,7 @@
 #include "pm_shared.h"
 #include "com_weapons.h"
 #include "draw_util.h"
+#include "ragdoll.h"
 
 extern float g_flRoundTime;
 
@@ -613,6 +614,9 @@ void EV_HLDM_FireBullets(int idx,
 				vecEnd[i] = vecShotSrc[ i ] + flDistance * vecDir[ i ];
 			}
 		}
+
+		// corpses and dying players are pushed by bullets
+		Ragdoll_Shot( vecShotSrc, vecDir, flDistance, 150.0f + 12.0f * iPenetrationPower );
 
 		gEngfuncs.pEventAPI->EV_SetUpPlayerPrediction( false, true );
 
