@@ -55,14 +55,20 @@ for path in cpp_files():
     if not n:
         continue
 
-    orig = assign.search(s).group(2).strip()
-    s = assign.sub(lambda m: '/* %s */ %s %s ( %s ) || %s;' % (MARK, REGISTER, m.group(1), m.group(2).strip(), CVAR_EXPR), s)
+    # the value from gameinfo is kept in a variable of this file, so it can be used again later
+    # (the original expression may use local variables that only exist where it is)
+    s = assign.sub(lambda m: '{ /* %s */ %s g_cs16GameinfoText = ( %s ) ? true : false; %s g_cs16GameinfoText || %s; }'
+                   % (MARK, REGISTER, m.group(2).strip(), m.group(1), CVAR_EXPR), s)
+
+    includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+    pos = includes[-1].end() if includes else 0
+    s = s[:pos] + '\n// %s text from gameinfo (GFL_RENDER_PICBUTTON_TEXT)\nstatic bool g_cs16GameinfoText = false;\n' % MARK + s[pos:]
 
     # read it again before the button pictures are loaded (config.cfg comes after UI_Init)
     load = re.compile(r'(\n([ \t]*)uiStatic\.btns\.LoadBmpButtons\s*\(\s*\)\s*;)')
     if load.search(s):
-        s = load.sub(lambda m: '\n%s/* %s */ uiStatic.renderPicbuttonText = ( %s ) || %s;%s'
-                     % (m.group(2), MARK, orig, CVAR_EXPR, m.group(1)), s, count=1)
+        s = load.sub(lambda m: '\n%s/* %s */ uiStatic.renderPicbuttonText = g_cs16GameinfoText || %s;%s'
+                     % (m.group(2), MARK, CVAR_EXPR, m.group(1)), s, count=1)
 
     write(path, s)
     total += n
@@ -106,4 +112,3 @@ for path in cpp_files():
 
 if not patched_font:
     print('WARNING: CFontManager::FindFontDataFile not found, ui_font will not work (text buttons still do)')
-    
