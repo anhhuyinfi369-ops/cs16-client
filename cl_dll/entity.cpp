@@ -27,6 +27,7 @@
 #include "particleman.h"
 #include "particleman_internal.h"
 #include "ragdoll.h"
+#include "hl2flashlight.h"
 
 extern vec3_t v_origin;
 
@@ -41,6 +42,7 @@ HUD_AddEntity
 int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname )
 {
 	Ragdoll_NoteEntity( ent, modelname );
+	HL2Flashlight_StripEngineLight( ent );
 
 	switch ( type )
 	{
@@ -232,6 +234,8 @@ void DLLEXPORT HUD_CreateEntities( void )
 	// Add in any game specific objects
 
 	GetClientVoiceHud()->CreateEntities();
+
+	HL2Flashlight_CreateEntities();
 }
 
 /*

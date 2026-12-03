@@ -18,6 +18,7 @@
 #include "environment.h"
 #include "GameStudioModelRenderer.h"
 #include "ragdoll.h"
+#include "hl2flashlight.h"
 
 extern int g_iWaterLevel;
 
@@ -76,4 +77,6 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 		g_pParticleMan->Update();
 		g_Environment.Update();
 	}
+
+	HL2Flashlight_DrawTransparent();
 }

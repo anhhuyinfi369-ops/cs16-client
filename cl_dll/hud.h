@@ -614,6 +614,7 @@ public:
 	void Reset( void );
 	CHudMsgFunc(Flashlight);
 	CHudMsgFunc(FlashBat);
+	int IsOn( void ) const { return m_fOn; }
 	
 private:
 	CClientSprite m_hSprite1;
