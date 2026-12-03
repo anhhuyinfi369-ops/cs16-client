@@ -112,3 +112,101 @@ for path in cpp_files():
 
 if not patched_font:
     print('WARNING: CFontManager::FindFontDataFile not found, ui_font will not work (text buttons still do)')
+
+# ---- 3. simpler main menu: no "Load Game", "View Readme", "Previews";
+#         "Training Room" becomes "Create Game" (the menu to choose a map and start a game)
+main_path = os.path.join(root, 'menus', 'Main.cpp')
+
+if not os.path.exists(main_path):
+    print('WARNING: menus/Main.cpp not found, main menu not changed')
+else:
+    s = read(main_path)
+
+    if MARK in s:
+        print('already patched: menus/Main.cpp')
+    else:
+        ok = True
+
+        # a) the Training Room button opens the Create Game menu
+        last = None
+        for m in re.finditer(r'\n[ \t]*hazardCourse\.onReleased\s*=[^;]*;', s):
+            last = m
+
+        if last:
+            add = ('\n\t// %s "Training Room" -> "Create Game"\n'
+                   '\thazardCourse.SetNameAndStatus( "Create Game", "Choose a map and start a game with bots." );\n'
+                   '\thazardCourse.onReleasedClActive = UI_CreateGame_Menu;\n'
+                   '\thazardCourse.onReleased = UI_CreateGame_Menu;\n') % MARK
+            s = s[:last.end()] + add + s[last.end():]
+        else:
+            ok = False
+            print('WARNING: hazardCourse.onReleased not found, Training Room not changed')
+
+        # b) at the end of VidInit: hide the removed buttons and place the others again
+        m = re.search(r'void\s+CMenuMain::VidInit\s*\(([^)]*)\)\s*\{', s)
+
+        if m:
+            depth = 0
+            i = m.end() - 1
+            end = -1
+
+            while i < len(s):
+                if s[i] == '{':
+                    depth += 1
+                elif s[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+                i += 1
+
+            if end > 0:
+                layout = '''
+	// %s simpler main menu: Load Game, View Readme and Previews are hidden, the other
+	// buttons are placed again from the bottom without gaps
+	{
+		const int cs_hoff = ( 70 / 640.0 ) * 1024.0;
+		const int cs_gap = (( 404 - 373 ) / 480.0 ) * 768.0;
+		const bool cs_single = gpGlobals->maxClients < 2;
+		int cs_y = ( 404 / 480.0 ) * 768.0 + cs_gap; // where Quit always was
+
+		saveRestore.SetVisibility( false );
+		readme.SetVisibility( false );
+		previews.SetVisibility( false );
+
+		quit.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+
+		if( EngFuncs::GetCvarFloat( "host_allow_changegame" ))
+		{
+			customGame.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+		}
+
+		multiPlayer.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+		configuration.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+		hazardCourse.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+
+		if( connected )
+		{
+			resumeGame.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+
+			if( !cs_single )
+			{
+				disconnect.SetCoord( cs_hoff, cs_y ); cs_y -= cs_gap;
+			}
+		}
+
+		console.SetCoord( cs_hoff, cs_y );
+	}
+''' % MARK
+                # the parameter that tells if a game is running (named "connected" in mainui)
+                pm = re.match(r'\s*bool\s+(\w+)\s*$', m.group(1))
+                layout = layout.replace('if( connected )', 'if( %s )' % (pm.group(1) if pm else 'CL_IsActive()'))
+                s = s[:end] + layout + s[end:]
+            else:
+                ok = False
+        else:
+            ok = False
+            print('WARNING: CMenuMain::VidInit not found, buttons not hidden')
+
+        write(main_path, s)
+        print('patched (main menu):', 'menus/Main.cpp', '' if ok else '(partly)')
