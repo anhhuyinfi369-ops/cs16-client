@@ -210,3 +210,66 @@ else:
 
         write(main_path, s)
         print('patched (main menu):', 'menus/Main.cpp', '' if ok else '(partly)')
+
+# ---- 4. [cs16-advmenu] "Advanced Settings" window for the new commands
+#         - copies mainui_patch/menus/AdvancedSettings.cpp into mainui_cpp/menus/
+#         - Configuration menu gets an "Advanced Settings" button (console: menu_advsettings)
+#         - the menu fonts get the Vietnamese letters (the window can be shown in Vietnamese)
+import shutil
+
+ADV = '[cs16-advmenu]'
+here = os.path.dirname(os.path.abspath(__file__))
+adv_src = os.path.join(here, 'menus', 'AdvancedSettings.cpp')
+
+if not os.path.exists(adv_src):
+    print('NOTE: mainui_patch/menus/AdvancedSettings.cpp not found, Advanced Settings window skipped')
+else:
+    shutil.copyfile(adv_src, os.path.join(root, 'menus', 'AdvancedSettings.cpp'))
+    print('copied: menus/AdvancedSettings.cpp')
+
+    # a) button in the Configuration menu
+    cfg_path = os.path.join(root, 'menus', 'Configuration.cpp')
+    if not os.path.exists(cfg_path):
+        print('WARNING: menus/Configuration.cpp not found, open the window with the console command menu_advsettings')
+    else:
+        s = read(cfg_path)
+        if ADV in s:
+            print('already patched: menus/Configuration.cpp')
+        else:
+            btn = ('\n%s// %s\n%sAddButton( "Advanced Settings", "Shadows, ragdoll, flashlight, legs, minimap and more.",\n'
+                   '%s\tPC_GAME_OPTIONS, UI_AdvSettings_Menu, QMF_NOTIFY );')
+            m = re.search(r'\n([ \t]*)AddButton\s*\(\s*L\s*\(\s*"Done"\s*\)', s)
+            if not m:
+                allb = list(re.finditer(r'\n([ \t]*)AddButton\s*\(', s))
+                m = allb[-1] if allb else None
+            if not m:
+                print('WARNING: no AddButton in Configuration.cpp, open the window with menu_advsettings')
+            else:
+                ind = m.group(1)
+                s = s[:m.start()] + btn % (ind, ADV, ind, ind) + s[m.start():]
+                includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+                pos = includes[-1].end() if includes else 0
+                s = s[:pos] + '\nvoid UI_AdvSettings_Menu( void ); // %s\n' % ADV + s[pos:]
+                write(cfg_path, s)
+                print('patched (Advanced Settings button): menus/Configuration.cpp')
+
+    # b) Vietnamese letters in the menu fonts
+    done_font = False
+    for path in cpp_files():
+        s = read(path)
+        m = re.search(r'\n([ \t]*)\{\s*0x0400\s*,\s*0x045F\s*,\s*NULL\s*,\s*0\s*\}\s*,[^\n]*', s)
+        if not m:
+            continue
+        if ADV in s:
+            print('already patched:', os.path.relpath(path, root))
+        else:
+            ind = m.group(1)
+            add = ('\n%s{ 0x01A0, 0x01B0, NULL, 0 }, // %s Vietnamese (o, u with horn)'
+                   '\n%s{ 0x1EA0, 0x1EF9, NULL, 0 }, // %s Vietnamese (latin extended additional)') % (ind, ADV, ind, ADV)
+            s = s[:m.end()] + add + s[m.end():]
+            write(path, s)
+            print('patched (Vietnamese font letters):', os.path.relpath(path, root))
+        done_font = True
+        break
+    if not done_font:
+        print('WARNING: font character ranges not found, use English in the window (ui_adv_lang 1)')
