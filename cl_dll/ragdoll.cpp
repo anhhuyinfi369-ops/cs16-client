@@ -181,7 +181,7 @@ public:
 	void Impulse(const Vector &pt, const Vector &dir, float power);
 	void Explode(const Vector &origin, float radius, float power);
 	bool HitByRay(const Vector &start, const Vector &dir, float length, float power, Vector *hitPos = NULL);
-	void PushAll(const Vector &dir, float speed);
+	void PushAll(const Vector &dir, float speed, float limit);
 	float pushed;	// total speed given by PushAll (a burst or a shotgun must not launch the body)
 
 	bool asleep;
@@ -487,9 +487,9 @@ bool CRagdoll::HitByRay(const Vector &start, const Vector &dir, float length, fl
 }
 
 // the whole body is thrown back by a shot (speed in units/s)
-void CRagdoll::PushAll(const Vector &dir, float speed)
+void CRagdoll::PushAll(const Vector &dir, float speed, float limit)
 {
-	speed = min(speed, 320.0f - pushed);
+	speed = min(speed, limit - pushed);
 
 	if (speed <= 0.0f)
 		return;
@@ -877,7 +877,7 @@ struct RagEntry
 static RagEvent g_Events[EVENTS_MAX];
 static int g_nEvents = 0;
 static RagEntry g_Entries[ENTRIES_MAX];
-static cvar_t *g_pOn = NULL, *g_pSpin, *g_pFric, *g_pPower;
+static cvar_t *g_pOn = NULL, *g_pSpin, *g_pFric, *g_pPower, *g_pPush;
 
 static double NowTime(void) { return (double)gEngfuncs.GetClientTime(); }
 
@@ -951,7 +951,13 @@ static void ApplyEvent(CRagdoll &rd, const RagEvent &e, bool fx = false)
 		if (rd.HitByRay(e.a, e.b, e.v1, e.v2, &hit))
 		{
 			if (justDied)
-				rd.PushAll(e.b, e.v2 * 0.35f);
+			{
+				// cl_ragdoll_push scales both the push of each shot and the limit of all of them
+				const float push = g_pPush ? max(0.0f, g_pPush->value) : 0.5f;
+
+				if (push > 0.0f)
+					rd.PushAll(e.b, e.v2 * 0.35f * push, 320.0f * push);
+			}
 
 			if (fx)
 				RagdollBlood(hit, e.b);
@@ -970,6 +976,7 @@ static void EnsureCvars(void)
 	g_pSpin = CVAR_CREATE("cl_ragdoll_spin", "1", FCVAR_ARCHIVE);
 	g_pFric = CVAR_CREATE("cl_ragdoll_fric", "0.35", FCVAR_ARCHIVE);
 	g_pPower = CVAR_CREATE("cl_ragdoll_power", "1", FCVAR_ARCHIVE);
+	g_pPush = CVAR_CREATE("cl_ragdoll_push", "0.5", FCVAR_ARCHIVE);	// how far the killing shot throws the body
 }
 
 void Ragdoll_Shot(const float *start, const float *dir, float length, float power)

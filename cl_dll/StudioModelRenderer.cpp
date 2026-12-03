@@ -851,7 +851,7 @@ bool CStudioModelRenderer::StudioIsDeathSequence(int seq)
 	{
 		if (n < 2)
 		{
-			if (strncmp(low, names[n], strlen(names[n])) == 0)
+			if (strstr(low, names[n]))	// death1, crouch_die, ...
 				return true;
 		}
 		else if (strcmp(low, names[n]) == 0)
@@ -2079,11 +2079,27 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 						break;
 
 				if (j < m_nCachedBones)
+				{
 					memcpy(weaponBones[i], m_rgCachedBoneTransform[j], sizeof(weaponBones[i]));
-				else if (pbones[i].parent >= 0 && pbones[i].parent < i)
-					memcpy(weaponBones[i], weaponBones[pbones[i].parent], sizeof(weaponBones[i]));
+					continue;
+				}
+
+				// a bone of the weapon itself: its own offset and rotation (default pose)
+				// on top of its parent, like StudioMergeBones does
+				float local[3][4];
+				vec4_t q;
+				float ang[3] = { pbones[i].value[3], pbones[i].value[4], pbones[i].value[5] };
+
+				AngleQuaternion(ang, q);
+				QuaternionMatrix(q, local);
+				local[0][3] = pbones[i].value[0];
+				local[1][3] = pbones[i].value[1];
+				local[2][3] = pbones[i].value[2];
+
+				if (pbones[i].parent >= 0 && pbones[i].parent < i)
+					ConcatTransforms(weaponBones[pbones[i].parent], local, weaponBones[i]);
 				else
-					memcpy(weaponBones[i], m_rgCachedBoneTransform[0], sizeof(weaponBones[i]));
+					ConcatTransforms(m_rgCachedBoneTransform[0], local, weaponBones[i]);
 			}
 
 			nTris = ShadowCollect(whdr, 0, weaponBones, sp, triUV, nTris, bounds);
