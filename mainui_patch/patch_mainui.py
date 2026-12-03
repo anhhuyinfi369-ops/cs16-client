@@ -3,61 +3,107 @@
 #   ui_text_buttons 1  - the menu buttons are written with the menu font instead of the
 #                        pictures of gfx/shell/btns_main.bmp (default 1)
 #   ui_font "<file>"   - a .ttf font file for all menu text, e.g. "gfx/fonts/myfont.ttf"
-#                        (empty = the normal font gfx/fonts/FiraSans-Regular.ttf)
+#                        (empty = the normal menu font)
+# The changes are found by searching the code (not exact lines), so they keep working when
+# the mainui_cpp version changes a little.
 # Usage: python3 mainui_patch/patch_mainui.py 3rdparty/mainui_cpp
 import os
+import re
 import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else '3rdparty/mainui_cpp'
 MARK = '[cs16-textmenu]'
 
+CVAR_EXPR = 'EngFuncs::GetCvarFloat( "ui_text_buttons" ) != 0.0f'
+REGISTER = ('EngFuncs::CvarRegister( "ui_text_buttons", "1", FCVAR_ARCHIVE ); '
+            'EngFuncs::CvarRegister( "ui_font", "", FCVAR_ARCHIVE );')
 
-def patch(rel, pairs):
-    path = os.path.join(root, rel)
+
+def read(path):
     with open(path, 'r', encoding='utf-8', errors='surrogateescape', newline='') as f:
-        s = f.read()
-    if MARK in s:
-        print('already patched:', rel)
-        return
-    crlf = '\r\n' in s
-    t = s.replace('\r\n', '\n')
-    for old, new in pairs:
-        if t.count(old) != 1:
-            sys.exit('mainui patch FAILED in %s, text not found:\n%s' % (rel, old))
-        t = t.replace(old, new, 1)
-    if crlf:
-        t = t.replace('\n', '\r\n')
+        return f.read()
+
+
+def write(path, s):
     with open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
-        f.write(t)
-    print('patched:', rel)
+        f.write(s)
 
 
-patch('BaseMenu.cpp', [
-    ('\tuiStatic.renderPicbuttonText = gMenu.m_gameinfo.flags & GFL_RENDER_PICBUTTON_TEXT;\n',
-     '\t// ' + MARK + ' ui_text_buttons 1: the menu buttons are written with the menu font\n'
-     '\t// instead of the pictures of gfx/shell/btns_main.bmp; ui_font: .ttf file for the menu text\n'
-     '\tEngFuncs::CvarRegister( "ui_text_buttons", "1", FCVAR_ARCHIVE );\n'
-     '\tEngFuncs::CvarRegister( "ui_font", "", FCVAR_ARCHIVE );\n'
-     '\tuiStatic.renderPicbuttonText = ( gMenu.m_gameinfo.flags & GFL_RENDER_PICBUTTON_TEXT ) ||\n'
-     '\t\tEngFuncs::GetCvarFloat( "ui_text_buttons" ) != 0.0f;\n'),
-    ('\t// load all menu buttons\n\tuiStatic.btns.LoadBmpButtons();\n',
-     '\t// ' + MARK + ' read again: config.cfg is executed after UI_Init\n'
-     '\tuiStatic.renderPicbuttonText = ( gMenu.m_gameinfo.flags & GFL_RENDER_PICBUTTON_TEXT ) ||\n'
-     '\t\tEngFuncs::GetCvarFloat( "ui_text_buttons" ) != 0.0f;\n\n'
-     '\t// load all menu buttons\n\tuiStatic.btns.LoadBmpButtons();\n'),
-])
+def cpp_files():
+    for d, _, files in os.walk(root):
+        if '.git' in d:
+            continue
+        for n in files:
+            if n.endswith('.cpp'):
+                yield os.path.join(d, n)
 
-patch('font/FontManager.cpp', [
-    ('\tif( !strcmp( name, "Trebuchet MS" ))\n\t{\n\t\tQ_strncpy( dataFile, "gfx/fonts/FiraSans-Regular.ttf", dataFileChars );\n',
-     '\tif( !strcmp( name, "Trebuchet MS" ))\n\t{\n'
-     '\t\t// ' + MARK + ' custom font for the menu text: ui_font "gfx/fonts/xxx.ttf"\n'
-     '\t\tconst char *custom = EngFuncs::GetCvarString( "ui_font" );\n\n'
-     '\t\tif( custom && custom[0] )\n\t\t{\n'
-     '\t\t\tint len = 0;\n'
-     '\t\t\tbyte *data = EngFuncs::COM_LoadFile( custom, &len );\n\n'
-     '\t\t\tif( data )\n\t\t\t{\n'
-     '\t\t\t\tEngFuncs::COM_FreeFile( data );\n'
-     '\t\t\t\tQ_strncpy( dataFile, custom, dataFileChars );\n'
-     '\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\n'
-     '\t\tQ_strncpy( dataFile, "gfx/fonts/FiraSans-Regular.ttf", dataFileChars );\n'),
-])
+
+# ---- 1. text buttons: every "uiStatic.renderPicbuttonText = <expr>;" also looks at ui_text_buttons
+assign = re.compile(r'(uiStatic\.renderPicbuttonText\s*=)(?!=)\s*([^;]+);')
+total = 0
+
+for path in cpp_files():
+    s = read(path)
+
+    if MARK in s and 'ui_text_buttons' in s:
+        print('already patched:', os.path.relpath(path, root))
+        total += 1
+        continue
+
+    n = len(assign.findall(s))
+
+    if not n:
+        continue
+
+    orig = assign.search(s).group(2).strip()
+    s = assign.sub(lambda m: '/* %s */ %s %s ( %s ) || %s;' % (MARK, REGISTER, m.group(1), m.group(2).strip(), CVAR_EXPR), s)
+
+    # read it again before the button pictures are loaded (config.cfg comes after UI_Init)
+    load = re.compile(r'(\n([ \t]*)uiStatic\.btns\.LoadBmpButtons\s*\(\s*\)\s*;)')
+    if load.search(s):
+        s = load.sub(lambda m: '\n%s/* %s */ uiStatic.renderPicbuttonText = ( %s ) || %s;%s'
+                     % (m.group(2), MARK, orig, CVAR_EXPR, m.group(1)), s, count=1)
+
+    write(path, s)
+    total += n
+    print('patched (text buttons):', os.path.relpath(path, root), n, 'place(s)')
+
+if total == 0:
+    sys.exit('mainui patch FAILED: "uiStatic.renderPicbuttonText =" was not found in any .cpp file of ' + root)
+
+# ---- 2. ui_font: custom .ttf for the menu text
+font_fn = re.compile(r'(bool\s+CFontManager::FindFontDataFile\s*\(\s*const\s+char\s*\*\s*(\w+)[^)]*?char\s*\*\s*(\w+)\s*,\s*size_t\s+(\w+)\s*\)\s*\{)')
+patched_font = False
+
+for path in cpp_files():
+    s = read(path)
+    m = font_fn.search(s)
+
+    if not m:
+        continue
+
+    if 'ui_font' in s:
+        print('already patched:', os.path.relpath(path, root))
+        patched_font = True
+        break
+
+    name, out, size = m.group(2), m.group(3), m.group(4)
+    code = ('\n\t// %s custom font for the menu text: ui_font "gfx/fonts/xxx.ttf"\n'
+            '\tif( !strcmp( %s, "Trebuchet MS" ))\n\t{\n'
+            '\t\tconst char *custom = EngFuncs::GetCvarString( "ui_font" );\n\n'
+            '\t\tif( custom && custom[0] )\n\t\t{\n'
+            '\t\t\tint len = 0;\n'
+            '\t\t\tbyte *data = EngFuncs::COM_LoadFile( custom, &len );\n\n'
+            '\t\t\tif( data )\n\t\t\t{\n'
+            '\t\t\t\tEngFuncs::COM_FreeFile( data );\n'
+            '\t\t\t\tQ_strncpy( %s, custom, %s );\n'
+            '\t\t\t\treturn true;\n\t\t\t}\n\t\t}\n\t}\n') % (MARK, name, out, size)
+    s = s[:m.end()] + code + s[m.end():]
+    write(path, s)
+    patched_font = True
+    print('patched (ui_font):', os.path.relpath(path, root))
+    break
+
+if not patched_font:
+    print('WARNING: CFontManager::FindFontDataFile not found, ui_font will not work (text buttons still do)')
+    
