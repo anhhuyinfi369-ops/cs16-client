@@ -1,16 +1,17 @@
-# Builds only libclient_android_arm64.so (the cl_dll code: HUD, minimap, ragdoll, shadow...)
-# Start it by hand: Actions tab -> "Build libclient arm64" -> Run workflow.
-name: Build libclient arm64
+# Builds only libmenu_android_arm64.so (the menu, mainui_cpp) with the menu patches.
+# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu arm64" -> Run workflow.
+name: Build libmenu arm64
 on:
+  push:
   workflow_dispatch:
 
 concurrency:
-  group: libclient-${{ github.ref }}
+  group: libmenu-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  libclient:
-    name: libclient arm64
+  libmenu:
+    name: libmenu arm64
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
@@ -22,12 +23,19 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: libclient-ccache-${{ github.sha }}
+          key: libmenu-ccache-${{ github.sha }}
           restore-keys: |
-            libclient-ccache-
+            libmenu-ccache-
+      - name: Apply mainui patches
+        run: |
+          if [ -f mainui_patch/patch_mainui.py ]; then
+            python3 mainui_patch/patch_mainui.py 3rdparty/mainui_cpp
+          else
+            echo "No mainui_patch folder, building the menu without patches"
+          fi
       - name: Install ccache
         run: sudo apt-get update && sudo apt-get install -y ccache
-      - name: Configure (client only)
+      - name: Configure (menu only)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
           if [ ! -d "$NDK" ]; then NDK=$ANDROID_NDK_LATEST_HOME; fi
@@ -39,18 +47,18 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_CLIENT=ON \
-            -DBUILD_MAINUI=OFF \
+            -DBUILD_CLIENT=OFF \
+            -DBUILD_MAINUI=ON \
             -DBUILD_SERVER=OFF
       - name: Build
-        run: cmake --build build-android --target client --parallel $(nproc)
+        run: cmake --build build-android --target menu --parallel $(nproc)
       - name: Collect library
         run: |
-          find build-android -name 'libclient*.so' -exec cp {} . \;
-          ls -l libclient*.so
+          find build-android -name 'libmenu*.so' -exec cp {} . \;
+          ls -l libmenu*.so
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: libclient-android-arm64
-          path: libclient*.so
+          name: libmenu-android-arm64
+          path: libmenu*.so
           
