@@ -28,6 +28,7 @@
 #include "particleman_internal.h"
 #include "ragdoll.h"
 #include "hl2flashlight.h"
+#include "mapbright.h"
 
 extern vec3_t v_origin;
 
@@ -236,6 +237,7 @@ void DLLEXPORT HUD_CreateEntities( void )
 	GetClientVoiceHud()->CreateEntities();
 
 	HL2Flashlight_CreateEntities();
+	MapBrightness_Update();
 }
 
 /*

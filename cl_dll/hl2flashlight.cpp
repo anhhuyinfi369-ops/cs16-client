@@ -12,6 +12,7 @@
 //   cl_flashlight_color     - "r g b" (default "255 240 220")
 //   cl_flashlight_lag       - how fast it follows the view, 0 = no delay (default 12)
 //   cl_flashlight_spot      - 0/1 draw the round spot on the surface (default 1)
+//   cl_flashlight_hands     - light on the hands / weapon in view and right in front (default 0.6)
 #include "hud.h"
 #include "cl_util.h"
 #include "const.h"
@@ -35,9 +36,10 @@ extern vec3_t v_origin, v_angles;
 extern int g_iUser1;
 
 #define FL_LIGHTS	4
+#define FL_KEY_HANDS	(FL_KEY + 16)
 #define FL_KEY		0x7F00
 
-static cvar_t *g_pOn = NULL, *g_pRange, *g_pAngle, *g_pIntensity, *g_pColor, *g_pLag, *g_pSpot;
+static cvar_t *g_pOn = NULL, *g_pRange, *g_pAngle, *g_pIntensity, *g_pColor, *g_pLag, *g_pSpot, *g_pHands;
 
 // result of this frame, used to draw the spot
 static bool g_bActive = false;
@@ -58,6 +60,7 @@ static void EnsureCvars(void)
 	g_pColor = CVAR_CREATE("cl_flashlight_color", "255 240 220", FCVAR_ARCHIVE);
 	g_pLag = CVAR_CREATE("cl_flashlight_lag", "12", FCVAR_ARCHIVE);
 	g_pSpot = CVAR_CREATE("cl_flashlight_spot", "1", FCVAR_ARCHIVE);
+	g_pHands = CVAR_CREATE("cl_flashlight_hands", "0.6", FCVAR_ARCHIVE);
 }
 
 static bool FlashlightWanted(void)
@@ -172,13 +175,23 @@ void HL2Flashlight_CreateEntities(void)
 
 	const float hitDist = range * (tr.startsolid ? 0.0f : tr.fraction);
 
-	// lights along the beam, wider and brighter towards the end (a cone)
+	// a light right in front of the player: the hands and the weapon in view are lit too
+	// (in a big room the other lights are all far away)
+	if (g_pHands->value > 0.0f)
+	{
+		const float d = min(28.0f, hitDist * 0.5f);
+		SetLight(FL_KEY_HANDS - FL_KEY, start + dir * d - up * 6.0f, 120.0f, intensity * g_pHands->value, time);
+	}
+
+	// lights along the beam, wider and brighter towards the end (a cone); the first ones stay
+	// close to the player even when the beam is long
 	static const float steps[FL_LIGHTS] = { 0.12f, 0.3f, 0.55f, 1.0f };
-	static const float weights[FL_LIGHTS] = { 0.35f, 0.5f, 0.7f, 1.0f };
+	static const float maxDist[FL_LIGHTS] = { 120.0f, 320.0f, 99999.0f, 99999.0f };
+	static const float weights[FL_LIGHTS] = { 0.45f, 0.6f, 0.75f, 1.0f };
 
 	for (int i = 0; i < FL_LIGHTS; i++)
 	{
-		float d = hitDist * steps[i];
+		float d = min(hitDist * steps[i], maxDist[i]);
 
 		if (i == FL_LIGHTS - 1)
 			d = max(0.0f, hitDist - 12.0f); // a bit in front of the surface
