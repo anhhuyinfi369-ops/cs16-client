@@ -333,6 +333,34 @@ else:
             shutil.copyfile(os.path.join(here, 'menus', f), os.path.join(root, 'menus', f))
             print('copied: menus/' + f)
 
+        # Vietnamese language (ui_vietnamese 1): built-in strings put into the dictionary
+        lang_src = os.path.join(here, 'menus', 'PCLang.cpp')
+        ms_path = os.path.join(root, 'MenuStrings.cpp')
+        if os.path.exists(lang_src) and os.path.exists(ms_path):
+            shutil.copyfile(lang_src, os.path.join(root, 'menus', 'PCLang.cpp'))
+            print('copied: menus/PCLang.cpp')
+            s = read(ms_path)
+            if 'PCLang_InsertBuiltin' in s:
+                print('already patched: MenuStrings.cpp (Vietnamese)')
+            else:
+                m = re.search(r'UI_InitAliasStrings\s*\(\s*\)\s*;', s)
+                if m:
+                    code = (m.group(0) + '\n\n\t// %s Vietnamese: built-in strings, then resource/mainui_vietnamese.txt if there is one\n'
+                            '\tif( EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f )\n'
+                            '\t{\n'
+                            '\t\tPCLang_InsertBuiltin( Dictionary_Insert );\n'
+                            '\t\tif( EngFuncs::FileExists( "resource/mainui_vietnamese.txt" ))\n'
+                            '\t\t\tLocalize_AddToDictionary( "mainui", "vietnamese" );\n'
+                            '\t}\n') % PCM
+                    s = s[:m.start()] + code + s[m.end():]
+                    includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+                    pos = includes[-1].end() if includes else 0
+                    s = s[:pos] + 'void PCLang_InsertBuiltin( void (*insert)( const char *key, const char *value )); // %s\n' % PCM + s[pos:]
+                    write(ms_path, s)
+                    print('patched (Vietnamese language): MenuStrings.cpp')
+                else:
+                    print('WARNING: UI_InitAliasStrings() not found in MenuStrings.cpp, Vietnamese skipped')
+
         # Create Server window: the old page becomes UI_ClassicCreateGame_Menu
         cg_src = os.path.join(here, 'menus', 'PCCreateServer.cpp')
         cg_path = os.path.join(root, 'menus', 'CreateGame.cpp')
@@ -651,7 +679,9 @@ void UI_PCLoading_End( void )
 	if( s_pcKeyMenu )
 	{
 		s_pcKeyMenu = false;
-		if( !uiStatic.menu.IsActive( ))
+		// a client window (team / class / buy menu) may already be open:
+		// it owns the key dest then (and hides the touch buttons)
+		if( !uiStatic.menu.IsActive() && !uiStatic.client.IsActive( ))
 			EngFuncs::KEY_SetDest( KEY_GAME );
 	}
 	if( s_pcLevelshots )
@@ -673,6 +703,12 @@ bool UI_PCLoading_Update( void )
 		UI_PCLoading_End();
 		return false;
 	}
+	if( uiStatic.client.IsActive( ))
+	{
+		// team / class menu is open: the game has started, stop and leave the keys to it
+		UI_PCLoading_End();
+		return false;
+	}
 	if( uiStatic.menu.IsActive( ))
 	{
 		// back in the menu without the loading window (loading failed): stop
@@ -682,8 +718,12 @@ bool UI_PCLoading_Update( void )
 		return false; // the window is on the menu stack, drawn the normal way
 	}
 
-	EngFuncs::KEY_SetDest( KEY_MENU );
-	s_pcKeyMenu = true;
+	if( !uiStatic.client.IsActive( ))
+	{
+		EngFuncs::KEY_SetDest( KEY_MENU );
+		s_pcKeyMenu = true;
+	}
+	else s_pcKeyMenu = false; // the team menu is up: leave the keys to it
 
 	bool enableAlphaFactor = uiStatic.enableAlphaFactor;
 	uiStatic.enableAlphaFactor = false;
