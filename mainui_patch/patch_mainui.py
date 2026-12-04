@@ -555,6 +555,72 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
         else:
             print('WARNING: CMenuItemsHolder::Key not found, dialogs can not be moved')
 
+
+    # loading window (connection progress) like the PC version
+    pcm_patch('controls/ProgressBar.cpp', [
+        (r'\n([ \t]*)//\s*draw the background\s*\n',
+         '\n\t%s if( PC_DrawProgress( m_scPos, m_scSize, flProgress )) return;\n' % T, 'before'),
+    ], 'VGUI progress bar')
+
+    cpath = os.path.join(root, 'menus', 'ConnectionProgress.cpp')
+    if os.path.exists(cpath):
+        s = read(cpath)
+        if PCM + ' skin' in s:
+            print('already patched: menus/ConnectionProgress.cpp')
+        else:
+            n = 0
+            m = re.search(r'void\s+CMenuConnectionProgress::_VidInit\s*\(\s*(void)?\s*\)\s*\{', s)
+            if m:
+                end = s.find('\n}', m.end())
+                body = s[m.end():end]
+                k = body.rfind('CalcPosition()')
+                if k >= 0:
+                    line_start = body.rfind('\n', 0, k)
+                    code = """
+	%s
+	if( PC_Active( ))
+	{
+		int w = 440, h = ( m_iState == STATE_DOWNLOAD ) ? 180 : 120;
+		SetRect( ( uiStatic.width - w ) / 2, ( 768 - h ) / 2, w, h );
+		pos.x += uiStatic.xOffset;
+		pos.y += uiStatic.yOffset;
+		title.Hide();
+		consoleButton.Hide();
+		commonText.SetCharSize( QM_SMALLFONT );
+		commonText.SetRect( 18, 40, w - 36, 24 );
+		commonProgress.SetRect( 18, 72, w - 140, 24 );
+		disconnectButton.szName = L( "GameUI_Cancel" );
+		disconnectButton.SetRect( w - 114, 70, 96, 28 );
+		if( m_iState == STATE_DOWNLOAD )
+		{
+			downloadText.SetRect( 18, 106, w - 36, 24 );
+			downloadProgress.SetRect( 18, 138, w - 140, 24 );
+			skipButton.SetRect( w - 114, 136, 96, 28 );
+		}
+	}
+""" % T
+                    pos = m.end() + line_start
+                    s = s[:pos] + code + s[pos:]
+                    n += 1
+            m = re.search(r'void\s+CMenuConnectionProgress::Draw\s*\(\s*(void)?\s*\)\s*\{', s)
+            if m:
+                k = s.find('CMenuBaseWindow::Draw()', m.end())
+                if k >= 0:
+                    ls = s.rfind('\n', 0, k)
+                    code = '\n\t%s if( PC_Active( )) PC_DrawLoadingFrame( m_scPos.x, m_scPos.y, m_scSize.w, m_scSize.h, false );' % T
+                    s = s[:ls] + code + s[ls:]
+                    k = s.find('CMenuBaseWindow::Draw()', ls + len(code))
+                    le = s.find('\n', k)
+                    code2 = '\n\tif( PC_Active( )) PC_DrawLoadingFrame( m_scPos.x, m_scPos.y, m_scSize.w, m_scSize.h, true ); // %s' % PCM
+                    s = s[:le] + code2 + s[le:]
+                    n += 1
+            if n:
+                includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+                p0 = includes[-1].end() if includes else 0
+                s = s[:p0] + '#include "PCScheme.h" // %s skin\n' % PCM + s[p0:]
+                write(cpath, s)
+            print('patched (loading window): menus/ConnectionProgress.cpp, %d of 2 place(s)' % n)
+
     # Servers page: table, tabs and filters inside the dialog
     spath = os.path.join(root, 'menus', 'ServerBrowser.cpp')
     if os.path.exists(spath):
