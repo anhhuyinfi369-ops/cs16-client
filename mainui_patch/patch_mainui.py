@@ -15,8 +15,10 @@ root = sys.argv[1] if len(sys.argv) > 1 else '3rdparty/mainui_cpp'
 MARK = '[cs16-textmenu]'
 
 CVAR_EXPR = 'EngFuncs::GetCvarFloat( "ui_text_buttons" ) != 0.0f'
-REGISTER = ('EngFuncs::CvarRegister( "ui_text_buttons", "1", FCVAR_ARCHIVE ); '
-            'EngFuncs::CvarRegister( "ui_font", "", FCVAR_ARCHIVE );')
+# register only when missing: the engine puts the default back when an existing
+# cvar is registered again (this code runs again on every video mode change)
+REGISTER = ('if( !EngFuncs::GetCvarString( "ui_text_buttons" )[0] ) EngFuncs::CvarRegister( "ui_text_buttons", "1", FCVAR_ARCHIVE ); '
+            'if( !EngFuncs::GetCvarString( "ui_font" )[0] ) EngFuncs::CvarRegister( "ui_font", "", FCVAR_ARCHIVE );')
 
 
 def read(path):
@@ -620,18 +622,44 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
             m = re.search(r'ADD_MENU3\s*\(\s*menu_connectionprogress[^\n]*\n', s)
             if m:
                 helper = '''
-// %s loading overlay: drawn by UI_UpdateMenu while the menu is closed during loading
+// %s loading overlay: drawn by UI_UpdateMenu while the menu is closed during loading.
+// While it is up: key dest is KEY_MENU (so the engine does not draw the touch buttons
+// and does not take over the screen with the console) and allow_levelshots is 1
+// (otherwise the engine draws the full screen console over everything while connecting).
+// Both are put back when the game starts or the loading is cancelled.
 static bool s_pcLoading = false;
+static bool s_pcKeyMenu = false;
+static bool s_pcLevelshots = false;
+static float s_pcOldLevelshots = 0.0f;
 static int s_pcLoadingStart = 0;
 void UI_PCLoading_Begin( void )
 {
 	if( !PC_Active( )) return;
 	s_pcLoading = true;
 	s_pcLoadingStart = uiStatic.realTime;
+	if( !s_pcLevelshots )
+	{
+		s_pcOldLevelshots = EngFuncs::GetCvarFloat( "allow_levelshots" );
+		s_pcLevelshots = true;
+		if( s_pcOldLevelshots == 0.0f )
+			EngFuncs::CvarSetValue( "allow_levelshots", 1.0f );
+	}
 }
 void UI_PCLoading_End( void )
 {
 	s_pcLoading = false;
+	if( s_pcKeyMenu )
+	{
+		s_pcKeyMenu = false;
+		if( !uiStatic.menu.IsActive( ))
+			EngFuncs::KEY_SetDest( KEY_GAME );
+	}
+	if( s_pcLevelshots )
+	{
+		s_pcLevelshots = false;
+		if( s_pcOldLevelshots == 0.0f )
+			EngFuncs::CvarSetValue( "allow_levelshots", 0.0f );
+	}
 }
 bool UI_PCLoading_Update( void )
 {
@@ -642,11 +670,20 @@ bool UI_PCLoading_Update( void )
 		|| menu_connectionprogress->m_iState == STATE_CONSOLE
 		|| uiStatic.realTime - s_pcLoadingStart > 600000 )
 	{
-		s_pcLoading = false;
+		UI_PCLoading_End();
 		return false;
 	}
 	if( uiStatic.menu.IsActive( ))
+	{
+		// back in the menu without the loading window (loading failed): stop
+		if( !menu_connectionprogress->IsVisible( ))
+			UI_PCLoading_End();
+		else s_pcKeyMenu = false; // the menu owns the key dest now
 		return false; // the window is on the menu stack, drawn the normal way
+	}
+
+	EngFuncs::KEY_SetDest( KEY_MENU );
+	s_pcKeyMenu = true;
 
 	bool enableAlphaFactor = uiStatic.enableAlphaFactor;
 	uiStatic.enableAlphaFactor = false;
