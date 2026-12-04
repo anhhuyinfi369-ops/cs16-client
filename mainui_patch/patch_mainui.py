@@ -589,7 +589,7 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
 		commonText.SetCharSize( QM_SMALLFONT );
 		commonText.SetRect( 18, 40, w - 36, 24 );
 		commonProgress.SetRect( 18, 72, w - 140, 24 );
-		disconnectButton.szName = L( "GameUI_Cancel" );
+		disconnectButton.szName = "Cancel";
 		disconnectButton.SetRect( w - 114, 70, 96, 28 );
 		if( m_iState == STATE_DOWNLOAD )
 		{
@@ -614,12 +614,92 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
                     code2 = '\n\tif( PC_Active( )) PC_DrawLoadingFrame( m_scPos.x, m_scPos.y, m_scSize.w, m_scSize.h, true ); // %s' % PCM
                     s = s[:le] + code2 + s[le:]
                     n += 1
+            # keep the loading window on screen while the map loads.
+            # The engine closes the menu (UI_SetActiveMenu(false)) when the map starts loading,
+            # so the window was removed and only a black screen was left until the game began.
+            m = re.search(r'ADD_MENU3\s*\(\s*menu_connectionprogress[^\n]*\n', s)
+            if m:
+                helper = '''
+// %s loading overlay: drawn by UI_UpdateMenu while the menu is closed during loading
+static bool s_pcLoading = false;
+static int s_pcLoadingStart = 0;
+void UI_PCLoading_Begin( void )
+{
+	if( !PC_Active( )) return;
+	s_pcLoading = true;
+	s_pcLoadingStart = uiStatic.realTime;
+}
+void UI_PCLoading_End( void )
+{
+	s_pcLoading = false;
+}
+bool UI_PCLoading_Update( void )
+{
+	if( !s_pcLoading )
+		return false;
+	if( !PC_Active() || !menu_connectionprogress || CL_IsActive()
+		|| menu_connectionprogress->m_iState == STATE_NONE
+		|| menu_connectionprogress->m_iState == STATE_CONSOLE
+		|| uiStatic.realTime - s_pcLoadingStart > 600000 )
+	{
+		s_pcLoading = false;
+		return false;
+	}
+	if( uiStatic.menu.IsActive( ))
+		return false; // the window is on the menu stack, drawn the normal way
+
+	bool enableAlphaFactor = uiStatic.enableAlphaFactor;
+	uiStatic.enableAlphaFactor = false;
+	if( uiStatic.background )
+		uiStatic.background->Draw();
+	uiStatic.enableAlphaFactor = enableAlphaFactor;
+
+	Point p = menu_connectionprogress->GetRenderPosition();
+	Size sz = menu_connectionprogress->GetRenderSize();
+	PC_DrawLoadingFrame( p.x, p.y, sz.w, sz.h, false );
+	menu_connectionprogress->CMenuBaseWindow::Draw();
+	PC_DrawLoadingFrame( p.x, p.y, sz.w, sz.h, true );
+	return true;
+}
+''' % PCM
+                s = s[:m.end()] + helper + s[m.end():]
+                for fn in ('Download', 'Precache', 'Connect', 'ChangeLevel', 'ParseServerInfo'):
+                    mm = re.search(r'void\s+UI_ConnectionProgress_' + fn + r'\s*\([^)]*\)\s*(//[^\n]*)?\s*\{', s)
+                    if mm:
+                        s = s[:mm.end()] + '\n\tUI_PCLoading_Begin(); // %s' % PCM + s[mm.end():]
+                mm = re.search(r'void\s+CMenuConnectionProgress::HandleDisconnect\s*\(\s*(void)?\s*\)\s*\{', s)
+                if mm:
+                    s = s[:mm.end()] + '\n\tUI_PCLoading_End(); // %s' % PCM + s[mm.end():]
+                n += 1
+            else:
+                print('WARNING: ADD_MENU3( menu_connectionprogress ) not found, loading overlay not added')
             if n:
                 includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
                 p0 = includes[-1].end() if includes else 0
-                s = s[:p0] + '#include "PCScheme.h" // %s skin\n' % PCM + s[p0:]
+                s = s[:p0] + '#include "PCScheme.h" // %s skin\nvoid UI_PCLoading_End( void );\n' % PCM + s[p0:]
                 write(cpath, s)
-            print('patched (loading window): menus/ConnectionProgress.cpp, %d of 2 place(s)' % n)
+            print('patched (loading window): menus/ConnectionProgress.cpp, %d of 3 place(s)' % n)
+
+    # BaseMenu.cpp: draw the loading overlay while the menu is closed
+    bpath = os.path.join(root, 'BaseMenu.cpp')
+    if os.path.exists(bpath):
+        s = read(bpath)
+        if 'UI_PCLoading_Update' in s:
+            print('already patched: BaseMenu.cpp (loading overlay)')
+        else:
+            m = re.search(r'void\s+UI_UpdateMenu\s*\([^)]*\)\s*\{', s)
+            k = s.find('if( !uiStatic.menu.IsActive( ))', m.end()) if m else -1
+            if k < 0 and m:
+                mm = re.compile(r'if\s*\(\s*!\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*\)').search(s, m.end())
+                k = mm.start() if mm else -1
+            if k >= 0:
+                ls = s.rfind('\n', 0, k)
+                s = s[:ls] + '\n\tif( UI_PCLoading_Update( )) return; // %s loading overlay' % PCM + s[ls:]
+                s = s[:m.start()] + 'bool UI_PCLoading_Update( void ); // %s\n' % PCM + s[m.start():]
+                write(bpath, s)
+                print('patched (loading overlay): BaseMenu.cpp')
+            else:
+                print('WARNING: UI_UpdateMenu not found in BaseMenu.cpp, loading overlay not added')
 
     # Servers page: table, tabs and filters inside the dialog
     spath = os.path.join(root, 'menus', 'ServerBrowser.cpp')
