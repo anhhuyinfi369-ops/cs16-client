@@ -95,6 +95,57 @@ private:
 	void DrawMinimapBorder( float cx, float cy, float thickness );
 	void DrawMinimapBackground();
 	Vector ProjectPos( const Vector &vObjectOrigin );
+
+	// ---- minimap icons (resource/hud/radar/*.tga) ----
+	cvar_t *cl_minimap_icons;     // 1 = pictures, 0 = the classic dots
+	cvar_t *cl_minimap_iconsize;  // icon size in HUD units
+	cvar_t *cl_minimap_bombsites; // show bomb site A / B
+
+	enum
+	{
+		ICON_PLAYER = 0,  // local player, center of the minimap
+		ICON_BLUE,        // CT teammate
+		ICON_RED,         // T teammate
+		ICON_VIP,
+		ICON_PLAYERC4,    // teammate carrying the bomb
+		ICON_DEADBLUE,
+		ICON_DEADRED,
+		ICON_BACKPACK,    // dropped bomb
+		ICON_C4,          // planted bomb
+		ICON_HOSTAGE,
+		ICON_HOSTAGEDEAD,
+		ICON_SITE_A,
+		ICON_SITE_B,
+		ICON_COUNT
+	};
+	int   m_iIcon[ICON_COUNT];
+	bool  m_bIconsLoaded;
+
+	// smooth positions: entity origin when the player is visible, otherwise the
+	// position from the Radar message, moved smoothly to the new one
+	Vector m_vecRadarFrom[MAX_PLAYERS + 1];
+	Vector m_vecRadarTo[MAX_PLAYERS + 1];
+	float  m_flRadarT0[MAX_PLAYERS + 1];
+	float  m_flRadarDur[MAX_PLAYERS + 1];
+	float  m_flRadarLast[MAX_PLAYERS + 1];
+	float  m_flYaw[MAX_PLAYERS + 1];      // last known view direction
+	float  m_flDeadTime[MAX_PLAYERS + 1]; // when the teammate died (skull for a few seconds)
+	bool   m_bWasDead[MAX_PLAYERS + 1];
+
+	// bomb sites read from the map's entities
+	Vector m_vecSite[4];
+	int    m_iNumSites;
+	char   m_szSitesLoaded[64];
+
+	Vector m_vecMe;  // center of the minimap (local player, smooth)
+
+	void   LoadRadarIcons();
+	bool   UseIcons();
+	void   LoadBombsites( const char *level );
+	Vector PlayerPos( int i, bool &visible );
+	void   DrawIcon( int tex, const Vector &pos, float size, float angle, int a );
+	float  ScreenAngle( float worldYaw );
+	void   DrawMinimapIcons( float flTime );
 };
 
 #endif // RADAR_H
