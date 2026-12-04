@@ -1,17 +1,18 @@
-# Builds only libmenu_android_arm64.so (the menu, mainui_cpp) with the menu patches.
-# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu arm64" -> Run workflow.
-name: Build libmenu arm64
+# Builds libmenu_android_arm64.so (menu, with the mainui patches)
+# and libclient_android_arm64.so (client) for Android arm64.
+# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient arm64" -> Run workflow.
+name: Build libmenu + libclient arm64
 on:
   push:
   workflow_dispatch:
 
 concurrency:
-  group: libmenu-${{ github.ref }}
+  group: menu-client-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  libmenu:
-    name: libmenu arm64
+  build:
+    name: libmenu + libclient arm64
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
@@ -19,13 +20,25 @@ jobs:
         with:
           fetch-depth: 1
           submodules: recursive
+
+      - name: Check submodules
+        run: |
+          if [ ! -f 3rdparty/mainui_cpp/CMakeLists.txt ]; then
+            echo "::error::3rdparty/mainui_cpp is empty (submodule not checked out)"
+            exit 1
+          fi
+
       - name: Setup compilation cache
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: libmenu-ccache-${{ github.sha }}
+          key: menu-client-ccache-${{ github.sha }}
           restore-keys: |
-            libmenu-ccache-
+            menu-client-ccache-
+
+      - name: Install ccache
+        run: sudo apt-get update && sudo apt-get install -y ccache
+
       - name: Apply mainui patches
         run: |
           if [ -f mainui_patch/patch_mainui.py ]; then
@@ -33,9 +46,8 @@ jobs:
           else
             echo "No mainui_patch folder, building the menu without patches"
           fi
-      - name: Install ccache
-        run: sudo apt-get update && sudo apt-get install -y ccache
-      - name: Configure (menu only)
+
+      - name: Configure (client + menu)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
           if [ ! -d "$NDK" ]; then NDK=$ANDROID_NDK_LATEST_HOME; fi
@@ -47,18 +59,25 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_CLIENT=OFF \
+            -DBUILD_CLIENT=ON \
             -DBUILD_MAINUI=ON \
             -DBUILD_SERVER=OFF
+
       - name: Build
-        run: cmake --build build-android --target menu --parallel $(nproc)
-      - name: Collect library
+        run: cmake --build build-android --target client menu --parallel $(nproc)
+
+      - name: Collect libraries
         run: |
-          find build-android -name 'libmenu*.so' -exec cp {} . \;
-          ls -l libmenu*.so
-      - name: Upload artifacts
+          mkdir -p out
+          find build-android -name 'libclient*.so' -exec cp {} out/ \;
+          find build-android -name 'libmenu*.so' -exec cp {} out/ \;
+          ls -l out
+          # fail if one of them is missing
+          ls out/libclient*.so out/libmenu*.so > /dev/null
+
+      - name: Upload both libraries
         uses: actions/upload-artifact@v7
         with:
-          name: libmenu-android-arm64
-          path: libmenu*.so
+          name: libmenu-libclient-android-arm64
+          path: out/*.so
           
