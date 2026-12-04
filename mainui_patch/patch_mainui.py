@@ -777,28 +777,15 @@ bool UI_PCLoading_Update( void )
 	{
 		static bool s_bClientWasActive = false;
 		const bool clientNow = uiStatic.client.IsActive();
-		static float s_flTouchCheck = 0.0f;
 		if( s_bClientWasActive && !clientNow )
 			EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
 		s_bClientWasActive = clientNow;
 
-		// once a second while playing with nothing open: make sure all buttons are shown
-		// (the command does nothing when they already are)
-		if( !clientNow && !uiStatic.menu.IsActive() && CL_IsActive() && gpGlobals->time - s_flTouchCheck > 1.0f )
-		{
-			s_flTouchCheck = gpGlobals->time;
-			EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
-		}
-		if( gpGlobals->time < s_flTouchCheck )
-			s_flTouchCheck = gpGlobals->time;
 	}''' % PCM
                 s = s[:ls] + watch + '\n\tif( UI_PCLoading_Update( )) return; // %s loading overlay' % PCM + s[ls:]
                 s = s[:m.start()] + 'bool UI_PCLoading_Update( void ); // %s\n' % PCM + s[m.start():]
-                mc = re.search(r'(void\s+UI_CloseMenu\s*\(\s*(void)?\s*\)\s*\{.*?if\s*\(\s*!\s*uiStatic\.client\.IsActive\s*\(\s*\)\s*\)\s*)(EngFuncs::KEY_SetDest\s*\(\s*KEY_GAME\s*\)\s*;)', s, re.S)
-                if mc:
-                    s = s[:mc.start()] + mc.group(1) + '{ ' + mc.group(3) + ' EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" ); } // %s' % PCM + s[mc.end():]
-                else:
-                    print('WARNING: UI_CloseMenu not found, touch fix skipped')
+                # NOTE: no "touch_setclientonly 0" when the menu closes or every second: touch
+                # menus made with cfg files (buy menu, settings...) use client only mode too
                 # keys / touches sent to the menu while nothing of it is open (stuck in KEY_MENU):
                 # give them back to the game, so the touch buttons and the console work again
                 mk = re.search(r'(menuActive\s*=\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*;)', s)
@@ -809,7 +796,6 @@ bool UI_PCLoading_Update( void )
 	if( !clientActive && !menuActive && !uiStatic.nextFrameActive && CL_IsActive( ))
 	{
 		EngFuncs::KEY_SetDest( KEY_GAME );
-		EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
 		return;
 	}''' % PCM + s[mk.end():]
                 else:
