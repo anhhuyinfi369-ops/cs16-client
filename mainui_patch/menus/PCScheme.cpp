@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 
 #include "PCScheme.h"
+#include "Utils.h"
 #include "FontManager.h"
 #include "FontRenderer.h"
 #include "keydefs.h"
@@ -388,6 +389,7 @@ int PC_FontH( HFont f )
 int PC_TextW( HFont f, const char *s )
 {
 	if( !f || !s ) return 0;
+	s = L( s ); // translated (ui_language), same as PC_Text draws it
 	return g_FontMgr->GetTextWideScaled( f, s, PC_FontH( f ));
 }
 
@@ -395,6 +397,7 @@ void PC_Text( HFont f, int x, int y, int w, int h, const char *s, unsigned int c
 {
 	int ch = PC_FontH( f );
 	if( ch <= 0 || !s ) return;
+	if( s[0] ) s = L( s ); // every PC window text goes through the translation (ui_language)
 
 	if( shadow )
 	{

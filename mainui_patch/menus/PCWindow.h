@@ -26,6 +26,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 #define PCW_MAX_FIELDS 4
 #define PCW_MAX_SAVED  96
+#define PCW_MAX_DROP   64
 
 class CPCWindow;
 
@@ -158,6 +159,7 @@ protected:
 	// drop down popup
 	int m_iDropId;
 	const char *const *m_pDropLabels;
+	const char *m_dropLabels[PCW_MAX_DROP];
 	int m_iDropCount, m_iDropSel, m_iDropHot, m_iDropResultId, m_iDropResult;
 	int m_dropBox[4];
 	void DropListRect( int r[4] ) const;

@@ -272,7 +272,7 @@ void CPCWindow::LabelWrap( float fx, float fy, float fw, float fh, const char *s
 	HFont f = Font();
 	int ch = PC_FontH( f );
 	if( ch > 0 )
-		UI_DrawString( f, X( fx ), Y( fy ), U( fw ), U( fh ), str, dim ? s.textDim : s.text, ch, QM_TOP | QM_LEFT, ETF_FORCECOL );
+		UI_DrawString( f, X( fx ), Y( fy ), U( fw ), U( fh ), L( str ), dim ? s.textDim : s.text, ch, QM_TOP | QM_LEFT, ETF_FORCECOL );
 }
 
 bool CPCWindow::Check( int id, float fx, float fy, const char *label, bool &value, bool enabled )
@@ -415,8 +415,10 @@ bool CPCWindow::Drop( int id, float fx, float fy, float fw, const char *label, c
 	{
 		in.released = false;
 		m_iDropId = id;
-		m_pDropLabels = labels;
-		m_iDropCount = count;
+		m_iDropCount = count < PCW_MAX_DROP ? count : PCW_MAX_DROP;
+		for( int i = 0; i < m_iDropCount; i++ )
+			m_dropLabels[i] = labels[i]; // copy: the caller's array may be a local one
+		m_pDropLabels = m_dropLabels;
 		m_iDropSel = sel;
 		m_iDropHot = -1;
 		m_dropBox[0] = x; m_dropBox[1] = y; m_dropBox[2] = w; m_dropBox[3] = h;
@@ -775,7 +777,7 @@ void CPCWindow::DrawOverlay( void )
 		PC_Window( win[0], win[1], win[2], win[3], m_szMsgTitle, TitleFont(), U( 26 ));
 		int ch = PC_FontH( f );
 		if( ch > 0 )
-			UI_DrawString( f, win[0] + U( 14 ), win[1] + U( 34 ), win[2] - U( 28 ), U( 60 ), m_szMsgText, s.text, ch, QM_TOP | QM_LEFT, ETF_FORCECOL );
+			UI_DrawString( f, win[0] + U( 14 ), win[1] + U( 34 ), win[2] - U( 28 ), U( 60 ), L( m_szMsgText ), s.text, ch, QM_TOP | QM_LEFT, ETF_FORCECOL );
 
 		for( int i = 0; i < 2; i++ )
 		{

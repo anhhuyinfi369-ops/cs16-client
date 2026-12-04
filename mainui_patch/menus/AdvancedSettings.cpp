@@ -563,6 +563,9 @@ static const advOpt_t s_optMinimap[] = {
 	OPT_COLOR( "cl_minimap_color", "255 255 255", "Màu nhuộm", "Tint", s_mmColor ),
 	OPT_COLOR( "cl_minimap_bgcolor", "0 0 0 120", "Màu nền", "Background", s_mmBg ),
 	OPT_COLOR( "cl_minimap_border", "60 160 60 255", "Màu viền", "Border", s_mmBorder ),
+	OPT_TOGGLE( "cl_minimap_icons", "1", "Biểu tượng thay cho chấm", "Icons instead of dots" ),
+	OPT_SLIDER( "cl_minimap_iconsize", "12", "Cỡ biểu tượng", "Icon size", 6, 32, 1, 0 ),
+	OPT_TOGGLE( "cl_minimap_bombsites", "1", "Hiện điểm đặt bom A / B", "Show bomb sites A / B" ),
 };
 
 // ---- viewmodel
@@ -639,8 +642,8 @@ static const advOpt_t s_optMenu[] = {
 
 static const advTab_t s_tabs[] = {
 	{ "Minimap", "Minimap", "Bản đồ nhỏ thay cho radar gốc", "Real map image instead of the classic radar",
-	  "Ảnh bản đồ lấy từ overviews/<tên map>.bmp. Cần có code minimap trong source thì các mục này mới có tác dụng.",
-	  "Map image comes from overviews/<map>.bmp. These rows only work when the minimap code is in this build.",
+	  "Ảnh bản đồ lấy từ overviews/<tên map>.bmp, biểu tượng lấy từ resource/hud/radar/*.tga.",
+	  "Map image comes from overviews/<map>.bmp, icons from resource/hud/radar/*.tga.",
 	  s_optMinimap, ADV_COUNT( s_optMinimap ) },
 	{ "Tay & súng", "Hands & gun", "Tay ghép, vị trí và chuyển động của súng", "Hands, weapon position and motion",
 	  "Bộ tay lấy từ models/hand/v_hand_N.mdl. Vị trí súng đổi theo trục của khẩu súng.",
@@ -666,10 +669,6 @@ static const advTab_t s_tabs[] = {
 	  "0 = tối đen, 1 = bình thường, 2 - 3 = chói. Đèn pin và lửa súng vẫn sáng khi map tối.",
 	  "0 = pitch black, 1 = normal, 2 - 3 = very bright. Flashlight still works in the dark.",
 	  s_optMap, ADV_COUNT( s_optMap ) },
-	{ "Menu", "Menu", "Kiểu nút và phông chữ của menu", "Menu buttons and font",
-	  "Phông chữ lấy từ gfx/fonts/*.ttf. Cần khởi động lại game để áp dụng.",
-	  "Fonts are read from gfx/fonts/*.ttf. Restart the game to apply.",
-	  s_optMenu, ADV_COUNT( s_optMenu ) },
 };
 
 #define ADV_NUM_TABS ADV_COUNT( s_tabs )
@@ -1800,6 +1799,11 @@ static void Adv_RegisterCvars( void )
 	s_bAdvRegistered = true;
 
 	Adv_RegisterKeep( "ui_adv_lang", "0" );
+	Adv_RegisterKeep( "ui_vietnamese", "0" ); // mainui language (Options -> Video)
+
+	// the Menu tab was removed, its cvars are still used by the menu
+	for( int i = 0; i < ADV_COUNT( s_optMenu ); i++ )
+		Adv_RegisterKeep( s_optMenu[i].cvar, s_optMenu[i].def );
 
 	for( int t = 0; t < ADV_NUM_TABS; t++ )
 	{
@@ -1819,15 +1823,8 @@ static CMenuAdvSettings *menu_advsettings = NULL;
 // and the colors / fonts of resource/TrackerScheme.res like the other PC windows.
 // ---------------------------------------------------------------------------
 #define PCADV_MAX_CHOICES 40
+#define PCADV_MAX_SLOTS 50
 
-// extra rows for the Menu tab in PC mode (the PC menu cvars)
-static const advOpt_t s_optMenuPC[] = {
-	OPT_TOGGLE( "ui_pcmenu", "1", "Menu kiểu CS 1.6 PC (mở lại menu để áp dụng)", "CS 1.6 PC style menu (reopen the menu)" ),
-	OPT_SLIDER( "ui_pc_scale", "1", "Cỡ chữ và cửa sổ", "Text and window size", 0.6f, 1.6f, 0.05f, 2 ),
-	OPT_TOGGLE( "ui_pc_console", "1", "Hiện mục Console", "Show the Console item" ),
-	OPT_TOGGLE( "ui_pc_advitem", "1", "Hiện mục Advanced Settings", "Show the Advanced Settings item" ),
-	OPT_FONT( "ui_font", "", "Phông chữ menu cũ", "Classic menu font" ),
-};
 
 class CMenuPCAdvSettings : public CPCWindow
 {
@@ -1862,11 +1859,6 @@ private:
 
 	const advOpt_t *TabOpts( int tab, int &count ) const
 	{
-		if( tab == ADV_NUM_TABS - 1 ) // Menu
-		{
-			count = ADV_COUNT( s_optMenuPC );
-			return s_optMenuPC;
-		}
 		count = s_tabs[tab].numOpts;
 		return s_tabs[tab].opts;
 	}
@@ -1874,6 +1866,8 @@ private:
 	void DrawOpt( int id, const advOpt_t *o, float x, float y, float w );
 
 	int m_iTab;
+	const char *m_szLabels[PCADV_MAX_SLOTS][PCADV_MAX_CHOICES];
+	const char *m_szFontList[ADV_MAX_FONTS + 1];
 	char m_szFonts[ADV_MAX_FONTS][64];
 	char m_szFontLabels[ADV_MAX_FONTS][64];
 	int m_iNumFonts;
@@ -1922,8 +1916,6 @@ void CMenuPCAdvSettings::Defaults( void )
 	const advOpt_t *opts = TabOpts( m_iTab, n );
 	for( int i = 0; i < n; i++ )
 	{
-		if( !strcmp( opts[i].cvar, "ui_pcmenu" ))
-			continue; // never switch the PC menu off from "Defaults"
 		SetCvarString( opts[i].cvar, opts[i].def );
 	}
 }
@@ -1960,7 +1952,9 @@ void CMenuPCAdvSettings::DrawOpt( int id, const advOpt_t *o, float x, float y, f
 	case CT_SEGMENT:
 	case CT_COLOR:
 	{
-		const char *labels[PCADV_MAX_CHOICES];
+		// labels must stay valid while the list is open: kept in the window
+		int slot = id % PCADV_MAX_SLOTS;
+		const char **labels = m_szLabels[slot];
 		int n = o->numChoices < PCADV_MAX_CHOICES ? o->numChoices : PCADV_MAX_CHOICES;
 		for( int i = 0; i < n; i++ )
 			labels[i] = T( o->choices[i].vi, o->choices[i].en );
@@ -2004,7 +1998,7 @@ void CMenuPCAdvSettings::DrawOpt( int id, const advOpt_t *o, float x, float y, f
 
 	case CT_FONT:
 	{
-		const char *labels[ADV_MAX_FONTS + 1];
+		const char **labels = m_szFontList;
 		const char *values[ADV_MAX_FONTS + 1];
 		labels[0] = T( "Mặc định", "Default" );
 		values[0] = "";

@@ -397,7 +397,7 @@ void CMenuPCOptions::TabMultiplayer( void )
 	Label( 360, 72, "Game" );
 	CheckCvar( 20, 360, 94, "Auto-switch to new weapon", "_cl_autowepswitch" );
 	CheckCvar( 21, 360, 118, "Left-handed weapons", "cl_righthand", true );
-	CheckCvar( 23, 360, 166, "Center player names", "hud_centerid" );
+	CheckCvar( 23, 360, 142, "Center player names", "hud_centerid" );
 	CheckCvar( 24, 360, 166, "Allow downloads", "cl_allowdownload" );
 	CheckCvar( 25, 360, 190, "Auto-help", "_ah" );
 
@@ -695,6 +695,16 @@ void CMenuPCOptions::TabVideo( void )
 	CheckCvar( 90, 360, 196, "Auto scale HUD", "hud_scale" );
 	CheckCvar( 91, 360, 220, "Vertical sync", "gl_vsync" );
 	CheckCvar( 92, 360, 244, "Show FPS", "cl_showfps" );
+
+	// menu language (mainui strings are loaded when the game starts)
+	static const char *langs[2] = { "English", "Tiếng Việt" };
+	int lang = EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f ? 1 : 0;
+	if( Drop( 93, 360, 300, 200, "Language (restart the game to apply)", langs, 2, lang ))
+	{
+		SetCvarValue( "ui_vietnamese", (float)lang );
+		SetCvarValue( "ui_adv_lang", lang ? 0.0f : 1.0f ); // Advanced Settings follows (0 = Vietnamese)
+		Message( 94, "Language", "Restart the game to apply changes", "OK" );
+	}
 }
 
 void CMenuPCOptions::TabVoice( void )
