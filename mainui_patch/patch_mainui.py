@@ -297,7 +297,7 @@ else:
 #         - Main.cpp: the original menu becomes UI_ClassicMain_Menu (ui_pcmenu 0)
 #         - fonts: "pc_<name>" means gfx/fonts/<name>.ttf
 PCM = '[cs16-pcmenu]'
-pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp']
+pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp', 'PCWindow.h', 'PCWindow.cpp']
 pcm_ok = all(os.path.exists(os.path.join(here, 'menus', f)) for f in pcm_files)
 
 main_path = os.path.join(root, 'menus', 'Main.cpp')
@@ -351,6 +351,27 @@ else:
             if ok:
                 shutil.copyfile(cg_src, os.path.join(root, 'menus', 'PCCreateServer.cpp'))
                 print('copied: menus/PCCreateServer.cpp')
+
+        # Options window: the old page becomes UI_ClassicOptions_Menu
+        op_src = os.path.join(here, 'menus', 'PCOptions.cpp')
+        op_path = os.path.join(root, 'menus', 'Configuration.cpp')
+        if os.path.exists(op_src) and os.path.exists(op_path):
+            s = read(op_path)
+            ok = 'UI_ClassicOptions_Menu' in s
+            if not ok:
+                m = re.search(r'ADD_MENU\s*\(\s*menu_options\s*,\s*CMenuOptions\s*,\s*UI_Options_Menu\s*\)', s)
+                if m:
+                    s = s[:m.start()] + 'ADD_MENU( menu_options, CMenuOptions, UI_ClassicOptions_Menu ) /* %s */' % PCM + s[m.end():]
+                    write(op_path, s)
+                    print('patched (old page renamed): menus/Configuration.cpp')
+                    ok = True
+                else:
+                    print('WARNING: ADD_MENU( menu_options ... ) not found, PC Options window skipped')
+            else:
+                print('already patched: menus/Configuration.cpp (options)')
+            if ok:
+                shutil.copyfile(op_src, os.path.join(root, 'menus', 'PCOptions.cpp'))
+                print('copied: menus/PCOptions.cpp')
 
         # direct font files for the scheme fonts
         for path in cpp_files():
@@ -418,7 +439,10 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
             if m:
                 m2 = re.compile(r'\n([ \t]*)BaseClass::Draw\s*\(\s*\)\s*;').search(s, m.end())
                 if m2:
-                    code = '\n%s%s PC_FrameworkBackground( this, szName, banner.szName, &banner );' % (m2.group(1), T)
+                    ind = m2.group(1)
+                    code = ('\n%s%s if( PC_TakeClose( this )) { Hide(); return; }'
+                            '\n%sif( PC_FrameworkDrag( this, szName, &pos )) { CalcPosition(); CalcSizes(); VidInitItems(); }'
+                            '\n%sPC_FrameworkBackground( this, szName, banner.szName, &banner, GetPositionOffset() );') % (ind, T, ind, ind)
                     s = s[:m2.start()] + code + s[m2.start():]
                     n += 1
             m = re.search(r'void\s+CMenuFramework::CMenuBannerBitmap::Draw\s*\(\s*Point\s+\w+\s*,\s*Size\s+\w+\s*\)\s*\{', s)
@@ -480,3 +504,97 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
         (r'\n[ \t]*int\s+selColor\s*=\s*PackRGB\s*\([^;]*;',
          '\n\t%s if( PC_Active( )) selColor = PC_SelColor();' % T, 'after'),
     ], 'table selection color')
+
+    # buttons of movable dialogs go into one row at the bottom right
+    fpath = os.path.join(root, 'controls', 'Framework.cpp')
+    s = read(fpath)
+    if 'PC_DialogRect' not in s:
+        m = re.search(r'void\s+CMenuFramework::RealignButtons\s*\(\s*(void)?\s*\)\s*\{', s)
+        if m:
+            code = """
+	%s
+	{
+		int dx, dy, dw, dh;
+		if( PC_DialogRect( szName, &dx, &dy, &dw, &dh ))
+		{
+			int n = 0;
+			for( int i = 0; i < m_iBtnsNum; i++ )
+				if( m_apBtns[i]->IsVisible( )) n++;
+			int bw = 150, gap = 8;
+			if( n > 0 && n * ( bw + gap ) > dw - 28 ) bw = ( dw - 28 ) / n - gap;
+			int x = dx + dw - 14 - n * ( bw + gap ) + gap;
+			for( int i = 0; i < m_iBtnsNum; i++ )
+			{
+				if( !m_apBtns[i]->IsVisible( )) continue;
+				m_apBtns[i]->SetRect( x, dy + dh - 46, bw, 34 );
+				m_apBtns[i]->CalcPosition();
+				m_apBtns[i]->CalcSizes();
+				x += bw + gap;
+			}
+			return;
+		}
+	}""" % T
+            s = s[:m.end()] + code + s[m.end():]
+            write(fpath, s)
+            print('patched (dialog button row): controls/Framework.cpp')
+        else:
+            print('WARNING: RealignButtons not found')
+
+    ipath = os.path.join(root, 'controls', 'ItemsHolder.cpp')
+    s = read(ipath)
+    if PCM + ' skin' not in s:
+        m = re.search(r'bool\s+CMenuItemsHolder::Key\s*\(\s*const\s+int\s+(\w+)\s*,\s*const\s+bool\s+(\w+)\s*\)\s*\{', s)
+        if m:
+            code = '\n\t%s if( PC_WindowKey( this, szName, %s, %s, GetPositionOffset() )) return true;' % (T, m.group(1), m.group(2))
+            s = s[:m.end()] + code + s[m.end():]
+            includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+            pos = includes[-1].end() if includes else 0
+            s = s[:pos] + '#include "PCScheme.h" // %s skin\n' % PCM + s[pos:]
+            write(ipath, s)
+            print('patched (dialog drag): controls/ItemsHolder.cpp')
+        else:
+            print('WARNING: CMenuItemsHolder::Key not found, dialogs can not be moved')
+
+    # Servers page: table, tabs and filters inside the dialog
+    spath = os.path.join(root, 'menus', 'ServerBrowser.cpp')
+    if os.path.exists(spath):
+        s = read(spath)
+        if PCM + ' skin' in s:
+            print('already patched: menus/ServerBrowser.cpp')
+        else:
+            m = re.search(r'void\s+CMenuServerBrowser::_VidInit\s*\(\s*(void)?\s*\)\s*\{', s)
+            if m:
+                # find the end of the function (first "\n}" after it)
+                end = s.find('\n}', m.end())
+                code = """
+	%s
+	{
+		int dx, dy, dw, dh;
+		if( PC_DialogRect( "CMenuServerBrowser", &dx, &dy, &dw, &dh ))
+		{
+			int top = dy + 44;
+			if( !m_bLanOnly )
+			{
+				tabSwitch.SetCharSize( QM_SMALLFONT );
+				tabSwitch.SetRect( dx + 14, top, 420, 30 );
+				top += 30;
+			}
+			int bottom = dy + dh - 100;
+			gameList.SetRect( dx + 14, top, dw - 28, bottom - top );
+			int fx = dx + 14, fy = bottom + 8;
+			filterPing.SetCoord( fx, fy ); fx += filterPing.size.w + 8;
+			filterEmpty.SetCoord( fx, fy ); fx += filterEmpty.size.w + 8;
+			filterFull.SetCoord( fx, fy ); fx += filterFull.size.w + 8;
+			filterMap.SetCoord( fx, fy ); fx += filterMap.size.w + 8;
+			filterProtocol.SetCoord( fx, fy );
+		}
+	}""" % T
+                s = s[:end] + code + s[end:]
+                includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+                pos = includes[-1].end() if includes else 0
+                s = s[:pos] + '#include "PCScheme.h" // %s skin\n' % PCM + s[pos:]
+                write(spath, s)
+                print('patched (Servers dialog layout): menus/ServerBrowser.cpp')
+            else:
+                print('WARNING: CMenuServerBrowser::_VidInit not found')
+
