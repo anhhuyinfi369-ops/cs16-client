@@ -253,6 +253,24 @@ else:
                 write(cfg_path, s)
                 print('patched (Advanced Settings button): menus/Configuration.cpp')
 
+    # a2) create the cvars of the window when the menu starts (before config.cfg),
+    #     the client creates many of them only when a map is loaded
+    for path in cpp_files():
+        s = read(path)
+        m = re.search(r'\n([ \t]*)g_FontMgr\s*=\s*new\s+CFontManager', s)
+        if not m:
+            continue
+        if 'Adv_RegisterCvarsGlobal' in s:
+            print('already patched:', os.path.relpath(path, root))
+        else:
+            ind = m.group(1)
+            add = ('\n%s// %s cvars of the Advanced Settings window\n'
+                   '%s{ extern void Adv_RegisterCvarsGlobal( void ); Adv_RegisterCvarsGlobal(); }') % (ind, ADV, ind)
+            s = s[:m.start()] + add + s[m.start():]
+            write(path, s)
+            print('patched (register cvars at start):', os.path.relpath(path, root))
+        break
+
     # b) Vietnamese letters in the menu fonts
     done_font = False
     for path in cpp_files():
@@ -273,3 +291,64 @@ else:
         break
     if not done_font:
         print('WARNING: font character ranges not found, use English in the window (ui_adv_lang 1)')
+
+# ---- 5. [cs16-pcmenu] main menu in the style of CS 1.6 PC (Steam / VGUI2)
+#         - copies menus/PCScheme.h, PCScheme.cpp, PCMainMenu.cpp
+#         - Main.cpp: the original menu becomes UI_ClassicMain_Menu (ui_pcmenu 0)
+#         - fonts: "pc_<name>" means gfx/fonts/<name>.ttf
+PCM = '[cs16-pcmenu]'
+pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp']
+pcm_ok = all(os.path.exists(os.path.join(here, 'menus', f)) for f in pcm_files)
+
+main_path = os.path.join(root, 'menus', 'Main.cpp')
+if not pcm_ok:
+    print('NOTE: PC menu files not found in mainui_patch/menus, PC style menu skipped')
+elif not os.path.exists(main_path):
+    print('WARNING: menus/Main.cpp not found, PC style menu skipped')
+else:
+    s = read(main_path)
+    main_done = PCM in s
+    if not main_done:
+        m = re.search(r'ADD_MENU\s*\(\s*menu_main\s*,\s*CMenuMain\s*,\s*UI_Main_Menu\s*\)', s)
+        if not m:
+            print('WARNING: ADD_MENU( menu_main ... ) not found in Main.cpp, PC style menu skipped')
+        else:
+            s = s[:m.start()] + 'ADD_MENU( menu_main, CMenuMain, UI_ClassicMain_Menu ) /* %s */' % PCM + s[m.end():]
+            # menu_quit (window close button) goes to the PC menu's dialog when it is used
+            s = re.sub(r'menu_main\s*->\s*QuitDialogCb\s*\(\s*\)\s*;',
+                       'if( !UI_PCMain_QuitDialog( )) menu_main->QuitDialogCb(); // %s' % PCM, s)
+            includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+            pos = includes[-1].end() if includes else 0
+            s = s[:pos] + '\nbool UI_PCMain_QuitDialog( void ); // %s\n' % PCM + s[pos:]
+            write(main_path, s)
+            print('patched (classic menu renamed, PC menu is the main menu): menus/Main.cpp')
+            main_done = True
+    else:
+        print('already patched: menus/Main.cpp')
+
+    if main_done:
+        for f in pcm_files:
+            shutil.copyfile(os.path.join(here, 'menus', f), os.path.join(root, 'menus', f))
+            print('copied: menus/' + f)
+
+        # direct font files for the scheme fonts
+        for path in cpp_files():
+            s = read(path)
+            m = re.search(r'bool\s+CFontManager::FindFontDataFile\s*\([^)]*\)\s*\{', s)
+            if not m:
+                continue
+            if PCM in s:
+                print('already patched:', os.path.relpath(path, root))
+            else:
+                add = ('\n\t// %s "pc_<name>" = gfx/fonts/<name>.ttf (fonts of TrackerScheme.res)\n'
+                       '\tif( !strncmp( name, "pc_", 3 ) && name[3] )\n'
+                       '\t{\n'
+                       '\t\tsnprintf( dataFile, dataFileChars, "gfx/fonts/%%s.ttf", name + 3 );\n'
+                       '\t\treturn true;\n'
+                       '\t}\n') % PCM
+                s = s[:m.end()] + add + s[m.end():]
+                write(path, s)
+                print('patched (pc_ font files):', os.path.relpath(path, root))
+            break
+        else:
+            print('WARNING: CFontManager::FindFontDataFile not found, PC menu uses the default font')
