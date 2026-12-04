@@ -889,15 +889,37 @@ static void AddEvent(const RagEvent &e)
 
 // blood when a dead body is shot: a blood sprite at the hit point and a blood decal on the
 // surface behind it (the server only makes blood for living players)
+// model index of a sprite, 0 when it is not loaded. Looked up every time: model indices
+// change from one map to the next (a remembered index pointed to other models later, so
+// shooting a body spawned black squares or copies of weapon models and lagged the game).
+static int BloodSpriteIndex(const char *name)
+{
+	const int idx = gEngfuncs.pEventAPI->EV_FindModelIndex(name);
+
+	if (idx <= 0)
+		return 0;
+
+	model_t *mod = gEngfuncs.hudGetModelByIndex(idx);
+
+	if (!mod || mod->type != mod_sprite || !strstr(mod->name, name + 8))	// name + 8: skip "sprites/"
+		return 0;
+
+	return idx;
+}
+
 static void RagdollBlood(const Vector &pos, const Vector &dir)
 {
-	static int sprSpray = 0, sprDrop = 0;
+	// shotguns and fast weapons hit many times per second: one blood effect is enough
+	static double lastBlood = -1.0;
+	const double now = (double)gEngfuncs.GetClientTime();
 
-	if (!sprSpray)
-		sprSpray = gEngfuncs.pEventAPI->EV_FindModelIndex("sprites/bloodspray.spr");
+	if (now >= lastBlood && now - lastBlood < 0.08)
+		return;
 
-	if (!sprDrop)
-		sprDrop = gEngfuncs.pEventAPI->EV_FindModelIndex("sprites/blood.spr");
+	lastBlood = now;
+
+	const int sprSpray = BloodSpriteIndex("sprites/bloodspray.spr");
+	const int sprDrop = BloodSpriteIndex("sprites/blood.spr");
 
 	Vector org = pos;
 
