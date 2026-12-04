@@ -771,8 +771,49 @@ bool UI_PCLoading_Update( void )
                 k = mm.start() if mm else -1
             if k >= 0:
                 ls = s.rfind('\n', 0, k)
-                s = s[:ls] + '\n\tif( UI_PCLoading_Update( )) return; // %s loading overlay' % PCM + s[ls:]
+                watch = '''
+	// %s touch buttons: when the last client window (team / class / buy menu) goes away,
+	// show all touch buttons again (a lost "touch_setclientonly 0" left the screen empty)
+	{
+		static bool s_bClientWasActive = false;
+		const bool clientNow = uiStatic.client.IsActive();
+		static float s_flTouchCheck = 0.0f;
+		if( s_bClientWasActive && !clientNow )
+			EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
+		s_bClientWasActive = clientNow;
+
+		// once a second while playing with nothing open: make sure all buttons are shown
+		// (the command does nothing when they already are)
+		if( !clientNow && !uiStatic.menu.IsActive() && CL_IsActive() && gpGlobals->time - s_flTouchCheck > 1.0f )
+		{
+			s_flTouchCheck = gpGlobals->time;
+			EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
+		}
+		if( gpGlobals->time < s_flTouchCheck )
+			s_flTouchCheck = gpGlobals->time;
+	}''' % PCM
+                s = s[:ls] + watch + '\n\tif( UI_PCLoading_Update( )) return; // %s loading overlay' % PCM + s[ls:]
                 s = s[:m.start()] + 'bool UI_PCLoading_Update( void ); // %s\n' % PCM + s[m.start():]
+                mc = re.search(r'(void\s+UI_CloseMenu\s*\(\s*(void)?\s*\)\s*\{.*?if\s*\(\s*!\s*uiStatic\.client\.IsActive\s*\(\s*\)\s*\)\s*)(EngFuncs::KEY_SetDest\s*\(\s*KEY_GAME\s*\)\s*;)', s, re.S)
+                if mc:
+                    s = s[:mc.start()] + mc.group(1) + '{ ' + mc.group(3) + ' EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" ); } // %s' % PCM + s[mc.end():]
+                else:
+                    print('WARNING: UI_CloseMenu not found, touch fix skipped')
+                # keys / touches sent to the menu while nothing of it is open (stuck in KEY_MENU):
+                # give them back to the game, so the touch buttons and the console work again
+                mk = re.search(r'(menuActive\s*=\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*;)', s)
+                if mk:
+                    s = s[:mk.end()] + '''
+
+	// %s nothing is open but the keys still come here: the game lost its keys
+	if( !clientActive && !menuActive && !uiStatic.nextFrameActive && CL_IsActive( ))
+	{
+		EngFuncs::KEY_SetDest( KEY_GAME );
+		EngFuncs::ClientCmd( true, "touch_setclientonly 0\\n" );
+		return;
+	}''' % PCM + s[mk.end():]
+                else:
+                    print('WARNING: UI_KeyEvent not found, key recovery skipped')
                 write(bpath, s)
                 print('patched (loading overlay): BaseMenu.cpp')
             else:
@@ -795,13 +836,11 @@ bool UI_PCLoading_Update( void )
 		int dx, dy, dw, dh;
 		if( PC_DialogRect( "CMenuServerBrowser", &dx, &dy, &dw, &dh ))
 		{
+			// tabs always shown (LAN is one of them in PC mode)
 			int top = dy + 44;
-			if( !m_bLanOnly )
-			{
-				tabSwitch.SetCharSize( QM_SMALLFONT );
-				tabSwitch.SetRect( dx + 14, top, 420, 30 );
-				top += 30;
-			}
+			tabSwitch.SetCharSize( QM_SMALLFONT );
+			tabSwitch.SetRect( dx + 14, top, s_pcLanTab ? 520 : 420, 30 );
+			top += 30;
 			int bottom = dy + dh - 100;
 			gameList.SetRect( dx + 14, top, dw - 28, bottom - top );
 			int fx = dx + 14, fy = bottom + 8;
@@ -813,11 +852,67 @@ bool UI_PCLoading_Update( void )
 		}
 	}""" % T
                 s = s[:end] + code + s[end:]
+
+                # LAN tab next to Direct / Favorites / History (PC mode), like the PC server browser
+                n = 0
+                m2 = re.search(r'tabSwitch\.AddSwitch\(\s*L\(\s*"History"\s*\)\s*\)\s*;', s)
+                if m2:
+                    s = s[:m2.end()] + '\n\tif( PC_Active( )) { tabSwitch.AddSwitch( "LAN" ); s_pcLanTab = true; } // %s' % PCM + s[m2.end():]
+                    n += 1
+                m2 = re.search(r'void\s+CMenuServerBrowser::OnTabSwitch\s*\(\s*(void)?\s*\)\s*\{', s)
+                if m2:
+                    s = s[:m2.end()] + """
+	// %s LAN tab: the same list as the LAN games page
+	if( s_pcLanTab && tabSwitch.GetState() == 4 )
+	{
+		m_bLanOnly = true;
+		EngFuncs::CvarSetValue( "cl_nat", 0.0f );
+		ClearList();
+		for( int i = 0; i < m_LanServers.Count(); ++i )
+			gameListModel.AddServerToList( m_LanServers[i].adr, m_LanServers[i].info, m_LanServers[i].favorite );
+		RefreshList();
+		return;
+	}
+	if( s_pcLanTab )
+		m_bLanOnly = false;
+""" % PCM + s[m2.end():]
+                    n += 1
+                m2 = re.search(r'void\s+CMenuServerBrowser::Show\s*\(\s*(void)?\s*\)\s*\{\s*CMenuFramework::Show\s*\(\s*\)\s*;', s)
+                if m2:
+                    s = s[:m2.end()] + """
+
+	// %s opened as "LAN games" -> LAN tab, as "Find servers" -> leave the LAN tab
+	if( s_pcLanTab )
+	{
+		if( m_bLanOnly )
+		{
+			// the other tabs can be opened from here: load their lists too,
+			// otherwise closing the window would save them empty
+			favoritesList.RemoveAll();
+			historyList.RemoveAll();
+			if( EngFuncs::FileExists( "favorite_servers.lst", true ))
+				ParseServerListFromFile( "favorite_servers.lst", favoritesList );
+			if( EngFuncs::FileExists( "history_servers.lst", true ))
+				ParseServerListFromFile( "history_servers.lst", historyList );
+			tabSwitch.SetState( 4 );
+		}
+		else if( tabSwitch.GetState() == 4 )
+			tabSwitch.SetState( 0 );
+	}
+""" % PCM + s[m2.end():]
+                    k = s.find('tabSwitch.Hide();', m2.end())
+                    if k >= 0:
+                        s = s[:k] + 'if( !s_pcLanTab ) tabSwitch.Hide();' + s[k + len('tabSwitch.Hide();'):]
+                    n += 1
+                m2 = re.search(r'(void\s+CMenuServerBrowser::SaveLists\s*\(\s*(void)?\s*\)\s*\{[^}]*?)if\s*\(\s*m_bLanOnly\s*\)', s, re.S)
+                if m2:
+                    # with the LAN tab the lists are always loaded: save them in LAN mode too
+                    s = s[:m2.start()] + m2.group(1) + 'if( m_bLanOnly && !s_pcLanTab )' + s[m2.end():]
                 includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
                 pos = includes[-1].end() if includes else 0
-                s = s[:pos] + '#include "PCScheme.h" // %s skin\n' % PCM + s[pos:]
+                s = s[:pos] + '#include "PCScheme.h" // %s skin\nstatic bool s_pcLanTab = false; // %s\n' % (PCM, PCM) + s[pos:]
                 write(spath, s)
-                print('patched (Servers dialog layout): menus/ServerBrowser.cpp')
+                print('patched (Servers dialog layout + LAN tab %d of 3): menus/ServerBrowser.cpp' % n)
             else:
                 print('WARNING: CMenuServerBrowser::_VidInit not found')
 
