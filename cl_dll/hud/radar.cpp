@@ -33,6 +33,10 @@ version.
 #include "draw_util.h"
 #include "triangleapi.h"
 #include "vgui_parser.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
 #ifndef M_PI
 #define M_PI		3.14159265358979323846	// matches value in gcc v2 math.h
 #endif
@@ -82,6 +86,8 @@ int CHudRadar::Init()
 	HOOK_MESSAGE( gHUD.m_Radar, Radar );
 	HOOK_COMMAND( gHUD.m_Radar, "drawradar", ShowRadar );
 	HOOK_COMMAND( gHUD.m_Radar, "hideradar", HideRadar );
+	HOOK_COMMAND( gHUD.m_Radar, "minimap_toggle", ToggleMinimap );
+	HOOK_COMMAND( gHUD.m_Radar, "minimap_shape_toggle", ToggleMinimapShape );
 	HOOK_MESSAGE( gHUD.m_Radar, HostageK );
 	HOOK_MESSAGE( gHUD.m_Radar, HostagePos );
 	HOOK_MESSAGE( gHUD.m_Radar, BombDrop );
@@ -91,6 +97,25 @@ int CHudRadar::Init()
 	m_iFlags = HUD_DRAW;
 
 	cl_radartype = CVAR_CREATE( "cl_radartype", "0", FCVAR_ARCHIVE );
+
+	cl_minimap         = CVAR_CREATE( "cl_minimap",         "1",            FCVAR_ARCHIVE );
+	cl_minimap_shape   = CVAR_CREATE( "cl_minimap_shape",   "1",            FCVAR_ARCHIVE );
+	cl_minimap_size    = CVAR_CREATE( "cl_minimap_size",    "0",            FCVAR_ARCHIVE );
+	cl_minimap_range   = CVAR_CREATE( "cl_minimap_range",   "1500",         FCVAR_ARCHIVE );
+	cl_minimap_color   = CVAR_CREATE( "cl_minimap_color",   "255 255 255",  FCVAR_ARCHIVE );
+	cl_minimap_alpha   = CVAR_CREATE( "cl_minimap_alpha",   "230",          FCVAR_ARCHIVE );
+	cl_minimap_bgcolor = CVAR_CREATE( "cl_minimap_bgcolor", "0 0 0 120",    FCVAR_ARCHIVE );
+	cl_minimap_border  = CVAR_CREATE( "cl_minimap_border",  "60 160 60 255", FCVAR_ARCHIVE );
+
+	m_iMapTex = 0;
+	m_iMapW = m_iMapH = 0;
+	m_flMapZoom = 1.0f;
+	m_flMapOrigin[0] = m_flMapOrigin[1] = 0.0f;
+	m_bMapRotated = false;
+	m_szMapLoaded[0] = 0;
+	m_bMinimapDraw = m_bCircle = false;
+	m_flHalf = 64.0f;
+	m_flK = 1.0f;
 
 	bTexturesInitialized = bUseRenderAPI = false;
 
@@ -169,6 +194,8 @@ int CHudRadar::InitBuiltinTextures( void )
 void CHudRadar::Shutdown( void )
 {
 	// GL_FreeTexture( hDot ); engine inner texture
+	FreeMinimap();
+
 	if( bTexturesInitialized )
 	{
 		gRenderAPI.GL_FreeTexture( hT );
@@ -186,6 +213,10 @@ void CHudRadar::InitHUDData( void )
 int CHudRadar::VidInit(void)
 {
 	bUseRenderAPI = g_iXash && InitBuiltinTextures();
+
+	// the overview image is (re)loaded lazily on the first Draw of the new map
+	FreeMinimap();
+	m_szMapLoaded[0] = 0;
 
 	m_hRadar.SetSpriteByName( "radar" );
 	m_hRadarOpaque.SetSpriteByName( "radaropaque" );
@@ -288,8 +319,17 @@ int CHudRadar::Draw(float flTime)
 
 	int iTeamNumber = g_PlayerExtraInfo[ gHUD.m_Scoreboard.m_iPlayerNum ].teamnumber;
 	int r, g, b;
+	const int iSavedRadius = iMaxRadius;
 
-	if( cl_radartype->value )
+	m_bMinimapDraw = IsMinimapActive();
+
+	if( m_bMinimapDraw )
+	{
+		// dots below are placed relative to iMaxRadius (the center of the widget)
+		SetupMinimapView();
+		DrawMinimapBackground();
+	}
+	else if( cl_radartype->value )
 	{
 		SPR_Set(m_hRadarOpaque.spr, 200, 200, 200);
 		SPR_DrawHoles(0, 0, 0, &m_hRadarOpaque.rect);
@@ -334,7 +374,7 @@ int CHudRadar::Draw(float flTime)
 		}
 
 		// calc radar position
-		Vector pos = WorldToRadar(gHUD.m_vecOrigin, g_PlayerExtraInfo[i].origin, gHUD.m_vecAngles);
+		Vector pos = ProjectPos( g_PlayerExtraInfo[i].origin );
 
 		DrawZAxis( pos, r, g, b, 255 );
 	}
@@ -346,7 +386,7 @@ int CHudRadar::Draw(float flTime)
 			 g_PlayerExtraInfo[33].radarflashes &&
 			 FlashTime( flTime, &g_PlayerExtraInfo[33] ))
 		{
-			Vector pos = WorldToRadar(gHUD.m_vecOrigin, g_PlayerExtraInfo[33].origin, gHUD.m_vecAngles);
+			Vector pos = ProjectPos( g_PlayerExtraInfo[33].origin );
 			if( g_PlayerExtraInfo[33].playerclass ) // bomb planted
 			{
 				DrawCross( pos.x, pos.y, 255, 0, 0, 255 );
@@ -368,7 +408,7 @@ int CHudRadar::Draw(float flTime)
 				continue;
 			}
 
-			Vector pos = WorldToRadar(gHUD.m_vecOrigin, g_HostageInfo[i].origin, gHUD.m_vecAngles);
+			Vector pos = ProjectPos( g_HostageInfo[i].origin );
 			if( g_HostageInfo[i].dead )
 			{
 				DrawZAxis( pos, 255, 0, 0, 255 );
@@ -380,7 +420,9 @@ int CHudRadar::Draw(float flTime)
 		}
 	}
 
-	DrawPlayerLocation( ( m_hRadarOpaque.rect.Height() ) + 10 );
+	DrawPlayerLocation( ( m_bMinimapDraw ? (int)( m_flHalf * 2.0f ) : m_hRadarOpaque.rect.Height() ) + 10 );
+
+	iMaxRadius = iSavedRadius;
 
 	return 0;
 }
@@ -397,7 +439,7 @@ void CHudRadar::DrawPlayerLocation( int y )
 		if( szLocalizedLocation[0] == '#' )
 			return;
 
-		int x = (m_hRadarOpaque.rect.Width()) / 2;
+		int x = ( m_bMinimapDraw ? (int)( m_flHalf * 2.0f ) : m_hRadarOpaque.rect.Width() ) / 2;
 		int len = DrawUtils::ConsoleStringLen( szLocalizedLocation );
 
 		x = x - len / 2;
@@ -597,4 +639,547 @@ int CHudRadar::MsgFunc_Location(const char *pszName, int iSize, void *pbuf)
 		GetClientVoiceHud()->UpdateLocation( player, g_PlayerExtraInfo[player].location );
 	}
 	return 0;
+}
+
+/*
+=====================================================================
+Minimap
+Draws the overview image (overviews/<map>.bmp + overviews/<map>.txt)
+of the current map in place of the original radar. The image is
+centered on the local player and rotated so that "forward" is up.
+Teammates, C4 and hostages are still drawn as the usual dots.
+=====================================================================
+*/
+
+static inline int ClampInt( int v, int lo, int hi )
+{
+	return v < lo ? lo : ( v > hi ? hi : v );
+}
+
+// parses "r g b" or "r g b a" cvar, keeps defaults for what's missing/invalid
+static void ParseColorCvar( cvar_t *cv, int out[4], const int def[4] )
+{
+	int c[4] = { def[0], def[1], def[2], def[3] };
+
+	for( int i = 0; i < 4; i++ )
+		out[i] = def[i];
+
+	if( !cv || !cv->string )
+		return;
+
+	if( sscanf( cv->string, "%d %d %d %d", &c[0], &c[1], &c[2], &c[3] ) < 3 )
+		return;
+
+	for( int i = 0; i < 4; i++ )
+		out[i] = ClampInt( c[i], 0, 255 );
+}
+
+static inline unsigned ReadLE16( const byte *p )
+{
+	return p[0] | ( p[1] << 8 );
+}
+
+static inline unsigned ReadLE32( const byte *p )
+{
+	return p[0] | ( p[1] << 8 ) | ( p[2] << 16 ) | ( (unsigned)p[3] << 24 );
+}
+
+bool CHudRadar::MinimapReady()
+{
+	return bUseRenderAPI && cl_minimap && cl_minimap->value != 0.0f && m_iMapTex != 0;
+}
+
+// true when the minimap should be drawn this frame (loads the image on map change)
+bool CHudRadar::IsMinimapActive()
+{
+	if( !bUseRenderAPI || !cl_minimap || cl_minimap->value == 0.0f )
+		return false;
+
+	const char *level = gEngfuncs.pfnGetLevelName();
+	if( !level || !level[0] )
+		return false;
+
+	if( strcmp( level, m_szMapLoaded ) != 0 )
+		LoadMinimap( level );
+
+	return m_iMapTex != 0; // no image -> original radar is drawn instead
+}
+
+int CHudRadar::GetWidth()
+{
+	if( MinimapReady() )
+		return GetMinimapSize();
+
+	return m_hRadar.rect.right;
+}
+
+int CHudRadar::GetMinimapSize()
+{
+	int size = cl_minimap_size ? (int)cl_minimap_size->value : 0;
+
+	if( size <= 0 )
+		size = m_hRadar.rect.Width(); // follow the original radar
+
+	if( size <= 0 )
+		size = 128;
+
+	return ClampInt( size, 32, 512 ) & ~1; // even, so the center is a whole number
+}
+
+void CHudRadar::FreeMinimap()
+{
+	if( m_iMapTex )
+	{
+		gRenderAPI.GL_FreeTexture( m_iMapTex );
+		m_iMapTex = 0;
+	}
+}
+
+void CHudRadar::UserCmd_ToggleMinimap()
+{
+	const bool enable = cl_minimap->value == 0.0f;
+
+	gEngfuncs.Cvar_SetValue( "cl_minimap", enable ? 1.0f : 0.0f );
+	gEngfuncs.Con_Printf( enable ? "Minimap enabled\n" : "Original radar enabled\n" );
+}
+
+void CHudRadar::UserCmd_ToggleMinimapShape()
+{
+	const bool round = cl_minimap_shape->value == 0.0f;
+
+	gEngfuncs.Cvar_SetValue( "cl_minimap_shape", round ? 1.0f : 0.0f );
+	gEngfuncs.Con_Printf( round ? "Minimap shape: round\n" : "Minimap shape: square\n" );
+}
+
+// reads overviews/<name>.txt: ZOOM, ORIGIN, ROTATED and the first layer's IMAGE
+bool CHudRadar::ParseOverviewTxt( const char *name, char *image, size_t imageSize )
+{
+	char path[256];
+	char token[1024];
+
+	snprintf( path, sizeof( path ), "overviews/%s.txt", name );
+
+	char *file = (char *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+	if( !file )
+		return false;
+
+	m_flMapZoom = 1.0f;
+	m_flMapOrigin[0] = m_flMapOrigin[1] = 0.0f;
+	m_bMapRotated = false;
+
+	bool haveImage = false;
+	char *pfile = file;
+
+	// unknown tokens (braces, HEIGHT, INSET values...) are simply skipped
+	while( ( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) != NULL )
+	{
+		if( !stricmp( token, "zoom" ) )
+		{
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break;
+			m_flMapZoom = (float)atof( token );
+		}
+		else if( !stricmp( token, "origin" ) )
+		{
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break;
+			m_flMapOrigin[0] = (float)atof( token );
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break;
+			m_flMapOrigin[1] = (float)atof( token );
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break; // z is not used
+		}
+		else if( !stricmp( token, "rotated" ) )
+		{
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break;
+			m_bMapRotated = atoi( token ) != 0;
+		}
+		else if( !stricmp( token, "image" ) && !haveImage )
+		{
+			if( !( pfile = gEngfuncs.COM_ParseFile( pfile, token ) ) ) break;
+			strncpy( image, token, imageSize - 1 );
+			image[imageSize - 1] = 0;
+			haveImage = true;
+		}
+	}
+
+	gEngfuncs.COM_FreeFile( file );
+
+	if( m_flMapZoom <= 0.0f )
+		m_flMapZoom = 1.0f;
+
+	return true;
+}
+
+// Loads an uncompressed 8/24/32 bit BMP and uploads it as an RGBA texture.
+// Pure green (the usual overview background) becomes transparent.
+// The texture gets a 1 texel transparent border, so anything outside the
+// image stays transparent when texcoords go past [0..1].
+bool CHudRadar::LoadOverviewBMP( const char *path )
+{
+	int len = 0;
+	byte *data = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+
+	if( !data )
+		return false;
+
+	bool ok = false;
+	byte *rgba = NULL;
+
+	do
+	{
+		if( len < 54 || data[0] != 'B' || data[1] != 'M' )
+			break;
+
+		const unsigned dataOffset = ReadLE32( data + 10 );
+		const unsigned hdrSize    = ReadLE32( data + 14 );
+		int w = (int)ReadLE32( data + 18 );
+		int h = (int)ReadLE32( data + 22 );
+		const unsigned bpp   = ReadLE16( data + 28 );
+		const unsigned comp  = ReadLE32( data + 30 );
+		unsigned colors      = ReadLE32( data + 46 );
+		const bool topDown   = h < 0;
+
+		if( topDown )
+			h = -h;
+
+		if( hdrSize < 40 || w <= 0 || h <= 0 || w > 4096 || h > 4096 )
+			break;
+
+		if( bpp != 8 && bpp != 24 && bpp != 32 )
+			break;
+
+		if( comp != 0 && !( comp == 3 && bpp == 32 ) ) // BI_RGB only (BI_BITFIELDS 32 bit treated as BGRA)
+			break;
+
+		const unsigned stride = ( ( (unsigned)w * bpp + 31 ) / 32 ) * 4;
+
+		if( (unsigned long long)dataOffset + (unsigned long long)stride * h > (unsigned long long)len )
+			break;
+
+		byte palette[256][4];
+		memset( palette, 0, sizeof( palette ) );
+
+		if( bpp == 8 )
+		{
+			if( colors == 0 || colors > 256 )
+				colors = 256;
+
+			const unsigned palOffset = 14 + hdrSize;
+
+			if( (unsigned long long)palOffset + colors * 4ull > (unsigned long long)len )
+				break;
+
+			memcpy( palette, data + palOffset, colors * 4 );
+		}
+
+		const int pw = w + 2, ph = h + 2;
+
+		rgba = (byte *)calloc( (size_t)pw * ph, 4 ); // zeroed -> transparent border
+		if( !rgba )
+			break;
+
+		for( int y = 0; y < h; y++ )
+		{
+			const byte *src = data + dataOffset + (size_t)stride * ( topDown ? y : ( h - 1 - y ) );
+			byte *dst = rgba + ( (size_t)( y + 1 ) * pw + 1 ) * 4;
+
+			for( int x = 0; x < w; x++, dst += 4 )
+			{
+				int r, g, b;
+
+				if( bpp == 8 )
+				{
+					const byte *c = palette[src[x]];
+					b = c[0]; g = c[1]; r = c[2];
+				}
+				else
+				{
+					const byte *c = src + x * ( bpp / 8 );
+					b = c[0]; g = c[1]; r = c[2];
+				}
+
+				if( g >= 232 && r <= 24 && b <= 24 ) // color key: pure green
+				{
+					dst[0] = dst[1] = dst[2] = dst[3] = 0;
+				}
+				else
+				{
+					dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = 255;
+				}
+			}
+		}
+
+		m_iMapTex = gRenderAPI.GL_CreateTexture( "*cs16_minimap", pw, ph, rgba,
+			(texFlags_t)( TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA ) );
+
+		if( m_iMapTex )
+		{
+			m_iMapW = w;
+			m_iMapH = h;
+			ok = true;
+		}
+	}
+	while( 0 );
+
+	free( rgba );
+	gEngfuncs.COM_FreeFile( data );
+
+	return ok;
+}
+
+void CHudRadar::LoadMinimap( const char *level )
+{
+	char name[64];
+	char image[256];
+
+	FreeMinimap();
+
+	// remember the level, so we don't retry (and don't spam the console) every frame
+	strncpy( m_szMapLoaded, level, sizeof( m_szMapLoaded ) - 1 );
+	m_szMapLoaded[sizeof( m_szMapLoaded ) - 1] = 0;
+
+	// "maps/de_dust.bsp" -> "de_dust"
+	const char *start = strrchr( level, '/' );
+	start = start ? start + 1 : level;
+	strncpy( name, start, sizeof( name ) - 1 );
+	name[sizeof( name ) - 1] = 0;
+
+	char *dot = strrchr( name, '.' );
+	if( dot )
+		*dot = 0;
+
+	snprintf( image, sizeof( image ), "overviews/%s.bmp", name );
+
+	if( !ParseOverviewTxt( name, image, sizeof( image ) ) )
+	{
+		gEngfuncs.Con_Printf( "Minimap: overviews/%s.txt not found, using the original radar\n", name );
+		return;
+	}
+
+	if( !LoadOverviewBMP( image ) )
+		gEngfuncs.Con_Printf( "Minimap: can't load %s, using the original radar\n", image );
+}
+
+void CHudRadar::SetupMinimapView()
+{
+	const float yaw = DEG2RAD( gHUD.m_vecAngles.y );
+	const float range = ClampInt( (int)cl_minimap_range->value, 128, 16384 );
+
+	m_bCircle = cl_minimap_shape->value != 0.0f;
+	m_flHalf = GetMinimapSize() * 0.5f;
+	m_flK = m_flHalf / range;
+
+	m_flFwd[0] = cosf( yaw );
+	m_flFwd[1] = sinf( yaw );
+	m_flRight[0] = sinf( yaw );
+	m_flRight[1] = -cosf( yaw );
+
+	iMaxRadius = (int)m_flHalf; // dots are positioned relative to this
+}
+
+// world position -> position on the widget, relative to its center (HUD units)
+// x goes right, y goes down, z is the height difference like in WorldToRadar
+Vector CHudRadar::ProjectPos( const Vector &vObjectOrigin )
+{
+	if( !m_bMinimapDraw )
+		return WorldToRadar( gHUD.m_vecOrigin, vObjectOrigin, gHUD.m_vecAngles );
+
+	const float dx = vObjectOrigin.x - gHUD.m_vecOrigin.x;
+	const float dy = vObjectOrigin.y - gHUD.m_vecOrigin.y;
+
+	float sx = ( dx * m_flRight[0] + dy * m_flRight[1] ) * m_flK;
+	float sy = -( dx * m_flFwd[0] + dy * m_flFwd[1] ) * m_flK;
+
+	// keep the dots inside the frame, in the same direction
+	const float limit = m_flHalf - 3.0f;
+
+	if( m_bCircle )
+	{
+		const float len = sqrtf( sx * sx + sy * sy );
+
+		if( len > limit )
+		{
+			sx *= limit / len;
+			sy *= limit / len;
+		}
+	}
+	else
+	{
+		const float m = fmaxf( fabsf( sx ), fabsf( sy ) );
+
+		if( m > limit )
+		{
+			sx *= limit / m;
+			sy *= limit / m;
+		}
+	}
+
+	return Vector( sx, sy, gHUD.m_vecOrigin.z - vObjectOrigin.z );
+}
+
+// widget position (HUD units from the center) -> texcoords in the overview texture
+void CHudRadar::MinimapUV( float sx, float sy, float &u, float &v )
+{
+	// inverse of ProjectPos: widget -> world offset from the player
+	const float inv = 1.0f / m_flK;
+	const float dx = ( sx * m_flRight[0] - sy * m_flFwd[0] ) * inv;
+	const float dy = ( sx * m_flRight[1] - sy * m_flFwd[1] ) * inv;
+
+	const float wx = gHUD.m_vecOrigin.x + dx - m_flMapOrigin[0];
+	const float wy = gHUD.m_vecOrigin.y + dy - m_flMapOrigin[1];
+
+	// Same layout as the spectator overview: the image is 8x6 tiles of
+	// 1024/zoom world units, centered on ORIGIN (see CHudSpectator::DrawOverview).
+	float mu, mv;
+
+	if( m_bMapRotated )
+	{
+		mu = 0.5f + wx * m_flMapZoom / 8192.0f;
+		mv = 0.5f - wy * m_flMapZoom / 6144.0f;
+	}
+	else
+	{
+		mu = 0.5f - wy * m_flMapZoom / 8192.0f;
+		mv = 0.5f - wx * m_flMapZoom / 6144.0f;
+	}
+
+	// account for the 1 texel border around the image
+	u = ( mu * m_iMapW + 1.0f ) / ( m_iMapW + 2 );
+	v = ( mv * m_iMapH + 1.0f ) / ( m_iMapH + 2 );
+}
+
+void CHudRadar::DrawMinimapShape( float cx, float cy, bool textured )
+{
+	const float s = gHUD.m_flScale;
+	float u = 0.0f, v = 0.0f;
+
+	if( !m_bCircle )
+	{
+		// the mapping is linear, so the four corners are enough
+		static const float corner[4][2] = { { -1, -1 }, { -1, 1 }, { 1, 1 }, { 1, -1 } };
+
+		gEngfuncs.pTriAPI->Begin( TRI_QUADS );
+
+		for( int i = 0; i < 4; i++ )
+		{
+			const float sx = corner[i][0] * m_flHalf;
+			const float sy = corner[i][1] * m_flHalf;
+
+			if( textured )
+				MinimapUV( sx, sy, u, v );
+
+			gEngfuncs.pTriAPI->TexCoord2f( u, v );
+			gEngfuncs.pTriAPI->Vertex3f( cx + sx * s, cy + sy * s, 0 );
+		}
+
+		gEngfuncs.pTriAPI->End();
+	}
+	else
+	{
+		const int segments = 48;
+
+		gEngfuncs.pTriAPI->Begin( TRI_TRIANGLE_FAN );
+
+		if( textured )
+			MinimapUV( 0, 0, u, v );
+
+		gEngfuncs.pTriAPI->TexCoord2f( u, v );
+		gEngfuncs.pTriAPI->Vertex3f( cx, cy, 0 );
+
+		for( int i = 0; i <= segments; i++ )
+		{
+			const float a = (float)( 2.0 * M_PI * i / segments );
+			const float sx = cosf( a ) * m_flHalf;
+			const float sy = sinf( a ) * m_flHalf;
+
+			if( textured )
+				MinimapUV( sx, sy, u, v );
+
+			gEngfuncs.pTriAPI->TexCoord2f( u, v );
+			gEngfuncs.pTriAPI->Vertex3f( cx + sx * s, cy + sy * s, 0 );
+		}
+
+		gEngfuncs.pTriAPI->End();
+	}
+}
+
+void CHudRadar::DrawMinimapBorder( float cx, float cy, float thickness )
+{
+	const float s = gHUD.m_flScale;
+	const float r = m_flHalf * s;
+
+	if( !m_bCircle )
+	{
+		const float x1 = cx - r, y1 = cy - r, x2 = cx + r, y2 = cy + r;
+
+		DrawUtils::Draw2DQuad( x1, y1, x2, y1 + thickness ); // top
+		DrawUtils::Draw2DQuad( x1, y2 - thickness, x2, y2 ); // bottom
+		DrawUtils::Draw2DQuad( x1, y1 + thickness, x1 + thickness, y2 - thickness ); // left
+		DrawUtils::Draw2DQuad( x2 - thickness, y1 + thickness, x2, y2 - thickness ); // right
+	}
+	else
+	{
+		const int segments = 48;
+		const float ri = r - thickness;
+
+		gEngfuncs.pTriAPI->Begin( TRI_QUADS );
+
+		for( int i = 0; i < segments; i++ )
+		{
+			const float a0 = (float)( 2.0 * M_PI * i / segments );
+			const float a1 = (float)( 2.0 * M_PI * ( i + 1 ) / segments );
+
+			gEngfuncs.pTriAPI->TexCoord2f( 0, 0 );
+			gEngfuncs.pTriAPI->Vertex3f( cx + cosf( a0 ) * ri, cy + sinf( a0 ) * ri, 0 );
+			gEngfuncs.pTriAPI->TexCoord2f( 0, 1 );
+			gEngfuncs.pTriAPI->Vertex3f( cx + cosf( a1 ) * ri, cy + sinf( a1 ) * ri, 0 );
+			gEngfuncs.pTriAPI->TexCoord2f( 1, 1 );
+			gEngfuncs.pTriAPI->Vertex3f( cx + cosf( a1 ) * r, cy + sinf( a1 ) * r, 0 );
+			gEngfuncs.pTriAPI->TexCoord2f( 1, 0 );
+			gEngfuncs.pTriAPI->Vertex3f( cx + cosf( a0 ) * r, cy + sinf( a0 ) * r, 0 );
+		}
+
+		gEngfuncs.pTriAPI->End();
+	}
+}
+
+void CHudRadar::DrawMinimapBackground()
+{
+	static const int defTint[4]   = { 255, 255, 255, 255 };
+	static const int defBg[4]     = { 0, 0, 0, 120 };
+	static const int defBorder[4] = { 60, 160, 60, 255 };
+
+	int tint[4], bg[4], border[4];
+
+	ParseColorCvar( cl_minimap_color, tint, defTint );
+	ParseColorCvar( cl_minimap_bgcolor, bg, defBg );
+	ParseColorCvar( cl_minimap_border, border, defBorder );
+
+	const int alpha = ClampInt( (int)cl_minimap_alpha->value, 0, 255 );
+
+	const float s = gHUD.m_flScale;
+	const float c = m_flHalf * s; // the widget sits in the top left corner, like the radar
+
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+	gEngfuncs.pTriAPI->Brightness( 1 );
+
+	if( bg[3] )
+	{
+		gRenderAPI.GL_Bind( 0, gHUD.m_WhiteTex );
+		gEngfuncs.pTriAPI->Color4ub( bg[0], bg[1], bg[2], bg[3] );
+		DrawMinimapShape( c, c, false );
+	}
+
+	if( alpha )
+	{
+		gRenderAPI.GL_Bind( 0, m_iMapTex );
+		gEngfuncs.pTriAPI->Color4ub( tint[0], tint[1], tint[2], alpha );
+		DrawMinimapShape( c, c, true );
+	}
+
+	if( border[3] )
+	{
+		gRenderAPI.GL_Bind( 0, gHUD.m_WhiteTex );
+		gEngfuncs.pTriAPI->Color4ub( border[0], border[1], border[2], border[3] );
+		DrawMinimapBorder( c, c, s > 1.0f ? s : 1.0f );
+	}
 }
