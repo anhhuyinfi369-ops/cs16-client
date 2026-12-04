@@ -638,8 +638,8 @@ static const advOpt_t s_optMenu[] = {
 
 static const advTab_t s_tabs[] = {
 	{ "Minimap", "Minimap", "Bản đồ nhỏ thay cho radar gốc", "Real map image instead of the classic radar",
-	  "Ảnh bản đồ lấy từ overviews/<tên map>.bmp. Mục bị mờ nghĩa là source chưa có tính năng minimap.",
-	  "Map image comes from overviews/<map>.bmp. Grayed rows mean the minimap code is not in this build.",
+	  "Ảnh bản đồ lấy từ overviews/<tên map>.bmp. Cần có code minimap trong source thì các mục này mới có tác dụng.",
+	  "Map image comes from overviews/<map>.bmp. These rows only work when the minimap code is in this build.",
 	  s_optMinimap, ADV_COUNT( s_optMinimap ) },
 	{ "Tay & súng", "Hands & gun", "Tay ghép, vị trí và chuyển động của súng", "Hands, weapon position and motion",
 	  "Bộ tay lấy từ models/hand/v_hand_N.mdl. Vị trí súng đổi theo trục của khẩu súng.",
@@ -1677,8 +1677,12 @@ void CMenuAdvSettings::_Init( void )
 	AddItem( view );
 }
 
+static void Adv_RegisterCvars( void );
+
 void CMenuAdvSettings::Show( void )
 {
+	Adv_RegisterCvars();
+
 	// remember the values so "Cancel" can restore them
 	m_iNumSaved = 0;
 	for( int t = 0; t < ADV_NUM_TABS; t++ )
@@ -1766,9 +1770,47 @@ void CMenuAdvSettings::Hide( void )
 	}
 }
 
+// The client creates most of these cvars only when a map is running (on first
+// use), so in the main menu they did not exist and the window could not change
+// them. Create them here, when the menu starts: the values from config.cfg are
+// then kept too, and the client simply uses the same cvars later.
+static void Adv_RegisterCvars( void )
+{
+	EngFuncs::CvarRegister( "ui_adv_lang", "0", FCVAR_ARCHIVE );
+
+	for( int t = 0; t < ADV_NUM_TABS; t++ )
+	{
+		for( int i = 0; i < s_tabs[t].numOpts; i++ )
+		{
+			const advOpt_t *o = &s_tabs[t].opts[i];
+			EngFuncs::CvarRegister( o->cvar, o->def, FCVAR_ARCHIVE );
+		}
+	}
+}
+
+static CMenuAdvSettings *menu_advsettings = NULL;
+
+static void Adv_Precache( void )
+{
+	menu_advsettings = new CMenuAdvSettings();
+	Adv_RegisterCvars();
+}
+
+// called from UI_Init (patched in by patch_mainui.py), before config.cfg runs
+void Adv_RegisterCvarsGlobal( void )
+{
+	Adv_RegisterCvars();
+}
+
+static void Adv_Shutdown( void )
+{
+	delete menu_advsettings;
+	menu_advsettings = NULL;
+}
+
 // console command "menu_advsettings" works from anywhere: main menu, console,
 // or a key bind while playing ( bind F7 menu_advsettings )
-ADD_MENU3( menu_advsettings, CMenuAdvSettings, UI_AdvSettings_Menu );
+ADD_MENU4( menu_advsettings, Adv_Precache, UI_AdvSettings_Menu, Adv_Shutdown );
 void UI_AdvSettings_Menu( void )
 {
 	bool direct = false;
