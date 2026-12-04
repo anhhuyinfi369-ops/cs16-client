@@ -866,3 +866,52 @@ void PC_DrawTab( Point pos, Size sz, const char *name, HFont font, int chSize, b
 	unsigned int col = grayed ? s.textDisabled : ( selected ? s.textBright : ( hover ? s.text : s.textDim ));
 	UI_DrawString( font, x, y, w, h, name, col, chSize, QM_CENTER, ETF_NOSIZELIMIT | ETF_FORCECOL );
 }
+
+bool PC_DrawProgress( Point pos, Size sz, float progress )
+{
+	if( !PC_Active( ))
+		return false;
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+
+	if( progress < 0 ) progress = 0;
+	if( progress > 1 ) progress = 1;
+
+	PC_Box( pos.x, pos.y, sz.w, sz.h, s.bgDark, true );
+
+	// blocks like the Steam loading bar
+	int pad = sz.h / 5 + 1;
+	int bh = sz.h - pad * 2;
+	int bw = (int)( bh * 0.55f ); if( bw < 3 ) bw = 3;
+	int gap = bh / 4 + 1;
+	int inner = sz.w - pad * 2;
+	int total = ( inner + gap ) / ( bw + gap );
+	int filled = (int)( total * progress + 0.001f );
+	for( int i = 0; i < filled; i++ )
+		UI_FillRect( pos.x + pad + i * ( bw + gap ), pos.y + pad, bw, bh, s.accent );
+	return true;
+}
+
+void PC_DrawLoadingFrame( int x, int y, int w, int h, bool after )
+{
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+	HFont ft = s_fFrameTitle.Get( s.titleFont, s.titleTall );
+	const char *title = L( "GameUI_Loading" );
+	if( !title || !strcmp( title, "GameUI_Loading" )) title = "Loading...";
+
+	if( !after )
+	{
+		PC_Window( x, y, w, h, NULL, ft, PC_TitleH() ); // shadow + outline, the window fills itself
+		return;
+	}
+
+	// the window background was drawn over the frame: border and title again
+	float sc = PCScheme_Scale();
+	PC_Bevel( x, y, w, h, false );
+	int pad = (int)( 8 * sc ), icon = (int)( 10 * sc ), titleH = PC_TitleH();
+	int iy = y + ( titleH - icon ) / 2;
+	UI_FillRect( x + pad, iy, icon, icon, s.accent );
+	UI_DrawRectangleExt( x + pad, iy, icon, icon, s.borderDark, 1 );
+	PC_Text( ft, x + pad + icon + (int)( 6 * sc ), y, w - pad * 2 - icon, titleH, title, s.textBright, QM_LEFT );
+}

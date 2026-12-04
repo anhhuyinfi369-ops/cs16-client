@@ -105,6 +105,8 @@ int  PC_WindowKey( const void *window, const char *windowName, int key, bool dow
 bool PC_DrawPicButton( Point pos, Size sz, const char *name, int flags, bool focused, bool pressed );
 bool PC_DrawCheckBox( Point pos, Size sz, Point textPos, Size textSize, const char *name, HFont font, int chSize, bool checked, int flags, bool focused, bool pressed );
 bool PC_DrawSlider( Point pos, Size sz, int thumbX, int thumbW, const char *name, HFont font, int chSize, bool focused );
+bool PC_DrawProgress( Point pos, Size sz, float progress );   // VGUI progress bar with blocks
+void PC_DrawLoadingFrame( int x, int y, int w, int h, bool after ); // "Loading..." window: before = frame, after = border + title
 void PC_DrawTab( Point pos, Size sz, const char *name, HFont font, int chSize, bool selected, bool hover, bool grayed );
 
 #endif // PCSCHEME_H
