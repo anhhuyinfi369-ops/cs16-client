@@ -106,6 +106,23 @@ int CHudRadar::Init()
 	cl_minimap_alpha   = CVAR_CREATE( "cl_minimap_alpha",   "230",          FCVAR_ARCHIVE );
 	cl_minimap_bgcolor = CVAR_CREATE( "cl_minimap_bgcolor", "0 0 0 120",    FCVAR_ARCHIVE );
 	cl_minimap_border  = CVAR_CREATE( "cl_minimap_border",  "60 160 60 255", FCVAR_ARCHIVE );
+	cl_minimap_icons     = CVAR_CREATE( "cl_minimap_icons",     "1",  FCVAR_ARCHIVE );
+	cl_minimap_iconsize  = CVAR_CREATE( "cl_minimap_iconsize",  "12", FCVAR_ARCHIVE );
+	cl_minimap_bombsites = CVAR_CREATE( "cl_minimap_bombsites", "1",  FCVAR_ARCHIVE );
+
+	memset( m_iIcon, 0, sizeof( m_iIcon ));
+	m_bIconsLoaded = false;
+	m_iNumSites = 0;
+	m_szSitesLoaded[0] = 0;
+	for( int i = 0; i <= MAX_PLAYERS; i++ )
+	{
+		m_vecRadarFrom[i] = m_vecRadarTo[i] = Vector( 0, 0, 0 );
+		m_flRadarT0[i] = m_flRadarLast[i] = -1000.0f;
+		m_flRadarDur[i] = 0.0f;
+		m_flYaw[i] = 0.0f;
+		m_flDeadTime[i] = -1000.0f;
+		m_bWasDead[i] = false;
+	}
 
 	m_iMapTex = 0;
 	m_iMapW = m_iMapH = 0;
@@ -217,6 +234,15 @@ int CHudRadar::VidInit(void)
 	// the overview image is (re)loaded lazily on the first Draw of the new map
 	FreeMinimap();
 	m_szMapLoaded[0] = 0;
+	m_szSitesLoaded[0] = 0;
+	m_iNumSites = 0;
+	for( int i = 0; i <= MAX_PLAYERS; i++ )
+	{
+		m_flRadarLast[i] = -1000.0f;
+		m_bWasDead[i] = false;
+		m_flDeadTime[i] = -1000.0f;
+	}
+	m_bIconsLoaded = false; // textures are loaded again (they are freed with the map)
 
 	m_hRadar.SetSpriteByName( "radar" );
 	m_hRadarOpaque.SetSpriteByName( "radaropaque" );
@@ -243,9 +269,31 @@ int CHudRadar::MsgFunc_Radar(const char *pszName,  int iSize, void *pbuf )
 	if( index < 1 || index > MAX_PLAYERS )
 		return 1;
 
-	g_PlayerExtraInfo[index].origin.x = reader.ReadCoord();
-	g_PlayerExtraInfo[index].origin.y = reader.ReadCoord();
-	g_PlayerExtraInfo[index].origin.z = reader.ReadCoord();
+	Vector org;
+	org.x = reader.ReadCoord();
+	org.y = reader.ReadCoord();
+	org.z = reader.ReadCoord();
+	g_PlayerExtraInfo[index].origin = org;
+
+	// the server sends these only now and then: move the icon smoothly from where
+	// it is now to the new place, over the time between two messages
+	const float now = gHUD.m_flTime;
+	const float gap = now - m_flRadarLast[index];
+	if( gap > 3.0f || gap < 0.0f )
+	{
+		// first message (or a long pause): jump
+		m_vecRadarFrom[index] = org;
+		m_flRadarDur[index] = 0.0f;
+	}
+	else
+	{
+		bool vis;
+		m_vecRadarFrom[index] = PlayerPos( index, vis );
+		m_flRadarDur[index] = gap < 0.05f ? 0.05f : gap;
+	}
+	m_vecRadarTo[index] = org;
+	m_flRadarT0[index] = now;
+	m_flRadarLast[index] = now;
 	return 1;
 }
 
@@ -340,6 +388,14 @@ int CHudRadar::Draw(float flTime)
 		SPR_DrawAdditive( 0, 0, 0, &m_hRadarOpaque.rect );
 	}
 
+	if( m_bMinimapDraw && UseIcons() )
+	{
+		DrawMinimapIcons( flTime );
+		DrawPlayerLocation( (int)( m_flHalf * 2.0f ) + 10 );
+		iMaxRadius = iSavedRadius;
+		return 0;
+	}
+
 	if( bUseRenderAPI )
 	{
 		gEngfuncs.pTriAPI->RenderMode( kRenderTransAdd );
@@ -374,7 +430,8 @@ int CHudRadar::Draw(float flTime)
 		}
 
 		// calc radar position
-		Vector pos = ProjectPos( g_PlayerExtraInfo[i].origin );
+		bool visible;
+		Vector pos = ProjectPos( PlayerPos( i, visible ));
 
 		DrawZAxis( pos, r, g, b, 255 );
 	}
@@ -972,6 +1029,11 @@ void CHudRadar::SetupMinimapView()
 	m_flRight[0] = sinf( yaw );
 	m_flRight[1] = -cosf( yaw );
 
+	// center on the drawn (predicted, interpolated) local player: smoother than
+	// the client data origin, which only changes when a server update comes
+	cl_entity_t *me = gEngfuncs.GetLocalPlayer();
+	m_vecMe = me ? me->origin : gHUD.m_vecOrigin;
+
 	iMaxRadius = (int)m_flHalf; // dots are positioned relative to this
 }
 
@@ -982,8 +1044,8 @@ Vector CHudRadar::ProjectPos( const Vector &vObjectOrigin )
 	if( !m_bMinimapDraw )
 		return WorldToRadar( gHUD.m_vecOrigin, vObjectOrigin, gHUD.m_vecAngles );
 
-	const float dx = vObjectOrigin.x - gHUD.m_vecOrigin.x;
-	const float dy = vObjectOrigin.y - gHUD.m_vecOrigin.y;
+	const float dx = vObjectOrigin.x - m_vecMe.x;
+	const float dy = vObjectOrigin.y - m_vecMe.y;
 
 	float sx = ( dx * m_flRight[0] + dy * m_flRight[1] ) * m_flK;
 	float sy = -( dx * m_flFwd[0] + dy * m_flFwd[1] ) * m_flK;
@@ -1012,7 +1074,7 @@ Vector CHudRadar::ProjectPos( const Vector &vObjectOrigin )
 		}
 	}
 
-	return Vector( sx, sy, gHUD.m_vecOrigin.z - vObjectOrigin.z );
+	return Vector( sx, sy, m_vecMe.z - vObjectOrigin.z );
 }
 
 // widget position (HUD units from the center) -> texcoords in the overview texture
@@ -1023,8 +1085,8 @@ void CHudRadar::MinimapUV( float sx, float sy, float &u, float &v )
 	const float dx = ( sx * m_flRight[0] - sy * m_flFwd[0] ) * inv;
 	const float dy = ( sx * m_flRight[1] - sy * m_flFwd[1] ) * inv;
 
-	const float wx = gHUD.m_vecOrigin.x + dx - m_flMapOrigin[0];
-	const float wy = gHUD.m_vecOrigin.y + dy - m_flMapOrigin[1];
+	const float wx = m_vecMe.x + dx - m_flMapOrigin[0];
+	const float wy = m_vecMe.y + dy - m_flMapOrigin[1];
 
 	// Same layout as the spectator overview: the image is 8x6 tiles of
 	// 1024/zoom world units, centered on ORIGIN (see CHudSpectator::DrawOverview).
@@ -1182,4 +1244,335 @@ void CHudRadar::DrawMinimapBackground()
 		gEngfuncs.pTriAPI->Color4ub( border[0], border[1], border[2], border[3] );
 		DrawMinimapBorder( c, c, s > 1.0f ? s : 1.0f );
 	}
+}
+
+
+/*
+=====================================================================
+Minimap icons
+Pictures from resource/hud/radar/ instead of the dots:
+  player.tga          local player (center, points where you look)
+  iplayerblue.tga     CT teammate   } the line inside points where
+  iplayerred.tga      T teammate    } the teammate is looking
+  iplayervip.tga      VIP
+  iplayerc4.tga       teammate carrying the bomb
+  iplayerdeadblue.tga / iplayerdeadred.tga   teammate who just died
+  ibackpack.tga       dropped bomb,  ic4.tga  planted bomb
+  ihostage.tga        hostage (ihostagedead.tga when killed)
+  ibombsite_a.tga / ibombsite_b.tga          bomb sites
+Any missing picture falls back to the classic dot.
+=====================================================================
+*/
+
+void CHudRadar::LoadRadarIcons()
+{
+	if( m_bIconsLoaded )
+		return;
+	m_bIconsLoaded = true;
+
+	static const char *names[ICON_COUNT] =
+	{
+		"player", "iplayerblue", "iplayerred", "iplayervip", "iplayerc4",
+		"iplayerdeadblue", "iplayerdeadred", "ibackpack", "ic4",
+		"ihostage", "ihostagedead", "ibombsite_a", "ibombsite_b"
+	};
+
+	for( int i = 0; i < ICON_COUNT; i++ )
+	{
+		char path[128];
+		snprintf( path, sizeof( path ), "resource/hud/radar/%s.tga", names[i] );
+		m_iIcon[i] = gRenderAPI.GL_LoadTexture( path, NULL, 0, TF_NOMIPMAP | TF_CLAMP );
+	}
+
+	// red skull missing: use the blue one (and the other way round)
+	if( !m_iIcon[ICON_DEADRED] ) m_iIcon[ICON_DEADRED] = m_iIcon[ICON_DEADBLUE];
+	if( !m_iIcon[ICON_DEADBLUE] ) m_iIcon[ICON_DEADBLUE] = m_iIcon[ICON_DEADRED];
+}
+
+bool CHudRadar::UseIcons()
+{
+	if( !bUseRenderAPI || !cl_minimap_icons || cl_minimap_icons->value == 0.0f )
+		return false;
+	LoadRadarIcons();
+	return true;
+}
+
+// where to draw player i: the entity itself when it is in this frame's update
+// (moves exactly like the player), otherwise the Radar message position moved smoothly
+Vector CHudRadar::PlayerPos( int i, bool &visible )
+{
+	visible = false;
+
+	cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
+	cl_entity_t *me = gEngfuncs.GetLocalPlayer();
+
+	if( ent && me && ent != me && ent->player && ent->curstate.messagenum == me->curstate.messagenum
+		&& ent->curstate.solid != SOLID_NOT )
+	{
+		visible = true;
+		m_flYaw[i] = ent->angles[1]; // yaw
+		return ent->origin;
+	}
+
+	if( i > 0 && i <= MAX_PLAYERS && m_flRadarLast[i] > 0.0f )
+	{
+		float t = m_flRadarDur[i] > 0.0f ? ( gHUD.m_flTime - m_flRadarT0[i] ) / m_flRadarDur[i] : 1.0f;
+		if( t < 0.0f ) t = 0.0f;
+		if( t > 1.0f ) t = 1.0f;
+		return m_vecRadarFrom[i] + ( m_vecRadarTo[i] - m_vecRadarFrom[i] ) * t;
+	}
+
+	return g_PlayerExtraInfo[i].origin;
+}
+
+// world yaw -> angle on the minimap (0 = pointing right, clockwise, radians)
+float CHudRadar::ScreenAngle( float worldYaw )
+{
+	const float a = DEG2RAD( worldYaw );
+	const float fx = cosf( a ), fy = sinf( a );
+	const float sx = fx * m_flRight[0] + fy * m_flRight[1];
+	const float sy = -( fx * m_flFwd[0] + fy * m_flFwd[1] );
+	return atan2f( sy, sx );
+}
+
+// pos: from ProjectPos (HUD units from the center); size in HUD units
+void CHudRadar::DrawIcon( int tex, const Vector &pos, float size, float angle, int a )
+{
+	const float s = gHUD.m_flScale;
+	const float cx = ( m_flHalf + pos.x ) * s;
+	const float cy = ( m_flHalf + pos.y ) * s;
+	const float h = size * 0.5f * s;
+	const float ca = cosf( angle ), sa = sinf( angle );
+
+	static const float corner[4][4] = // x, y, u, v
+	{
+		{ -1, -1, 0, 0 }, { 1, -1, 1, 0 }, { 1, 1, 1, 1 }, { -1, 1, 0, 1 }
+	};
+
+	gRenderAPI.GL_Bind( 0, tex );
+	gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, a );
+	gEngfuncs.pTriAPI->Begin( TRI_QUADS );
+	for( int i = 0; i < 4; i++ )
+	{
+		const float x = corner[i][0] * h, y = corner[i][1] * h;
+		gEngfuncs.pTriAPI->TexCoord2f( corner[i][2], corner[i][3] );
+		gEngfuncs.pTriAPI->Vertex3f( cx + x * ca - y * sa, cy + x * sa + y * ca, 0 );
+	}
+	gEngfuncs.pTriAPI->End();
+}
+
+// reads the bomb sites (func_bomb_target / info_bomb_target) from the map file
+void CHudRadar::LoadBombsites( const char *level )
+{
+	strncpy( m_szSitesLoaded, level, sizeof( m_szSitesLoaded ) - 1 );
+	m_szSitesLoaded[sizeof( m_szSitesLoaded ) - 1] = 0;
+	m_iNumSites = 0;
+
+	int len = 0;
+	byte *data = (byte *)gEngfuncs.COM_LoadFile( level, 5, &len );
+	if( !data )
+		return;
+
+	const int HEADER_LUMPS = 15, LUMP_ENTITIES = 0, LUMP_MODELS = 14, MODEL_SIZE = 64;
+	if( len >= 4 + HEADER_LUMPS * 8 )
+	{
+		const int *hdr = (const int *)data;
+		const int entOfs = hdr[1 + LUMP_ENTITIES * 2], entLen = hdr[2 + LUMP_ENTITIES * 2];
+		const int modOfs = hdr[1 + LUMP_MODELS * 2], modLen = hdr[2 + LUMP_MODELS * 2];
+
+		if( entOfs > 0 && entLen > 0 && entOfs + entLen <= len )
+		{
+			char *ents = (char *)malloc( entLen + 1 );
+			memcpy( ents, data + entOfs, entLen );
+			ents[entLen] = 0;
+
+			char *p = ents, token[1024];
+			char classname[64], model[16], origin[64];
+			while(( p = gEngfuncs.COM_ParseFile( p, token )) != NULL && m_iNumSites < 4 )
+			{
+				if( strcmp( token, "{" ))
+					continue;
+
+				classname[0] = model[0] = origin[0] = 0;
+				while(( p = gEngfuncs.COM_ParseFile( p, token )) != NULL && strcmp( token, "}" ))
+				{
+					char key[64];
+					strncpy( key, token, sizeof( key ) - 1 ); key[sizeof( key ) - 1] = 0;
+					if(( p = gEngfuncs.COM_ParseFile( p, token )) == NULL )
+						break;
+					if( !strcmp( key, "classname" )) { strncpy( classname, token, sizeof( classname ) - 1 ); classname[sizeof( classname ) - 1] = 0; }
+					else if( !strcmp( key, "model" )) { strncpy( model, token, sizeof( model ) - 1 ); model[sizeof( model ) - 1] = 0; }
+					else if( !strcmp( key, "origin" )) { strncpy( origin, token, sizeof( origin ) - 1 ); origin[sizeof( origin ) - 1] = 0; }
+				}
+				if( !p )
+					break;
+
+				Vector pos( 0, 0, 0 );
+				bool ok = false;
+				if( origin[0] )
+					sscanf( origin, "%f %f %f", &pos.x, &pos.y, &pos.z );
+
+				if( !strcmp( classname, "func_bomb_target" ) && model[0] == '*' )
+				{
+					int m = atoi( model + 1 );
+					if( m > 0 && modOfs > 0 && ( m + 1 ) * MODEL_SIZE <= modLen && modOfs + modLen <= len )
+					{
+						const float *f = (const float *)( data + modOfs + m * MODEL_SIZE );
+						pos.x += ( f[0] + f[3] ) * 0.5f;
+						pos.y += ( f[1] + f[4] ) * 0.5f;
+						pos.z += ( f[2] + f[5] ) * 0.5f;
+						ok = true;
+					}
+				}
+				else if( !strcmp( classname, "info_bomb_target" ))
+					ok = true;
+
+				if( ok )
+					m_vecSite[m_iNumSites++] = pos;
+			}
+			free( ents );
+		}
+	}
+
+	gEngfuncs.COM_FreeFile( data );
+}
+
+void CHudRadar::DrawMinimapIcons( float flTime )
+{
+	const int me = gHUD.m_Scoreboard.m_iPlayerNum;
+	const int myTeam = g_PlayerExtraInfo[me].teamnumber;
+	float size = cl_minimap_iconsize ? cl_minimap_iconsize->value : 12.0f;
+	if( size < 4.0f ) size = 4.0f;
+	if( size > 48.0f ) size = 48.0f;
+
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+	gEngfuncs.pTriAPI->Brightness( 1 );
+
+	// bomb sites (first one in the map is A, the second B)
+	if( cl_minimap_bombsites && cl_minimap_bombsites->value != 0.0f )
+	{
+		const char *level = gEngfuncs.pfnGetLevelName();
+		if( level && level[0] && strcmp( level, m_szSitesLoaded ))
+			LoadBombsites( level );
+
+		for( int i = 0; i < m_iNumSites && i < 2; i++ )
+		{
+			int tex = m_iIcon[i == 0 ? ICON_SITE_A : ICON_SITE_B];
+			if( tex )
+				DrawIcon( tex, ProjectPos( m_vecSite[i] ), size * 1.2f, 0.0f, 220 );
+		}
+	}
+
+	// bomb (terrorists) / hostages (CTs)
+	if( myTeam == TEAM_TERRORIST )
+	{
+		if( !g_PlayerExtraInfo[33].dead && g_PlayerExtraInfo[33].radarflashes
+			&& FlashTime( flTime, &g_PlayerExtraInfo[33] ))
+		{
+			const bool planted = g_PlayerExtraInfo[33].playerclass != 0;
+			Vector pos = ProjectPos( g_PlayerExtraInfo[33].origin );
+			int tex = m_iIcon[planted ? ICON_C4 : ICON_BACKPACK];
+			if( tex )
+				DrawIcon( tex, pos, size, 0.0f, 255 );
+			else
+			{
+				gEngfuncs.pTriAPI->RenderMode( kRenderTransAdd );
+				if( planted ) DrawCross( pos.x, pos.y, 255, 0, 0, 255 );
+				else DrawZAxis( pos, 255, 0, 0, 255 );
+				gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+			}
+		}
+	}
+	else if( myTeam == TEAM_CT )
+	{
+		for( int i = 1; i <= MAX_HOSTAGES; i++ )
+		{
+			if( !HostageFlashTime( flTime, g_HostageInfo + i ))
+				continue;
+			Vector pos = ProjectPos( g_HostageInfo[i].origin );
+			int tex = m_iIcon[g_HostageInfo[i].dead && m_iIcon[ICON_HOSTAGEDEAD] ? ICON_HOSTAGEDEAD : ICON_HOSTAGE];
+			if( tex )
+				DrawIcon( tex, pos, size, 0.0f, g_HostageInfo[i].dead ? 150 : 255 );
+			else
+			{
+				gEngfuncs.pTriAPI->RenderMode( kRenderTransAdd );
+				DrawZAxis( pos, g_HostageInfo[i].dead ? 255 : 4, g_HostageInfo[i].dead ? 0 : 25, g_HostageInfo[i].dead ? 0 : 110, 255 );
+				gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+			}
+		}
+	}
+
+	// teammates
+	for( int i = 1; i < 33; i++ )
+	{
+		if( i == me || g_PlayerExtraInfo[i].teamnumber != myTeam )
+		{
+			m_bWasDead[i] = false;
+			continue;
+		}
+
+		const bool dead = g_PlayerExtraInfo[i].dead;
+		if( dead && !m_bWasDead[i] )
+			m_flDeadTime[i] = flTime;
+		m_bWasDead[i] = dead;
+
+		const bool ct = g_PlayerExtraInfo[i].teamnumber == TEAM_CT;
+
+		if( dead )
+		{
+			// skull where the teammate died, for 5 seconds
+			int tex = m_iIcon[ct ? ICON_DEADBLUE : ICON_DEADRED];
+			float age = flTime - m_flDeadTime[i];
+			if( tex && age >= 0.0f && age < 5.0f )
+			{
+				bool vis;
+				int a = age > 4.0f ? (int)( 255 * ( 5.0f - age )) : 255;
+				DrawIcon( tex, ProjectPos( PlayerPos( i, vis )), size, 0.0f, a );
+			}
+			continue;
+		}
+
+		if( !FlashTime( flTime, &g_PlayerExtraInfo[i] ))
+			continue;
+
+		bool visible;
+		Vector pos = ProjectPos( PlayerPos( i, visible ));
+
+		int icon = ct ? ICON_BLUE : ICON_RED;
+		if( g_PlayerExtraInfo[i].vip && m_iIcon[ICON_VIP] ) icon = ICON_VIP;
+		else if( g_PlayerExtraInfo[i].has_c4 && m_iIcon[ICON_PLAYERC4] ) icon = ICON_PLAYERC4;
+
+		if( m_iIcon[icon] )
+		{
+			// the line inside the circle points to the right in the picture
+			DrawIcon( m_iIcon[icon], pos, size, ScreenAngle( m_flYaw[i] ), 255 );
+
+			// small mark above / below for big height differences
+			if( pos.z <= -128.0f || pos.z >= 128.0f )
+			{
+				gRenderAPI.GL_Bind( 0, gHUD.m_WhiteTex );
+				gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, 220 );
+				const float s = gHUD.m_flScale;
+				const float x = ( m_flHalf + pos.x ) * s, y0 = ( m_flHalf + pos.y - size * 0.5f - 3.0f ) * s;
+				const float y1 = ( m_flHalf + pos.y + size * 0.5f + 3.0f ) * s, w = 1.5f * s;
+				if( pos.z <= -128.0f ) // higher than you: mark on top
+					DrawUtils::Draw2DQuad( x - w * 2, y0 - w, x + w * 2, y0 + w );
+				else
+					DrawUtils::Draw2DQuad( x - w * 2, y1 - w, x + w * 2, y1 + w );
+			}
+		}
+		else
+		{
+			int r, g, b;
+			DrawUtils::UnpackRGB( r, g, b, ( g_PlayerExtraInfo[i].has_c4 || g_PlayerExtraInfo[i].vip ) ? RGB_REDISH : RGB_WHITE );
+			gEngfuncs.pTriAPI->RenderMode( kRenderTransAdd );
+			DrawZAxis( pos, r, g, b, 255 );
+			gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+		}
+	}
+
+	// you, in the center, pointing up (the map turns with your view)
+	if( m_iIcon[ICON_PLAYER] )
+		DrawIcon( m_iIcon[ICON_PLAYER], Vector( 0, 0, 0 ), size, 0.0f, 255 );
 }
