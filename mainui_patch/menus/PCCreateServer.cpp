@@ -1,0 +1,1161 @@
+/*
+PCCreateServer.cpp -- [cs16-pcmenu] "Create Server" window in the style of CS 1.6 PC
+
+Tabs: Server (map list, name, max players, password, bots, rules)
+      Game   (time limit, round time, money... server rules)
+      Bots   (difficulty, team, quota mode, chatter, weapons)
+
+Used instead of the old Create Game page while ui_pcmenu is 1.
+The values are kept in archived cvars "pcsv_*" and given to the server
+in pcmenu_server.cfg, which is executed right after the map starts.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+*/
+
+#include "Framework.h"
+#include "Field.h"
+#include "PCScheme.h"
+#include "keydefs.h"
+#include "MenuStrings.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+void UI_ClassicCreateGame_Menu( void ); // the old page (renamed in CreateGame.cpp by the patch)
+
+// ---------------------------------------------------------------------------
+// settings
+// ---------------------------------------------------------------------------
+struct pcsvChoice_t
+{
+	const char *label;
+	const char *value;
+};
+
+enum
+{
+	SV_DROP = 0,   // drop down list
+	SV_CHECK       // check box
+};
+
+struct pcsvOpt_t
+{
+	const char *cvar;      // menu cvar that keeps the value (pcsv_...)
+	const char *server;    // server cvar written in pcmenu_server.cfg (NULL = engine cvar handled elsewhere)
+	const char *def;
+	int type;
+	const char *label;
+	const pcsvChoice_t *choices;
+	int numChoices;
+	bool invert;           // check box shows the opposite of the value (Friendly fire off)
+};
+
+#define PCSV_COUNT( a ) ( (int)( sizeof( a ) / sizeof( a[0] )))
+#define DROP( cv, sv, def, label, ch ) { cv, sv, def, SV_DROP, label, ch, PCSV_COUNT( ch ), false }
+#define CHECK( cv, sv, def, label ) { cv, sv, def, SV_CHECK, label, NULL, 0, false }
+#define CHECKINV( cv, sv, def, label ) { cv, sv, def, SV_CHECK, label, NULL, 0, true }
+
+static const pcsvChoice_t s_players[] = {
+	{ "2", "2" }, { "4", "4" }, { "6", "6" }, { "8", "8" }, { "10", "10" },
+	{ "12", "12" }, { "16", "16" }, { "20", "20" }, { "24", "24" }, { "32", "32" } };
+static const pcsvChoice_t s_bots[] = {
+	{ "No bots", "0" }, { "1 bot", "1" }, { "2 bots", "2" }, { "4 bots", "4" }, { "6 bots", "6" },
+	{ "8 bots", "8" }, { "10 bots", "10" }, { "12 bots", "12" }, { "16 bots", "16" }, { "20 bots", "20" },
+	{ "24 bots", "24" }, { "31 bots", "31" } };
+static const pcsvChoice_t s_diff[] = { { "Easy", "0" }, { "Normal", "1" }, { "Hard", "2" }, { "Expert", "3" } };
+static const pcsvChoice_t s_team[] = { { "Any team", "any" }, { "Terrorists", "T" }, { "Counter-Terrorists", "CT" } };
+static const pcsvChoice_t s_quota[] = { { "Normal", "normal" }, { "Fill", "fill" }, { "Match", "match" } };
+static const pcsvChoice_t s_chatter[] = { { "Off", "off" }, { "Radio only", "radio" }, { "Minimal", "minimal" }, { "Normal", "normal" } };
+static const pcsvChoice_t s_time[] = {
+	{ "No limit", "0" }, { "10 min", "10" }, { "15 min", "15" }, { "20 min", "20" }, { "25 min", "25" },
+	{ "30 min", "30" }, { "45 min", "45" }, { "60 min", "60" } };
+static const pcsvChoice_t s_round[] = {
+	{ "1:30", "1.5" }, { "1:45", "1.75" }, { "2:00", "2" }, { "2:30", "2.5" }, { "3:00", "3" },
+	{ "4:00", "4" }, { "5:00", "5" }, { "9:00", "9" } };
+static const pcsvChoice_t s_freeze[] = { { "None", "0" }, { "3 sec", "3" }, { "6 sec", "6" }, { "10 sec", "10" }, { "15 sec", "15" } };
+static const pcsvChoice_t s_buy[] = { { "15 sec", "0.25" }, { "30 sec", "0.5" }, { "45 sec", "0.75" }, { "1 min", "1" }, { "1:30", "1.5" }, { "No limit", "999" } };
+static const pcsvChoice_t s_money[] = {
+	{ "$800", "800" }, { "$1600", "1600" }, { "$3000", "3000" }, { "$5000", "5000" },
+	{ "$10000", "10000" }, { "$16000", "16000" } };
+static const pcsvChoice_t s_c4[] = { { "25 sec", "25" }, { "35 sec", "35" }, { "45 sec", "45" }, { "60 sec", "60" }, { "90 sec", "90" } };
+static const pcsvChoice_t s_rounds[] = { { "No limit", "0" }, { "10", "10" }, { "15", "15" }, { "20", "20" }, { "24", "24" }, { "30", "30" } };
+
+// Server tab (besides map list, name and password)
+static pcsvOpt_t s_optServer[] = {
+	DROP( "pcsv_maxplayers", NULL, "20", "Max. players", s_players ),
+	DROP( "pcsv_bot_quota", "bot_quota", "10", "Bots", s_bots ),
+	DROP( "pcsv_bot_difficulty", "bot_difficulty", "1", "", s_diff ),
+	CHECKINV( "pcsv_friendlyfire", "mp_friendlyfire", "0", "Friendly fire off" ),
+	CHECK( "pcsv_lan", NULL, "0", "LAN game only" ),
+	CHECK( "pcsv_autoteambalance", "mp_autoteambalance", "1", "Auto team balance" ),
+};
+enum { SO_MAXPLAYERS = 0, SO_BOTS, SO_DIFF, SO_FF, SO_LAN, SO_BALANCE };
+
+// Game tab
+static pcsvOpt_t s_optGame[] = {
+	DROP( "pcsv_timelimit", "mp_timelimit", "20", "Time limit", s_time ),
+	DROP( "pcsv_roundtime", "mp_roundtime", "2.5", "Round time", s_round ),
+	DROP( "pcsv_freezetime", "mp_freezetime", "3", "Freeze time", s_freeze ),
+	DROP( "pcsv_buytime", "mp_buytime", "0.5", "Buy time", s_buy ),
+	DROP( "pcsv_startmoney", "mp_startmoney", "800", "Start money", s_money ),
+	DROP( "pcsv_c4timer", "mp_c4timer", "35", "C4 timer", s_c4 ),
+	DROP( "pcsv_maxrounds", "mp_maxrounds", "0", "Max. rounds", s_rounds ),
+	CHECK( "pcsv_flashlight", "mp_flashlight", "1", "Allow flashlight" ),
+	CHECK( "pcsv_footsteps", "mp_footsteps", "1", "Footsteps" ),
+	CHECK( "pcsv_spectators", "allow_spectators", "1", "Allow spectators" ),
+	CHECK( "pcsv_tkpunish", "mp_tkpunish", "0", "Punish team killers" ),
+};
+
+// Bots tab
+static pcsvOpt_t s_optBots[] = {
+	DROP( "pcsv_bot_quota", "bot_quota", "10", "Number of bots", s_bots ),
+	DROP( "pcsv_bot_difficulty", "bot_difficulty", "1", "Difficulty", s_diff ),
+	DROP( "pcsv_bot_join_team", "bot_join_team", "any", "Bots join", s_team ),
+	DROP( "pcsv_bot_quota_mode", "bot_quota_mode", "normal", "Quota mode", s_quota ),
+	DROP( "pcsv_bot_chatter", "bot_chatter", "normal", "Radio chatter", s_chatter ),
+	CHECK( "pcsv_bot_snipers", "bot_allow_snipers", "1", "Allow sniper rifles" ),
+	CHECK( "pcsv_bot_shotguns", "bot_allow_shotguns", "1", "Allow shotguns" ),
+	CHECK( "pcsv_bot_mg", "bot_allow_machine_guns", "1", "Allow machine guns" ),
+	CHECK( "pcsv_bot_grenades", "bot_allow_grenades", "1", "Allow grenades" ),
+	CHECK( "pcsv_bot_defer", "bot_defer_to_human", "0", "Bots let humans do objectives" ),
+};
+
+struct pcsvMap_t
+{
+	char name[64];
+};
+
+#define PCSV_MAX_MAPS 512
+
+// ---------------------------------------------------------------------------
+class CMenuPCCreateServer;
+
+// field placed in screen pixels
+class CPCField : public CMenuField
+{
+public:
+	void PlaceScreen( const Point &windowOffset, int x, int y, int w, int h, HFont f )
+	{
+		iFlags |= QMF_DISABLESCAILING;
+		pos.x = x - windowOffset.x;
+		pos.y = y - windowOffset.y;
+		size.w = w;
+		size.h = h;
+		font = f;
+		charSize = g_FontMgr->GetFontTall( f );
+		// the window draws the sunken box, the field only the text
+		szBackground = PC_ClearPic();
+	}
+};
+
+class CPCServerPanel : public CMenuBaseItem
+{
+public:
+	CPCServerPanel() : owner( NULL ) {}
+	void VidInit() override;
+	void Draw() override;
+	bool KeyDown( int key ) override;
+	bool KeyUp( int key ) override;
+	CMenuPCCreateServer *owner;
+};
+
+class CPCServerOverlay : public CMenuBaseItem
+{
+public:
+	CPCServerOverlay() : owner( NULL ) {}
+	void VidInit() override;
+	void Draw() override;
+	CMenuPCCreateServer *owner;
+};
+
+class CMenuPCCreateServer : public CMenuFramework
+{
+public:
+	typedef CMenuFramework BaseClass;
+	CMenuPCCreateServer();
+
+	void Show() override;
+	bool KeyDown( int key ) override;
+
+	// layout (screen pixels)
+	float k;
+	int wx, wy, ww, wh;
+	int U( float v ) const { return (int)( v * k + 0.5f ); }
+	int X( float v ) const { return wx + U( v ); }
+	int Y( float v ) const { return wy + U( v ); }
+	void Layout( void );
+
+	void DrawPanel( void );
+	void DrawOverlay( void );
+	bool PanelKeyDown( int key );
+	bool PanelKeyUp( int key );
+
+	CPCServerPanel panel;
+	CPCServerOverlay overlay;
+	CPCField hostName;
+	CPCField password;
+
+	pcFont_t fText, fTitle, fTab;
+
+	int m_iTab;
+
+	// map list
+	pcsvMap_t m_maps[PCSV_MAX_MAPS];
+	int m_iNumMaps;
+	int m_iMap;
+	float m_flListScroll;     // pixels
+	bool m_bListDown;
+	bool m_bListMoved;
+	int m_iListDownY;
+	float m_flListDownScroll;
+	void LoadMaps( void );
+	void ListRect( int &x, int &y, int &w, int &h ) const;
+	int  ListRowH( void ) const;
+
+	// drop down
+	const pcsvOpt_t *m_pDrop;  // open list, NULL = closed
+	int m_dropRect[4];         // the box that opened it
+	int m_iDropHot;
+	void DropListRect( int r[4] ) const;
+
+	// confirm dialog (new game while playing)
+	bool m_bConfirm;
+
+	int m_iPressed; // button id while pressed
+
+	void DrawDrop( const pcsvOpt_t *o, int x, int y, int w );
+	void DrawCheck( const pcsvOpt_t *o, int x, int y );
+	void OptRect( const pcsvOpt_t *o, int x, int y, int w, int r[4] ) const;
+
+	void ButtonRects( int r[3][4] ) const; // start, cancel, advanced
+	void TabRects( int r[3][4] ) const;
+	void CloseRect( int r[4] ) const;
+
+	// option positions for the active tab
+	struct placed_t { const pcsvOpt_t *o; int x, y, w; };
+	placed_t m_placed[24];
+	int m_iNumPlaced;
+	void PlaceOptions( void );
+
+	void Start( void );
+	void UpdateFields( void );
+
+private:
+	void _Init( void ) override;
+	void _VidInit( void ) override;
+};
+
+// ---------------------------------------------------------------------------
+CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServer" )
+{
+	k = 1.0f;
+	wx = wy = ww = wh = 0;
+	m_iTab = 0;
+	m_iNumMaps = 0;
+	m_iMap = 0;
+	m_flListScroll = 0;
+	m_bListDown = m_bListMoved = false;
+	m_iListDownY = 0;
+	m_flListDownScroll = 0;
+	m_pDrop = NULL;
+	m_iDropHot = -1;
+	m_bConfirm = false;
+	m_iPressed = -1;
+	m_iNumPlaced = 0;
+}
+
+static void PCSV_RegisterCvars( void )
+{
+	pcsvOpt_t *lists[3] = { s_optServer, s_optGame, s_optBots };
+	int counts[3] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ) };
+	for( int l = 0; l < 3; l++ )
+		for( int i = 0; i < counts[l]; i++ )
+			EngFuncs::CvarRegister( lists[l][i].cvar, lists[l][i].def, FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "pcsv_map", "", FCVAR_ARCHIVE );
+}
+
+void CMenuPCCreateServer::_Init( void )
+{
+	PCSV_RegisterCvars();
+	PC_SetNoFrame( this );
+
+	panel.owner = this;
+	panel.SetRect( 0, 0, 1024, 768 );
+	overlay.owner = this;
+	overlay.SetRect( 0, 0, 1024, 768 );
+
+	hostName.szName = "";
+	hostName.iMaxLength = 28;
+	hostName.eTextAlignment = QM_LEFT;
+	hostName.LinkCvar( "hostname" );
+
+	password.szName = "";
+	password.iMaxLength = 16;
+	password.eTextAlignment = QM_LEFT;
+	password.bHideInput = true;
+	password.LinkCvar( "sv_password" );
+
+	AddItem( panel );
+	AddItem( hostName );
+	AddItem( password );
+	AddItem( overlay );
+}
+
+void CMenuPCCreateServer::Layout( void )
+{
+	float user = EngFuncs::GetCvarFloat( "ui_pc_scale" );
+	if( user <= 0.1f ) user = 1.0f;
+
+	k = ScreenHeight / 640.0f * user;
+	float kw = ScreenWidth * 0.96f / 640.0f;
+	float kh = ScreenHeight * 0.96f / 500.0f;
+	if( k > kw ) k = kw;
+	if( k > kh ) k = kh;
+
+	ww = U( 640 );
+	wh = U( 500 );
+	wx = ( (int)ScreenWidth - ww ) / 2;
+	wy = ( (int)ScreenHeight - wh ) / 2;
+
+	// keep the window right of the main menu texts when there is room
+	int minX = (int)( ScreenHeight * 0.30f );
+	if( wx < minX && minX + ww < ScreenWidth - U( 10 ))
+		wx = minX;
+}
+
+void CMenuPCCreateServer::_VidInit( void )
+{
+	Layout();
+	PCScheme_Load();
+
+	HFont f = fText.GetPx( g_pcScheme.font, U( 12.5f ));
+	Point off = pos.Scale();
+	hostName.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 91 ), U( 250 - 10 ), U( 22 ), f );
+	password.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 205 ), U( 170 - 10 ), U( 22 ), f );
+	UpdateFields();
+}
+
+void CMenuPCCreateServer::UpdateFields( void )
+{
+	bool show = ( m_iTab == 0 ) && !m_bConfirm;
+	hostName.SetVisibility( show );
+	password.SetVisibility( show );
+	if( m_pDrop )
+	{
+		hostName.iFlags |= QMF_INACTIVE;
+		password.iFlags |= QMF_INACTIVE;
+	}
+	else
+	{
+		hostName.iFlags &= ~QMF_INACTIVE;
+		password.iFlags &= ~QMF_INACTIVE;
+	}
+}
+
+void CMenuPCCreateServer::LoadMaps( void )
+{
+	m_iNumMaps = 0;
+	Q_strncpy( m_maps[m_iNumMaps++].name, "< Random Map >", sizeof( m_maps[0].name ));
+
+	char *afile = NULL;
+	if( EngFuncs::CreateMapsList( true ))
+		afile = (char *)EngFuncs::COM_LoadFile( "maps.lst", NULL );
+
+	if( afile )
+	{
+		char *p = afile;
+		char token[1024];
+		while(( p = EngFuncs::COM_ParseFile( p, token, sizeof( token ))) != NULL && m_iNumMaps < PCSV_MAX_MAPS )
+		{
+			char name[64];
+			Q_strncpy( name, token, sizeof( name ));
+			// map title follows the name
+			p = EngFuncs::COM_ParseFile( p, token, sizeof( token ));
+			if( !strncmp( name, "tr_", 3 ))
+			{
+				if( !p ) break;
+				continue;
+			}
+			Q_strncpy( m_maps[m_iNumMaps++].name, name, sizeof( m_maps[0].name ));
+			if( !p ) break;
+		}
+		EngFuncs::COM_FreeFile( afile );
+	}
+
+	// select the last used map
+	m_iMap = 0;
+	const char *last = EngFuncs::GetCvarString( "pcsv_map" );
+	for( int i = 1; i < m_iNumMaps; i++ )
+		if( last && !stricmp( last, m_maps[i].name ))
+			m_iMap = i;
+}
+
+void CMenuPCCreateServer::Show( void )
+{
+	PCSV_RegisterCvars();
+	UI_LoadScriptConfig();
+	PCScheme_Load();
+	LoadMaps();
+
+	m_pDrop = NULL;
+	m_bConfirm = false;
+	m_iPressed = -1;
+	m_bListDown = false;
+
+	// max players from the engine value
+	int mp = (int)EngFuncs::GetCvarFloat( "maxplayers" );
+	if( mp >= 2 )
+	{
+		char b[16];
+		snprintf( b, sizeof( b ), "%d", mp );
+		EngFuncs::CvarSetString( "pcsv_maxplayers", b );
+	}
+	EngFuncs::CvarSetValue( "pcsv_lan", EngFuncs::GetCvarFloat( "sv_lan" ));
+
+	hostName.UpdateCvar( true );
+	password.UpdateCvar( true );
+
+	BaseClass::Show();
+
+	// scroll so the selected map can be seen
+	int lx, ly, lw, lh;
+	ListRect( lx, ly, lw, lh );
+	int rh = ListRowH();
+	m_flListScroll = 0;
+	if( rh > 0 && ( m_iMap + 1 ) * rh > lh )
+		m_flListScroll = ( m_iMap + 1 ) * rh - lh + rh;
+	UpdateFields();
+}
+
+bool CMenuPCCreateServer::KeyDown( int key )
+{
+	if( key == K_ESCAPE )
+	{
+		if( m_pDrop ) { m_pDrop = NULL; UpdateFields(); return true; }
+		if( m_bConfirm ) { m_bConfirm = false; UpdateFields(); return true; }
+		Hide();
+		return true;
+	}
+	return BaseClass::KeyDown( key );
+}
+
+// ---------------------------------------------------------------------------
+// geometry
+// ---------------------------------------------------------------------------
+void CMenuPCCreateServer::ListRect( int &x, int &y, int &w, int &h ) const
+{
+	x = X( 28 ); y = Y( 91 ); w = U( 220 ); h = U( 300 );
+}
+
+int CMenuPCCreateServer::ListRowH( void ) const
+{
+	return U( 20 );
+}
+
+void CMenuPCCreateServer::ButtonRects( int r[3][4] ) const
+{
+	int bw = U( 76 ), bh = U( 24 ), gap = U( 6 );
+	int by = Y( 500 - 12 - 24 );
+	r[1][0] = X( 640 - 10 ) - bw; r[1][1] = by; r[1][2] = bw; r[1][3] = bh; // cancel
+	r[0][0] = r[1][0] - gap - bw; r[0][1] = by; r[0][2] = bw; r[0][3] = bh; // start
+	r[2][0] = X( 10 ); r[2][1] = by; r[2][2] = U( 130 ); r[2][3] = bh;        // advanced (game tab)
+}
+
+void CMenuPCCreateServer::TabRects( int r[3][4] ) const
+{
+	static const char *names[3] = { "Server", "Game", "Bots" };
+	int x = X( 12 );
+	for( int i = 0; i < 3; i++ )
+	{
+		int tw = PC_TextW( const_cast<pcFont_t &>( fTab ).GetPx( g_pcScheme.font, U( 12.5f )), names[i] ) + U( 26 );
+		r[i][0] = x; r[i][1] = Y( 32 ); r[i][2] = tw; r[i][3] = U( 25 );
+		x += tw + U( 2 );
+	}
+}
+
+void CMenuPCCreateServer::CloseRect( int r[4] ) const
+{
+	r[0] = X( 640 - 8 - 16 ); r[1] = Y( 5 ); r[2] = U( 16 ); r[3] = U( 16 );
+}
+
+void CMenuPCCreateServer::PlaceOptions( void )
+{
+	m_iNumPlaced = 0;
+	if( m_iTab == 0 )
+	{
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_MAXPLAYERS], X( 272 ), Y( 149 ), U( 90 ) };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BOTS], X( 272 ), Y( 263 ), U( 90 ) };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_DIFF], X( 370 ), Y( 263 ), U( 110 ) };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_FF], X( 272 ), Y( 300 ), 0 };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_LAN], X( 272 ), Y( 322 ), 0 };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BALANCE], X( 272 ), Y( 344 ), 0 };
+		return;
+	}
+
+	pcsvOpt_t *list = m_iTab == 1 ? s_optGame : s_optBots;
+	int n = m_iTab == 1 ? PCSV_COUNT( s_optGame ) : PCSV_COUNT( s_optBots );
+
+	// drop downs in two columns, check boxes below
+	int drops = 0;
+	for( int i = 0; i < n; i++ )
+		if( list[i].type == SV_DROP ) drops++;
+	int perCol = ( drops + 1 ) / 2;
+	int d = 0, c = 0;
+	int top = 116;
+	int checksY = top + perCol * 58 + 6;
+	for( int i = 0; i < n; i++ )
+	{
+		if( list[i].type == SV_DROP )
+		{
+			int col = d / perCol, row = d % perCol;
+			m_placed[m_iNumPlaced++] = { &list[i], X( 28 + col * 300 ), Y( top + row * 58 ), U( 170 ) };
+			d++;
+		}
+		else
+		{
+			int col = c % 2, row = c / 2;
+			m_placed[m_iNumPlaced++] = { &list[i], X( 28 + col * 300 ), Y( checksY + row * 24 ), 0 };
+			c++;
+		}
+	}
+}
+
+void CMenuPCCreateServer::OptRect( const pcsvOpt_t *o, int x, int y, int w, int r[4] ) const
+{
+	if( o->type == SV_DROP )
+	{
+		r[0] = x; r[1] = y; r[2] = w; r[3] = U( 22 );
+	}
+	else
+	{
+		// box + label, whole line is clickable
+		r[0] = x - U( 4 ); r[1] = y - U( 4 ); r[2] = U( 260 ); r[3] = U( 22 );
+	}
+}
+
+void CMenuPCCreateServer::DropListRect( int r[4] ) const
+{
+	int rows = m_pDrop ? m_pDrop->numChoices : 0;
+	int rh = U( 20 );
+	r[0] = m_dropRect[0];
+	r[2] = m_dropRect[2];
+	r[3] = rows * rh + 2;
+	r[1] = m_dropRect[1] + m_dropRect[3];
+	if( r[1] + r[3] > ScreenHeight - U( 4 )) // open upwards
+		r[1] = m_dropRect[1] - r[3];
+	if( r[1] < 0 ) r[1] = 0;
+}
+
+// ---------------------------------------------------------------------------
+// drawing
+// ---------------------------------------------------------------------------
+static int PCSV_ChoiceIndex( const pcsvOpt_t *o )
+{
+	const char *v = EngFuncs::GetCvarString( o->cvar );
+	for( int i = 0; i < o->numChoices; i++ )
+	{
+		if( !stricmp( v, o->choices[i].value ))
+			return i;
+		if( atof( v ) != 0.0f && fabs( atof( v ) - atof( o->choices[i].value )) < 0.001 )
+			return i;
+	}
+	return -1;
+}
+
+void CMenuPCCreateServer::DrawDrop( const pcsvOpt_t *o, int x, int y, int w )
+{
+	const pcScheme_t &s = g_pcScheme;
+	HFont f = fText.GetPx( s.font, U( 12.5f ));
+	int h = U( 22 );
+
+	if( o->label && o->label[0] )
+		PC_Text( f, x, y - U( 18 ), U( 280 ), U( 16 ), o->label, s.text, QM_LEFT );
+
+	PC_Box( x, y, w, h, s.bgDark, true );
+	int idx = PCSV_ChoiceIndex( o );
+	const char *txt = idx >= 0 ? o->choices[idx].label : EngFuncs::GetCvarString( o->cvar );
+	PC_Text( f, x + U( 6 ), y, w - U( 26 ), h, txt, s.textBright, QM_LEFT );
+
+	// arrow button
+	int bw = U( 18 );
+	PC_Box( x + w - bw - 1, y + 1, bw, h - 2, s.bg, m_pDrop == o );
+	int cx = x + w - bw / 2 - 1, cy = y + h / 2;
+	int a = U( 3.5f );
+	for( int i = 0; i <= a; i++ )
+		UI_FillRect( cx - a + i, cy - a / 2 + i, ( a - i ) * 2 + 1, 1, s.text );
+}
+
+void CMenuPCCreateServer::DrawCheck( const pcsvOpt_t *o, int x, int y )
+{
+	const pcScheme_t &s = g_pcScheme;
+	HFont f = fText.GetPx( s.font, U( 12.5f ));
+	int box = U( 13 );
+	bool on = EngFuncs::GetCvarFloat( o->cvar ) != 0.0f;
+	if( o->invert ) on = !on;
+
+	PC_Box( x, y, box, box, s.bgDark, true );
+	if( on )
+	{
+		int t = box / 6 + 1;
+		for( int i = 0; i <= box / 4; i++ )
+			UI_FillRect( x + box / 5 + i, y + box / 2 + i - t / 2, t, t, s.accent );
+		for( int i = 0; i <= box / 2; i++ )
+			UI_FillRect( x + box / 5 + box / 4 + i, y + box / 2 + box / 4 - i - t / 2, t, t, s.accent );
+	}
+	PC_Text( f, x + box + U( 7 ), y - U( 2 ), U( 250 ), box + U( 4 ), o->label, s.text, QM_LEFT );
+}
+
+void CMenuPCCreateServer::DrawPanel( void )
+{
+	Layout();
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+
+	HFont ft = fTitle.GetPx( s.titleFont, U( 13.5f ));
+	HFont f = fText.GetPx( s.font, U( 12.5f ));
+	HFont ftab = fTab.GetPx( s.font, U( 12.5f ));
+
+	PC_DrawMainMenuBehind();
+
+	// window
+	PC_Window( wx, wy, ww, wh, "Create Server", ft, U( 26 ));
+
+	// close button
+	int cr[4];
+	CloseRect( cr );
+	PC_Box( cr[0], cr[1], cr[2], cr[3], s.bg, m_iPressed == 10 );
+	{
+		int c = cr[2] / 4, t = U( 1.4f ) < 1 ? 1 : U( 1.4f );
+		for( int i = c; i < cr[2] - c; i++ )
+		{
+			UI_FillRect( cr[0] + i, cr[1] + i, t, t, s.text );
+			UI_FillRect( cr[0] + cr[2] - 1 - i, cr[1] + i, t, t, s.text );
+		}
+	}
+
+	// page
+	int px = X( 10 ), py = Y( 57 ), pw = U( 620 ), ph = U( 500 - 57 - 48 );
+	PC_Bevel( px, py, pw, ph, false );
+
+	// tabs (drawn over the page border)
+	static const char *names[3] = { "Server", "Game", "Bots" };
+	int tr[3][4];
+	TabRects( tr );
+	for( int i = 0; i < 3; i++ )
+	{
+		bool on = ( i == m_iTab );
+		int x = tr[i][0], y = tr[i][1], w = tr[i][2], h = tr[i][3];
+		if( !on ) { y += U( 2 ); h -= U( 2 ); }
+		UI_FillRect( x, y, w, h + ( on ? 1 : 0 ), on ? s.bg : s.bgDark );
+		int t = (int)( k * 0.9f ); if( t < 1 ) t = 1;
+		UI_FillRect( x, y, w, t, s.borderLight );
+		UI_FillRect( x, y, t, h, s.borderLight );
+		UI_FillRect( x + w - t, y, t, h, s.borderDark );
+		PC_Text( ftab, x, y, w, h, names[i], on ? s.textBright : s.textDim, QM_CENTER );
+	}
+
+	PlaceOptions();
+
+	if( m_iTab == 0 )
+	{
+		// map list
+		PC_Text( f, X( 28 ), Y( 73 ), U( 200 ), U( 16 ), "Map", s.text, QM_LEFT );
+		int lx, ly, lw, lh;
+		ListRect( lx, ly, lw, lh );
+		PC_Box( lx, ly, lw, lh, s.bgDark, true );
+
+		int rh = ListRowH();
+		int total = m_iNumMaps * rh;
+		float maxScroll = total - lh + 2 > 0 ? total - lh + 2 : 0;
+		if( m_flListScroll > maxScroll ) m_flListScroll = maxScroll;
+		if( m_flListScroll < 0 ) m_flListScroll = 0;
+
+		int sbw = U( 16 );
+		EngFuncs::PIC_EnableScissor( lx + 1, ly + 1, lw - sbw - 2, lh - 2 );
+		for( int i = 0; i < m_iNumMaps; i++ )
+		{
+			int y = ly + 1 + i * rh - (int)m_flListScroll;
+			if( y + rh < ly || y > ly + lh ) continue;
+			if( i == m_iMap )
+				UI_FillRect( lx + 1, y, lw - sbw - 2, rh, s.selBg );
+			PC_Text( f, lx + U( 8 ), y, lw - sbw - U( 10 ), rh, m_maps[i].name, i == m_iMap ? s.selText : s.text, QM_LEFT );
+		}
+		EngFuncs::PIC_DisableScissor();
+
+		// scroll bar
+		int sx = lx + lw - sbw - 1;
+		UI_FillRect( sx, ly + 1, sbw, lh - 2, s.bg );
+		UI_FillRect( sx, ly + 1, 1, lh - 2, s.borderDark );
+		if( total > lh )
+		{
+			int th = (int)( (float)lh * lh / total );
+			if( th < U( 20 )) th = U( 20 );
+			int ty = ly + 1 + (int)(( lh - 2 - th ) * ( m_flListScroll / maxScroll ));
+			PC_Box( sx + 1, ty, sbw - 2, th, s.bg, false );
+		}
+
+		// labels of the right column
+		PC_Text( f, X( 272 ), Y( 73 ), U( 250 ), U( 16 ), "Server name", s.text, QM_LEFT );
+		PC_Text( f, X( 272 ), Y( 187 ), U( 250 ), U( 16 ), "Password", s.text, QM_LEFT );
+		// sunken border around the fields like VGUI text entries
+		PC_Box( X( 272 ), Y( 91 ), U( 250 ), U( 22 ), g_pcScheme.bgDark, true );
+		PC_Box( X( 272 ), Y( 205 ), U( 170 ), U( 22 ), g_pcScheme.bgDark, true );
+	}
+	else if( m_iTab == 1 )
+	{
+		PC_Text( f, X( 28 ), Y( 68 ), U( 580 ), U( 16 ), "Rules for the next game. The server reads them when the map starts.", s.textDim, QM_LEFT );
+	}
+	else
+	{
+		PC_Text( f, X( 28 ), Y( 68 ), U( 580 ), U( 16 ), "Settings of the built-in bots (bot_* cvars).", s.textDim, QM_LEFT );
+	}
+
+	for( int i = 0; i < m_iNumPlaced; i++ )
+	{
+		if( m_placed[i].o->type == SV_DROP )
+			DrawDrop( m_placed[i].o, m_placed[i].x, m_placed[i].y, m_placed[i].w );
+		else
+			DrawCheck( m_placed[i].o, m_placed[i].x, m_placed[i].y );
+	}
+
+	// buttons
+	int br[3][4];
+	ButtonRects( br );
+	const char *bn[3] = { "Start", "Cancel", "More options..." };
+	for( int i = 0; i < 3; i++ )
+	{
+		if( i == 2 && ( m_iTab != 1 || !UI_AdvServerOptions_IsAvailable( )))
+			continue;
+		bool down = ( m_iPressed == i );
+		PC_Box( br[i][0], br[i][1], br[i][2], br[i][3], s.bg, down );
+		if( i == 0 )
+			UI_DrawRectangleExt( br[i][0] - 1, br[i][1] - 1, br[i][2] + 2, br[i][3] + 2, s.borderOuter, 1 );
+		PC_Text( f, br[i][0], br[i][1], br[i][2], br[i][3], bn[i], down ? s.textBright : s.text, QM_CENTER );
+	}
+}
+
+void CMenuPCCreateServer::DrawOverlay( void )
+{
+	const pcScheme_t &s = g_pcScheme;
+	HFont f = fText.GetPx( s.font, U( 12.5f ));
+
+	if( m_pDrop )
+	{
+		int r[4];
+		DropListRect( r );
+		UI_FillRect( r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2, s.borderOuter );
+		PC_Box( r[0], r[1], r[2], r[3], s.bg, false );
+		int rh = U( 20 );
+		int cur = PCSV_ChoiceIndex( m_pDrop );
+		for( int i = 0; i < m_pDrop->numChoices; i++ )
+		{
+			int y = r[1] + 1 + i * rh;
+			bool hot = ( i == m_iDropHot ) || ( m_iDropHot < 0 && i == cur );
+			if( hot )
+				UI_FillRect( r[0] + 1, y, r[2] - 2, rh, s.selBg );
+			PC_Text( f, r[0] + U( 6 ), y, r[2] - U( 8 ), rh, m_pDrop->choices[i].label, hot ? s.selText : s.text, QM_LEFT );
+		}
+	}
+
+	if( m_bConfirm )
+	{
+		UI_FillRect( 0, 0, (int)ScreenWidth, (int)ScreenHeight, PackRGBA( 0, 0, 0, 90 ));
+		int w = U( 340 ), h = U( 120 );
+		int x = ( (int)ScreenWidth - w ) / 2, y = ( (int)ScreenHeight - h ) / 2;
+		HFont ft = fTitle.GetPx( s.titleFont, U( 13.5f ));
+		PC_Window( x, y, w, h, "Create Server", ft, U( 26 ));
+		PC_Text( f, x + U( 14 ), y + U( 34 ), w - U( 28 ), U( 18 ), "Starting a new game will exit the current game.", s.text, QM_LEFT );
+		int bw = U( 76 ), bh = U( 24 );
+		int by = y + h - U( 10 ) - bh;
+		int bx2 = x + w - U( 10 ) - bw, bx1 = bx2 - U( 6 ) - bw;
+		PC_Box( bx1, by, bw, bh, s.bg, m_iPressed == 20 );
+		UI_DrawRectangleExt( bx1 - 1, by - 1, bw + 2, bh + 2, s.borderOuter, 1 );
+		PC_Text( f, bx1, by, bw, bh, "OK", s.text, QM_CENTER );
+		PC_Box( bx2, by, bw, bh, s.bg, m_iPressed == 21 );
+		PC_Text( f, bx2, by, bw, bh, "Cancel", s.text, QM_CENTER );
+	}
+}
+
+// ---------------------------------------------------------------------------
+// input
+// ---------------------------------------------------------------------------
+static bool PCSV_In( int x, int y, int w, int h )
+{
+	return uiStatic.cursorX >= x && uiStatic.cursorX < x + w && uiStatic.cursorY >= y && uiStatic.cursorY < y + h;
+}
+
+bool CMenuPCCreateServer::PanelKeyDown( int key )
+{
+	if( key == K_MWHEELUP || key == K_MWHEELDOWN )
+	{
+		if( m_iTab == 0 && !m_pDrop )
+			m_flListScroll += ( key == K_MWHEELUP ? -3 : 3 ) * ListRowH();
+		return true;
+	}
+
+	if( key == K_UPARROW || key == K_DOWNARROW )
+	{
+		if( m_iTab == 0 && !m_pDrop && m_iNumMaps > 0 )
+		{
+			m_iMap += key == K_UPARROW ? -1 : 1;
+			if( m_iMap < 0 ) m_iMap = 0;
+			if( m_iMap >= m_iNumMaps ) m_iMap = m_iNumMaps - 1;
+		}
+		return true;
+	}
+
+	if( key != K_MOUSE1 )
+		return false;
+
+	m_iPressed = -1;
+
+	if( m_bConfirm )
+	{
+		int w = U( 340 ), h = U( 120 );
+		int x = ( (int)ScreenWidth - w ) / 2, y = ( (int)ScreenHeight - h ) / 2;
+		int bw = U( 76 ), bh = U( 24 );
+		int by = y + h - U( 10 ) - bh;
+		int bx2 = x + w - U( 10 ) - bw, bx1 = bx2 - U( 6 ) - bw;
+		if( PCSV_In( bx1, by, bw, bh )) m_iPressed = 20;
+		else if( PCSV_In( bx2, by, bw, bh )) m_iPressed = 21;
+		return true;
+	}
+
+	if( m_pDrop )
+	{
+		int r[4];
+		DropListRect( r );
+		if( PCSV_In( r[0], r[1], r[2], r[3] ))
+		{
+			int i = ( uiStatic.cursorY - r[1] - 1 ) / U( 20 );
+			if( i >= 0 && i < m_pDrop->numChoices )
+				m_iDropHot = i;
+			return true;
+		}
+		// click outside closes the list
+		m_pDrop = NULL;
+		UpdateFields();
+		return true;
+	}
+
+	// close
+	int cr[4];
+	CloseRect( cr );
+	if( PCSV_In( cr[0], cr[1], cr[2], cr[3] )) { m_iPressed = 10; return true; }
+
+	// tabs
+	int tr[3][4];
+	TabRects( tr );
+	for( int i = 0; i < 3; i++ )
+	{
+		if( PCSV_In( tr[i][0], tr[i][1], tr[i][2], tr[i][3] ))
+		{
+			if( m_iTab != i )
+			{
+				m_iTab = i;
+				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+				UpdateFields();
+			}
+			return true;
+		}
+	}
+
+	// buttons
+	int br[3][4];
+	ButtonRects( br );
+	for( int i = 0; i < 3; i++ )
+	{
+		if( i == 2 && ( m_iTab != 1 || !UI_AdvServerOptions_IsAvailable( )))
+			continue;
+		if( PCSV_In( br[i][0], br[i][1], br[i][2], br[i][3] )) { m_iPressed = i; return true; }
+	}
+
+	// map list
+	if( m_iTab == 0 )
+	{
+		int lx, ly, lw, lh;
+		ListRect( lx, ly, lw, lh );
+		if( PCSV_In( lx, ly, lw, lh ))
+		{
+			m_bListDown = true;
+			m_bListMoved = false;
+			m_iListDownY = uiStatic.cursorY;
+			m_flListDownScroll = m_flListScroll;
+			return true;
+		}
+	}
+
+	// options
+	PlaceOptions();
+	for( int i = 0; i < m_iNumPlaced; i++ )
+	{
+		const pcsvOpt_t *o = m_placed[i].o;
+		int r[4];
+		OptRect( o, m_placed[i].x, m_placed[i].y, m_placed[i].w, r );
+		if( !PCSV_In( r[0], r[1], r[2], r[3] ))
+			continue;
+
+		if( o->type == SV_CHECK )
+		{
+			bool v = EngFuncs::GetCvarFloat( o->cvar ) != 0.0f;
+			EngFuncs::CvarSetValue( o->cvar, v ? 0.0f : 1.0f );
+		}
+		else
+		{
+			m_pDrop = o;
+			m_dropRect[0] = r[0]; m_dropRect[1] = r[1]; m_dropRect[2] = r[2]; m_dropRect[3] = r[3];
+			m_iDropHot = -1;
+			UpdateFields();
+		}
+		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		return true;
+	}
+
+	return false;
+}
+
+bool CMenuPCCreateServer::PanelKeyUp( int key )
+{
+	if( key != K_MOUSE1 )
+		return false;
+
+	if( m_bListDown )
+	{
+		m_bListDown = false;
+		if( !m_bListMoved )
+		{
+			int lx, ly, lw, lh;
+			ListRect( lx, ly, lw, lh );
+			int i = (int)(( uiStatic.cursorY - ly - 1 + m_flListScroll ) / ListRowH());
+			if( i >= 0 && i < m_iNumMaps && uiStatic.cursorX < lx + lw - U( 16 ))
+			{
+				m_iMap = i;
+				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+			}
+		}
+		return true;
+	}
+
+	if( m_pDrop && m_iDropHot >= 0 )
+	{
+		int r[4];
+		DropListRect( r );
+		int i = ( uiStatic.cursorY - r[1] - 1 ) / U( 20 );
+		if( PCSV_In( r[0], r[1], r[2], r[3] ) && i == m_iDropHot )
+		{
+			EngFuncs::CvarSetString( m_pDrop->cvar, m_pDrop->choices[i].value );
+			// both tabs show bots and difficulty, keep them in sync (same cvar)
+			m_pDrop = NULL;
+			UpdateFields();
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		}
+		m_iDropHot = -1;
+		return true;
+	}
+
+	int b = m_iPressed;
+	m_iPressed = -1;
+	if( b < 0 )
+		return false;
+
+	if( b >= 20 )
+	{
+		int w = U( 340 ), h = U( 120 );
+		int x = ( (int)ScreenWidth - w ) / 2, y = ( (int)ScreenHeight - h ) / 2;
+		int bw = U( 76 ), bh = U( 24 );
+		int by = y + h - U( 10 ) - bh;
+		int bx2 = x + w - U( 10 ) - bw, bx1 = bx2 - U( 6 ) - bw;
+		if( b == 20 && PCSV_In( bx1, by, bw, bh )) { m_bConfirm = false; Start(); }
+		else if( b == 21 && PCSV_In( bx2, by, bw, bh )) { m_bConfirm = false; UpdateFields(); }
+		return true;
+	}
+
+	if( b == 10 )
+	{
+		int cr[4];
+		CloseRect( cr );
+		if( PCSV_In( cr[0], cr[1], cr[2], cr[3] )) Hide();
+		return true;
+	}
+
+	int br[3][4];
+	ButtonRects( br );
+	if( !PCSV_In( br[b][0], br[b][1], br[b][2], br[b][3] ))
+		return true;
+
+	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	if( b == 0 )
+	{
+		if( CL_IsActive( ))
+		{
+			m_bConfirm = true;
+			UpdateFields();
+		}
+		else Start();
+	}
+	else if( b == 1 ) Hide();
+	else if( b == 2 ) UI_AdvServerOptions_Menu();
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// start the server (same steps as the old Create Game page)
+// ---------------------------------------------------------------------------
+void CMenuPCCreateServer::Start( void )
+{
+	if( m_iNumMaps <= 1 )
+	{
+		UI_ShowMessageBox( "No maps found (maps.lst)." );
+		return;
+	}
+
+	int item = m_iMap;
+	if( item <= 0 || item >= m_iNumMaps )
+		item = EngFuncs::RandomLong( 1, m_iNumMaps - 1 );
+	const char *mapName = m_maps[item].name;
+	if( !EngFuncs::IsMapValid( (char *)mapName ))
+		return;
+
+	EngFuncs::CvarSetString( "pcsv_map", m_iMap > 0 ? m_maps[m_iMap].name : "" );
+
+	int players = atoi( EngFuncs::GetCvarString( "pcsv_maxplayers" ));
+	if( players < 2 ) players = 2;
+	if( players > MAX_CLIENTS ) players = MAX_CLIENTS;
+
+	if( EngFuncs::GetCvarFloat( "host_serverstate" ))
+	{
+		if( EngFuncs::GetCvarFloat( "maxplayers" ) == 1.0f )
+			EngFuncs::HostEndGame( "end of the game" );
+		else
+			EngFuncs::HostEndGame( "starting new server" );
+	}
+
+	EngFuncs::CvarSetValue( "deathmatch", 1.0f );
+
+	// engine cvars
+	hostName.WriteCvar();
+	password.WriteCvar();
+	UI_SetScriptCvar( "hostname", hostName.GetBuffer() );
+	UI_SetScriptCvar( "maxplayers", EngFuncs::GetCvarString( "pcsv_maxplayers" ));
+	UI_SetScriptCvar( "sv_password", password.GetBuffer() );
+	EngFuncs::CvarSetValue( "sv_lan", EngFuncs::GetCvarFloat( "pcsv_lan" ));
+	EngFuncs::CvarSetValue( "sv_nat", 0 );
+
+	UI_SaveScriptConfig();
+	UI_ApplyServerSettings();
+
+	// game dll cvars: written to a cfg executed after the map is loaded
+	char cfg[4096];
+	int len = snprintf( cfg, sizeof( cfg ), "// written by the Create Server window (cs16-client)\n" );
+	pcsvOpt_t *lists[3] = { s_optServer, s_optGame, s_optBots };
+	int counts[3] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ) };
+	for( int l = 0; l < 3; l++ )
+	{
+		for( int i = 0; i < counts[l]; i++ )
+		{
+			const pcsvOpt_t *o = &lists[l][i];
+			if( !o->server ) continue;
+			if( len >= (int)sizeof( cfg ) - 128 ) break;
+			len += snprintf( cfg + len, sizeof( cfg ) - len, "%s \"%s\"\n", o->server, EngFuncs::GetCvarString( o->cvar ));
+		}
+	}
+	EngFuncs::COM_SaveFile( "pcmenu_server.cfg", cfg, len );
+
+	EngFuncs::PlayBackgroundTrack( NULL, NULL );
+
+	char cmd[1024];
+	snprintf( cmd, sizeof( cmd ), "exec %s\n", EngFuncs::GetCvarString( "lservercfgfile" ));
+	EngFuncs::ClientCmd( true, cmd );
+
+	char cmd2[256];
+	Com_EscapeCommand( cmd2, mapName, sizeof( cmd2 ));
+	snprintf( cmd, sizeof( cmd ), "disconnect;menu_connectionprogress localserver;wait;wait;wait;maxplayers %i;latch;map %s;exec pcmenu_server.cfg\n", players, cmd2 );
+	EngFuncs::ClientCmd( false, cmd );
+}
+
+// ---------------------------------------------------------------------------
+void CPCServerPanel::VidInit( void )
+{
+	CMenuBaseItem::VidInit();
+	m_scPos.x = 0;
+	m_scPos.y = 0;
+	m_scSize.w = (int)ScreenWidth;
+	m_scSize.h = (int)ScreenHeight;
+}
+
+void CPCServerPanel::Draw( void )
+{
+	if( !owner ) return;
+
+	// drag the map list with the finger
+	if( owner->m_bListDown )
+	{
+		int dy = uiStatic.cursorY - owner->m_iListDownY;
+		if( abs( dy ) > owner->U( 6 ))
+			owner->m_bListMoved = true;
+		if( owner->m_bListMoved )
+			owner->m_flListScroll = owner->m_flListDownScroll - dy;
+	}
+	owner->DrawPanel();
+}
+
+bool CPCServerPanel::KeyDown( int key )
+{
+	return owner ? owner->PanelKeyDown( key ) : false;
+}
+
+bool CPCServerPanel::KeyUp( int key )
+{
+	return owner ? owner->PanelKeyUp( key ) : false;
+}
+
+void CPCServerOverlay::VidInit( void )
+{
+	CMenuBaseItem::VidInit();
+	m_scPos.x = 0;
+	m_scPos.y = 0;
+	m_scSize.w = 1;
+	m_scSize.h = 1;
+	iFlags |= QMF_INACTIVE; // never takes the focus, only draws
+}
+
+void CPCServerOverlay::Draw( void )
+{
+	if( owner ) owner->DrawOverlay();
+}
+
+// ---------------------------------------------------------------------------
+static CMenuPCCreateServer *s_pPCServer = NULL;
+
+static void PCServer_Precache( void )
+{
+	s_pPCServer = new CMenuPCCreateServer();
+	PCSV_RegisterCvars();
+}
+
+static void PCServer_Shutdown( void )
+{
+	delete s_pPCServer;
+	s_pPCServer = NULL;
+}
+
+static void PCServer_Show( void )
+{
+	if( s_pPCServer )
+		s_pPCServer->Show();
+}
+
+ADD_MENU4( menu_pccreateserver, PCServer_Precache, PCServer_Show, PCServer_Shutdown );
+
+// every caller of the old page (main menu, multiplayer menu...) comes here
+void UI_CreateGame_Menu( void )
+{
+	if( s_pPCServer && PC_Active( ))
+		s_pPCServer->Show();
+	else
+		UI_ClassicCreateGame_Menu();
+}

@@ -335,8 +335,12 @@ static void PCS_FontName( const char *face, char *out, size_t size )
 
 HFont pcFont_t::Get( const char *f, int tall600, bool bold )
 {
+	return GetPx( f, (int)( tall600 * PCScheme_Scale() + 0.5f ), bold );
+}
+
+HFont pcFont_t::GetPx( const char *f, int px, bool bold )
+{
 	float sc = PCScheme_Scale();
-	int px = (int)( tall600 * sc + 0.5f );
 	if( px < 8 ) px = 8;
 
 	if( handle && fabs( sc - scale ) < 0.01f && px == tall && !strcmp( face, f ) && g_FontMgr->GetFontTall( handle ) > 0 )
@@ -420,4 +424,278 @@ void PC_Window( int x, int y, int w, int h, const char *title, HFont titleFont, 
 		UI_DrawRectangleExt( x + pad, iy, icon, icon, s.borderDark, 1 );
 		PC_Text( titleFont, x + pad + icon + (int)( 6 * sc ), y, w - pad * 2 - icon, titleH, title, s.textBright, QM_LEFT );
 	}
+}
+
+// ===========================================================================
+// skin for the other mainui pages
+// ===========================================================================
+static pcFont_t s_fFrameTitle, s_fButton, s_fSmall;
+
+bool PC_Active( void )
+{
+	return EngFuncs::GetCvarFloat( "ui_pcmenu" ) != 0.0f;
+}
+
+HIMAGE PC_ClearPic( void )
+{
+	static HIMAGE pic = 0;
+	if( pic ) return pic;
+	// 4x4 32 bit TGA, all pixels transparent
+	unsigned char buf[18 + 4 * 4 * 4];
+	memset( buf, 0, sizeof( buf ));
+	buf[2] = 2;                 // uncompressed true color
+	buf[12] = 4; buf[14] = 4;   // width, height
+	buf[16] = 32;               // bits per pixel
+	buf[17] = 0x28;             // alpha bits, top left origin
+	pic = EngFuncs::PIC_Load( "#pc_clear.tga", buf, sizeof( buf ), 0 );
+	return pic;
+}
+
+unsigned int PC_SelColor( void )
+{
+	PCScheme_Load();
+	return g_pcScheme.selBg;
+}
+
+void PC_ApplyGlobalColors( void )
+{
+	if( !PC_Active( ))
+		return;
+
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+	int r, g, b, a;
+
+	uiColorHelp        = s.textDim;
+	uiPromptBgColor    = s.bg;
+	uiPromptTextColor  = s.text;
+	uiPromptFocusColor = s.textBright;
+	uiInputTextColor   = s.textBright;
+	UnpackRGBA( r, g, b, a, s.bgDark );
+	uiInputBgColor     = PackRGBA( r, g, b, 235 );
+	uiInputFgColor     = s.borderDark;
+	uiColorBlack       = PackRGBA( r, g, b, 235 ); // tables, drop downs
+}
+
+// ---- windows that must not get a frame
+#define PC_MAX_NOFRAME 16
+static const void *s_noFrame[PC_MAX_NOFRAME];
+static int s_numNoFrame = 0;
+
+void PC_SetNoFrame( const void *window )
+{
+	for( int i = 0; i < s_numNoFrame; i++ )
+		if( s_noFrame[i] == window ) return;
+	if( s_numNoFrame < PC_MAX_NOFRAME )
+		s_noFrame[s_numNoFrame++] = window;
+}
+
+// ---- page titles from the banner art name (gfx/shell/head_xxx)
+#define PC_MAX_BANNERS 64
+struct pcBanner_t { const void *banner; char title[48]; };
+static pcBanner_t s_banners[PC_MAX_BANNERS];
+static int s_numBanners = 0;
+
+static const char *PC_TitleFromArt( const char *pic )
+{
+	static const char *table[][2] = {
+		{ "inetgames", "Servers" },           { "lan", "LAN Servers" },
+		{ "config", "Options" },              { "creategame", "Create Server" },
+		{ "newgame", "New Game" },            { "multi", "Multiplayer" },
+		{ "customize", "Player Setup" },      { "audio", "Audio" },
+		{ "video", "Video" },                 { "vidoptions", "Video Options" },
+		{ "vidmodes", "Video Modes" },        { "controls", "Keyboard" },
+		{ "advanced", "Mouse" },              { "advoptions", "Advanced Options" },
+		{ "gameopts", "Game Options" },       { "touch", "Touch" },
+		{ "touchoptions", "Touch Options" },  { "touch_options", "Touch Options" },
+		{ "touch_buttons", "Touch Buttons" }, { "gamepad", "Gamepad" },
+		{ "gyro", "Gyroscope" },              { "custom", "Change Game" },
+		{ "load", "Load Game" },              { "save", "Save Game" },
+		{ "saveload", "Save / Load" },        { "xhair", "Crosshair" },
+	};
+	const char *p = strrchr( pic, '/' );
+	p = p ? p + 1 : pic;
+	if( !strnicmp( p, "head_", 5 )) p += 5;
+	for( size_t i = 0; i < sizeof( table ) / sizeof( table[0] ); i++ )
+		if( !stricmp( p, table[i][0] ))
+			return table[i][1];
+	return NULL;
+}
+
+void PC_BannerPicture( const void *banner, const char *pic )
+{
+	if( !pic ) return;
+	const char *t = PC_TitleFromArt( pic );
+	if( !t ) return;
+
+	for( int i = 0; i < s_numBanners; i++ )
+	{
+		if( s_banners[i].banner == banner )
+		{
+			Q_strncpy( s_banners[i].title, t, sizeof( s_banners[i].title ));
+			return;
+		}
+	}
+	if( s_numBanners < PC_MAX_BANNERS )
+	{
+		s_banners[s_numBanners].banner = banner;
+		Q_strncpy( s_banners[s_numBanners].title, t, sizeof( s_banners[0].title ));
+		s_numBanners++;
+	}
+}
+
+static inline int PC_VX( float x ) { return (int)( uiStatic.xOffset + x * uiStatic.scaleX ); }
+static inline int PC_VY( float y ) { return (int)( uiStatic.yOffset + y * uiStatic.scaleY ); }
+
+void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner )
+{
+	if( !PC_Active( ))
+		return;
+	for( int i = 0; i < s_numNoFrame; i++ )
+		if( s_noFrame[i] == window ) return;
+	// windows that draw their own panel
+	if( windowName && ( !strcmp( windowName, "CMenuPCMain" ) || !strcmp( windowName, "CMenuAdvSettings" )))
+		return;
+
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+
+	const char *title = NULL;
+	for( int i = 0; i < s_numBanners; i++ )
+		if( s_banners[i].banner == banner )
+			title = s_banners[i].title;
+	if( bannerName && bannerName[0] )
+		title = bannerName;
+
+	int x = PC_VX( 40 ), y = PC_VY( 168 );
+	int w = PC_VX( uiStatic.width - 20 ) - x;
+	int h = PC_VY( 754 ) - y;
+	float sc = PCScheme_Scale();
+	int titleH = (int)( 26 * sc );
+
+	HFont ft = s_fFrameTitle.Get( s.titleFont, s.titleTall );
+	PC_Window( x, y, w, h, title ? title : "", ft, titleH );
+
+	// inner sunken panel like a VGUI property page
+	int pad = (int)( 8 * sc );
+	PC_Bevel( x + pad, y + titleH + pad / 2, w - pad * 2, h - titleH - pad * 3 / 2, true );
+}
+
+bool PC_DrawPicButton( Point pos, Size sz, const char *name, int flags, bool focused, bool pressed )
+{
+	if( !PC_Active( ))
+		return false;
+
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+
+	int bh = (int)( sz.h * 0.8f );
+	int by = pos.y + ( sz.h - bh ) / 2;
+	int bw = (int)( sz.w * 0.86f );
+
+	bool grayed = ( flags & QMF_GRAYED ) != 0;
+	PC_Box( pos.x, by, bw, bh, s.bg, pressed && !grayed );
+	if( focused && !grayed )
+		UI_DrawRectangleExt( pos.x - 1, by - 1, bw + 2, bh + 2, s.borderSel, 1 );
+
+	HFont f = s_fButton.Get( s.font, s.tall + 1 );
+	unsigned int col = grayed ? s.textDisabled : ( focused ? s.textBright : s.text );
+	PC_Text( f, pos.x, by, bw, bh, name, col, QM_CENTER );
+	return true;
+}
+
+bool PC_DrawCheckBox( Point pos, Size sz, Point textPos, Size textSize, const char *name, HFont font, int chSize, bool checked, int flags, bool focused, bool pressed )
+{
+	if( !PC_Active( ))
+		return false;
+
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+	bool grayed = ( flags & QMF_GRAYED ) != 0;
+
+	// label in the scheme color
+	if( name && name[0] )
+		UI_DrawString( font, textPos, textSize, name, grayed ? s.textDisabled : s.text, chSize, QM_LEFT, ETF_NOSIZELIMIT | ETF_FORCECOL );
+
+	// small sunken square like VGUI, centered in the old checkbox picture
+	int box = (int)( ( sz.h < sz.w ? sz.h : sz.w ) * 0.62f );
+	int bx = pos.x + ( sz.w - box ) / 2;
+	int by = pos.y + ( sz.h - box ) / 2;
+	PC_Box( bx, by, box, box, pressed ? s.bg : s.bgDark, true );
+	if( focused && !grayed )
+		UI_DrawRectangleExt( bx - 1, by - 1, box + 2, box + 2, s.borderSel, 1 );
+
+	if( checked )
+	{
+		// check mark: two thick strokes made of small squares
+		int t = box / 7 + 1;
+		unsigned int c = grayed ? s.textDisabled : s.accent;
+		for( int i = 0; i <= box / 3; i++ ) // short stroke down-right
+			UI_FillRect( bx + box / 5 + i, by + box / 2 + i - t / 2, t, t, c );
+		for( int i = 0; i <= box / 2; i++ ) // long stroke up-right
+			UI_FillRect( bx + box / 5 + box / 3 + i, by + box / 2 + box / 3 - i - t / 2, t, t, c );
+	}
+	return true;
+}
+
+bool PC_DrawSlider( Point pos, Size sz, int thumbX, int thumbW, const char *name, HFont font, int chSize, bool focused )
+{
+	if( !PC_Active( ))
+		return false;
+
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+	float sc = PCScheme_Scale();
+
+	// label above
+	int ty = pos.y - (int)( chSize * 1.5f );
+	UI_DrawString( font, pos.x, ty, sz.w, chSize, name, s.text, chSize, QM_LEFT, ETF_FORCECOL );
+
+	// groove
+	int gh = (int)( 4 * sc ); if( gh < 3 ) gh = 3;
+	int gy = pos.y + sz.h / 2 - gh / 2;
+	PC_Box( pos.x, gy, sz.w, gh, s.borderDark, true );
+
+	// thumb
+	int tw = (int)( 10 * sc ); if( tw < 6 ) tw = 6;
+	int cx = thumbX + thumbW / 2;
+	PC_Box( cx - tw / 2, pos.y, tw, sz.h, s.bg, false );
+	if( focused )
+		UI_DrawRectangleExt( cx - tw / 2 - 1, pos.y - 1, tw + 2, sz.h + 2, s.borderSel, 1 );
+
+	// ticks
+	for( int i = 0; i <= 10; i++ )
+	{
+		int x = pos.x + ( sz.w - 1 ) * i / 10;
+		UI_FillRect( x, pos.y + sz.h + (int)( 2 * sc ), 1, (int)( 4 * sc ), s.textDim );
+	}
+	return true;
+}
+
+void PC_DrawTab( Point pos, Size sz, const char *name, HFont font, int chSize, bool selected, bool hover, bool grayed )
+{
+	PCScheme_Load();
+	const pcScheme_t &s = g_pcScheme;
+	float sc = PCScheme_Scale();
+
+	int gap = (int)( 2 * sc );
+	int x = pos.x + gap / 2, w = sz.w - gap;
+	int y = pos.y, h = sz.h;
+	if( !selected )
+	{
+		y += (int)( 3 * sc );
+		h -= (int)( 3 * sc );
+	}
+
+	UI_FillRect( x, y, w, h, selected ? s.bg : s.bgDark );
+	// raised border without the bottom line for the selected tab
+	int t = (int)( sc * 0.75f + 0.5f ); if( t < 1 ) t = 1;
+	UI_FillRect( x, y, w, t, s.borderLight );
+	UI_FillRect( x, y, t, h, s.borderLight );
+	UI_FillRect( x + w - t, y, t, h, s.borderDark );
+	if( !selected )
+		UI_FillRect( x, y + h - t, w, t, s.borderLight );
+
+	unsigned int col = grayed ? s.textDisabled : ( selected ? s.textBright : ( hover ? s.text : s.textDim ));
+	UI_DrawString( font, x, y, w, h, name, col, chSize, QM_CENTER, ETF_NOSIZELIMIT | ETF_FORCECOL );
 }

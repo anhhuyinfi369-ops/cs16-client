@@ -75,6 +75,7 @@ struct pcFont_t
 
 	pcFont_t() : handle( 0 ), scale( 0.0f ), tall( 0 ) { face[0] = 0; }
 	HFont Get( const char *face, int tall600, bool bold = false );
+	HFont GetPx( const char *face, int px, bool bold = false ); // size in screen pixels
 };
 
 // drawing helpers (screen pixels)
@@ -84,5 +85,21 @@ void PC_Window( int x, int y, int w, int h, const char *title, HFont titleFont, 
 int  PC_TextW( HFont f, const char *s );
 int  PC_FontH( HFont f );
 void PC_Text( HFont f, int x, int y, int w, int h, const char *s, unsigned int col, unsigned int justify, bool shadow = false );
+
+// ---------------------------------------------------------------------------
+// skin for the other mainui pages (used by the patched controls)
+// ---------------------------------------------------------------------------
+bool PC_Active( void );                       // ui_pcmenu != 0
+HIMAGE PC_ClearPic( void );
+void PC_DrawMainMenuBehind( void );            // main menu texts under a PC dialog                   // fully transparent picture (hides a control's own background)
+void PC_ApplyGlobalColors( void );            // scheme -> mainui colors (uiPromptTextColor...)
+unsigned int PC_SelColor( void );             // selected row in tables
+void PC_SetNoFrame( const void *window );     // window draws itself, no VGUI frame behind it
+void PC_BannerPicture( const void *banner, const char *pic ); // remember page title from banner art
+void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner );
+bool PC_DrawPicButton( Point pos, Size sz, const char *name, int flags, bool focused, bool pressed );
+bool PC_DrawCheckBox( Point pos, Size sz, Point textPos, Size textSize, const char *name, HFont font, int chSize, bool checked, int flags, bool focused, bool pressed );
+bool PC_DrawSlider( Point pos, Size sz, int thumbX, int thumbW, const char *name, HFont font, int chSize, bool focused );
+void PC_DrawTab( Point pos, Size sz, const char *name, HFont font, int chSize, bool selected, bool hover, bool grayed );
 
 #endif // PCSCHEME_H

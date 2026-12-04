@@ -37,7 +37,8 @@ enum
 	PCF_INGAME   = 1 << 0,  // only while connected
 	PCF_NOTSINGLE = 1 << 1, // hidden in a singleplayer game
 	PCF_NOTMULTI = 1 << 2,  // hidden in a multiplayer game
-	PCF_SEPARATOR = 1 << 3
+	PCF_SEPARATOR = 1 << 3,
+	PCF_DEVONLY = 1 << 4    // console button: only in developer mode (like the old menu)
 };
 
 struct pcMenuItem_t
@@ -67,6 +68,7 @@ static const char *PCM_Fallback( const char *key )
 		{ "GameUI_Quit", "Quit Game" },
 		{ "GameUI_Cancel", "Cancel" },
 		{ "GameUI_OK", "OK" },
+		{ "GameUI_Console", "Console" },
 	};
 	for( size_t i = 0; i < sizeof( table ) / sizeof( table[0] ); i++ )
 		if( !stricmp( table[i][0], key ))
@@ -108,6 +110,7 @@ public:
 	bool KeyUp( int key ) override;
 
 	void OpenQuitDialog( void );
+	void DrawBehind( void ); // texts only, under another PC window
 
 private:
 	void _Init( void ) override;
@@ -277,6 +280,23 @@ void CMenuPCMain::LoadItems( void )
 		}
 	}
 
+	// console button at the top, like the old menu (developer mode or ui_pc_console 1)
+	bool hasConsole = false;
+	for( int i = 0; i < m_iNumItems; i++ )
+		if( !stricmp( m_items[i].command, "OpenConsole" ) || !stricmp( m_items[i].command, "toggleconsole" ))
+			hasConsole = true;
+	if( !hasConsole && m_iNumItems < PCM_MAX_ITEMS - 1 )
+	{
+		for( int i = m_iNumItems; i > 0; i-- )
+			m_items[i + 1] = m_items[i - 1];
+		m_iNumItems += 2;
+		Q_strncpy( m_items[0].label, "#GameUI_Console", sizeof( m_items[0].label ));
+		Q_strncpy( m_items[0].command, "OpenConsole", sizeof( m_items[0].command ));
+		m_items[0].flags = PCF_DEVONLY;
+		m_items[1].label[0] = m_items[1].command[0] = 0;
+		m_items[1].flags = PCF_DEVONLY | PCF_SEPARATOR;
+	}
+
 	m_bLoaded = true;
 }
 
@@ -285,6 +305,7 @@ bool CMenuPCMain::ItemVisible( const pcMenuItem_t &it ) const
 	bool ingame = CL_IsActive();
 	bool single = gpGlobals->maxClients < 2;
 
+	if(( it.flags & PCF_DEVONLY ) && !gpGlobals->developer && EngFuncs::GetCvarFloat( "ui_pc_console" ) == 0.0f ) return false;
 	if(( it.flags & PCF_INGAME ) && !ingame ) return false;
 	if( ingame && single && ( it.flags & PCF_NOTSINGLE )) return false;
 	if( ingame && !single && ( it.flags & PCF_NOTMULTI )) return false;
@@ -443,6 +464,24 @@ void CMenuPCMain::Draw( void )
 
 	if( m_bQuitDlg )
 		DrawQuitDialog();
+}
+
+void CMenuPCMain::DrawBehind( void )
+{
+	if( !m_bLoaded )
+	{
+		PCScheme_Load();
+		LoadItems();
+	}
+	const pcScheme_t &s = g_pcScheme;
+	Layout();
+	HFont f = m_fMenu.Get( s.menuFont, s.menuTall );
+	for( int i = 0; i < m_iNumItems; i++ )
+	{
+		if( m_rect[i][3] <= 0 ) continue;
+		PC_Text( f, m_rect[i][0] + (int)( 10 * PCScheme_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
+			PCM_Loc( m_items[i].label ), s.menuText, QM_LEFT, true );
+	}
 }
 
 void CMenuPCMain::DialogRects( int r[2][4], int win[4] ) const
@@ -616,7 +655,12 @@ static void PCMain_Precache( void )
 	EngFuncs::CvarRegister( "ui_pcmenu", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_pc_scale", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_pc_advitem", "1", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_pc_console", "1", FCVAR_ARCHIVE );
 	s_pPCMain = new CMenuPCMain();
+	PC_SetNoFrame( s_pPCMain );
+
+	// scheme colors for every other mainui page (tables, fields, texts...)
+	PC_ApplyGlobalColors();
 }
 
 static void PCMain_Shutdown( void )
@@ -661,3 +705,10 @@ static void PCMain_Reload_f( void )
 		s_pPCMain->Show();
 }
 ADD_COMMAND( ui_pc_reload, PCMain_Reload_f );
+
+// the PC dialogs draw the main menu texts behind them, like the PC version
+void PC_DrawMainMenuBehind( void )
+{
+	if( s_pPCMain && EngFuncs::GetCvarFloat( "ui_pcmenu" ) != 0.0f )
+		s_pPCMain->DrawBehind();
+}
