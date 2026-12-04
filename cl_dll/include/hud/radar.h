@@ -22,6 +22,11 @@ public:
 
 	void UserCmd_ShowRadar();
 	void UserCmd_HideRadar();
+	void UserCmd_ToggleMinimap();      // minimap <-> original radar
+	void UserCmd_ToggleMinimapShape(); // square <-> round
+
+	// width (in HUD units) of whatever is drawn in the radar's place
+	int GetWidth();
 	CClientSprite m_hRadar;
 	CClientSprite m_hRadarOpaque;
 
@@ -52,6 +57,44 @@ private:
 	bool bUseRenderAPI, bTexturesInitialized;
 	int hCross, hT, hFlippedT;
 	int iMaxRadius;
+
+	// ---- minimap (overview image of the current map) ----
+	cvar_t *cl_minimap;        // 1 = minimap, 0 = original radar
+	cvar_t *cl_minimap_shape;  // 0 = square, 1 = round
+	cvar_t *cl_minimap_size;   // size in HUD units, 0 = same as original radar
+	cvar_t *cl_minimap_range;  // world units from the center to the edge
+	cvar_t *cl_minimap_color;  // tint of the map image: "r g b"
+	cvar_t *cl_minimap_alpha;  // opacity of the map image: 0..255
+	cvar_t *cl_minimap_bgcolor;// backdrop: "r g b a"
+	cvar_t *cl_minimap_border; // border: "r g b a" (a = 0 hides it)
+
+	int   m_iMapTex;           // GL texture handle, 0 = not loaded
+	int   m_iMapW, m_iMapH;    // size of the overview image (without padding)
+	float m_flMapZoom;
+	float m_flMapOrigin[2];
+	bool  m_bMapRotated;
+	char  m_szMapLoaded[64];   // level name we tried to load an image for
+
+	// per-frame view setup
+	bool  m_bMinimapDraw;
+	bool  m_bCircle;
+	float m_flHalf;            // half of the minimap size, HUD units
+	float m_flK;               // HUD units per world unit
+	float m_flFwd[2], m_flRight[2];
+
+	bool MinimapReady();
+	bool IsMinimapActive();
+	void LoadMinimap( const char *level );
+	void FreeMinimap();
+	bool ParseOverviewTxt( const char *name, char *image, size_t imageSize );
+	bool LoadOverviewBMP( const char *path );
+	int  GetMinimapSize();
+	void SetupMinimapView();
+	void MinimapUV( float sx, float sy, float &u, float &v );
+	void DrawMinimapShape( float cx, float cy, bool textured );
+	void DrawMinimapBorder( float cx, float cy, float thickness );
+	void DrawMinimapBackground();
+	Vector ProjectPos( const Vector &vObjectOrigin );
 };
 
 #endif // RADAR_H
