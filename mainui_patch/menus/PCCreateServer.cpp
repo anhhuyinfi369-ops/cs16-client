@@ -275,14 +275,28 @@ CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServe
 	m_iDragX = m_iDragY = m_iDragStartX = m_iDragStartY = m_iDragCurX = m_iDragCurY = 0;
 }
 
+// the engine puts the default back when an existing cvar is registered again,
+// so keep the value that is already there (from config.cfg)
+static void PCSV_RegisterKeep( const char *name, const char *def )
+{
+	const char *cur = EngFuncs::GetCvarString( name );
+	if( cur && cur[0] )
+	{
+		char keep[128];
+		Q_strncpy( keep, cur, sizeof( keep ));
+		EngFuncs::CvarRegister( name, keep, FCVAR_ARCHIVE );
+	}
+	else EngFuncs::CvarRegister( name, def, FCVAR_ARCHIVE );
+}
+
 static void PCSV_RegisterCvars( void )
 {
 	pcsvOpt_t *lists[3] = { s_optServer, s_optGame, s_optBots };
 	int counts[3] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ) };
 	for( int l = 0; l < 3; l++ )
 		for( int i = 0; i < counts[l]; i++ )
-			EngFuncs::CvarRegister( lists[l][i].cvar, lists[l][i].def, FCVAR_ARCHIVE );
-	EngFuncs::CvarRegister( "pcsv_map", "", FCVAR_ARCHIVE );
+			PCSV_RegisterKeep( lists[l][i].cvar, lists[l][i].def );
+	PCSV_RegisterKeep( "pcsv_map", "" );
 }
 
 void CMenuPCCreateServer::_Init( void )

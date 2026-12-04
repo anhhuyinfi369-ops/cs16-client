@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 
 #include "Framework.h"
+#include "PCWindow.h"
 #include "PlayerModelView.h"
 #include "FontManager.h"
 #include "FontRenderer.h"
@@ -1661,7 +1662,6 @@ bool CAdvPanel::KeyUp( int key )
 // ---------------------------------------------------------------------------
 void CMenuAdvSettings::_Init( void )
 {
-	EngFuncs::CvarRegister( "ui_adv_lang", "0", FCVAR_ARCHIVE );
 
 	panel.owner = this;
 	panel.SetRect( 0, 0, 1024, 768 );
@@ -1774,25 +1774,314 @@ void CMenuAdvSettings::Hide( void )
 // use), so in the main menu they did not exist and the window could not change
 // them. Create them here, when the menu starts: the values from config.cfg are
 // then kept too, and the client simply uses the same cvars later.
+//
+// NOTE: the engine puts the given default value back when an existing cvar is
+// registered again. Registering every time the window opened was what reset all
+// settings to their defaults. So a cvar that already exists is registered with
+// its current value (only the archive flag is added), and the work is done once.
+static void Adv_RegisterKeep( const char *name, const char *def )
+{
+	const char *cur = EngFuncs::GetCvarString( name );
+	if( cur && cur[0] )
+	{
+		char keep[256];
+		Q_strncpy( keep, cur, sizeof( keep ));
+		EngFuncs::CvarRegister( name, keep, FCVAR_ARCHIVE );
+	}
+	else EngFuncs::CvarRegister( name, def, FCVAR_ARCHIVE );
+}
+
+static bool s_bAdvRegistered = false;
+
 static void Adv_RegisterCvars( void )
 {
-	EngFuncs::CvarRegister( "ui_adv_lang", "0", FCVAR_ARCHIVE );
+	if( s_bAdvRegistered )
+		return;
+	s_bAdvRegistered = true;
+
+	Adv_RegisterKeep( "ui_adv_lang", "0" );
 
 	for( int t = 0; t < ADV_NUM_TABS; t++ )
 	{
 		for( int i = 0; i < s_tabs[t].numOpts; i++ )
 		{
 			const advOpt_t *o = &s_tabs[t].opts[i];
-			EngFuncs::CvarRegister( o->cvar, o->def, FCVAR_ARCHIVE );
+			Adv_RegisterKeep( o->cvar, o->def );
 		}
 	}
 }
 
 static CMenuAdvSettings *menu_advsettings = NULL;
 
+// ---------------------------------------------------------------------------
+// PC style (VGUI) version of the window, used when ui_pcmenu is 1.
+// Same options and cvars as the window above, drawn with the PCWindow toolkit
+// and the colors / fonts of resource/TrackerScheme.res like the other PC windows.
+// ---------------------------------------------------------------------------
+#define PCADV_MAX_CHOICES 40
+
+// extra rows for the Menu tab in PC mode (the PC menu cvars)
+static const advOpt_t s_optMenuPC[] = {
+	OPT_TOGGLE( "ui_pcmenu", "1", "Menu kiểu CS 1.6 PC (mở lại menu để áp dụng)", "CS 1.6 PC style menu (reopen the menu)" ),
+	OPT_SLIDER( "ui_pc_scale", "1", "Cỡ chữ và cửa sổ", "Text and window size", 0.6f, 1.6f, 0.05f, 2 ),
+	OPT_TOGGLE( "ui_pc_console", "1", "Hiện mục Console", "Show the Console item" ),
+	OPT_TOGGLE( "ui_pc_advitem", "1", "Hiện mục Advanced Settings", "Show the Advanced Settings item" ),
+	OPT_FONT( "ui_font", "", "Phông chữ menu cũ", "Classic menu font" ),
+};
+
+class CMenuPCAdvSettings : public CPCWindow
+{
+public:
+	CMenuPCAdvSettings() : CPCWindow( "CMenuPCAdvSettings", "Advanced Settings", 740, 500 )
+	{
+		m_iTab = 0;
+		m_iNumFonts = 0;
+		m_bDirect = false;
+	}
+
+	void Show() override;
+	void Hide() override;
+	void DrawContents( void ) override;
+	void OnClose( void ) override { Cancel(); }
+
+	bool m_bDirect; // opened from the game: go back to the game when closed
+
+private:
+	bool En( void ) const { return EngFuncs::GetCvarFloat( "ui_adv_lang" ) != 0.0f; }
+	const char *T( const char *vi, const char *en ) const { return En() ? en : vi; }
+
+	void Ok( void ) { Apply(); Hide(); }
+	void Cancel( void ) { RestoreCvars(); Hide(); }
+	void Apply( void )
+	{
+		EngFuncs::ClientCmd( false, "host_writeconfig\n" );
+		ForgetSavedCvars();
+	}
+	void Defaults( void );
+	void ScanFonts( void );
+
+	const advOpt_t *TabOpts( int tab, int &count ) const
+	{
+		if( tab == ADV_NUM_TABS - 1 ) // Menu
+		{
+			count = ADV_COUNT( s_optMenuPC );
+			return s_optMenuPC;
+		}
+		count = s_tabs[tab].numOpts;
+		return s_tabs[tab].opts;
+	}
+	float OptHeight( const advOpt_t *o ) const { return o->type == CT_TOGGLE ? 28.0f : 52.0f; }
+	void DrawOpt( int id, const advOpt_t *o, float x, float y, float w );
+
+	int m_iTab;
+	char m_szFonts[ADV_MAX_FONTS][64];
+	char m_szFontLabels[ADV_MAX_FONTS][64];
+	int m_iNumFonts;
+};
+
+void CMenuPCAdvSettings::ScanFonts( void )
+{
+	m_iNumFonts = 0;
+	int num = 0;
+	char **list = EngFuncs::GetFilesList( "gfx/fonts/*.ttf", &num, false );
+	for( int i = 0; list && i < num && m_iNumFonts < ADV_MAX_FONTS; i++ )
+	{
+		if( !list[i] || !list[i][0] )
+			continue;
+		Q_strncpy( m_szFonts[m_iNumFonts], list[i], sizeof( m_szFonts[0] ));
+		const char *slash = strrchr( list[i], '/' );
+		Q_strncpy( m_szFontLabels[m_iNumFonts], slash ? slash + 1 : list[i], sizeof( m_szFontLabels[0] ));
+		m_iNumFonts++;
+	}
+}
+
+void CMenuPCAdvSettings::Show( void )
+{
+	Adv_RegisterCvars();
+	ForgetSavedCvars();
+	ScanFonts();
+	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
+	CPCWindow::Show();
+}
+
+void CMenuPCAdvSettings::Hide( void )
+{
+	CPCWindow::Hide();
+
+	if( m_bDirect )
+	{
+		m_bDirect = false;
+		if( CL_IsActive( ))
+			UI_SetActiveMenu( false );
+	}
+}
+
+void CMenuPCAdvSettings::Defaults( void )
+{
+	int n;
+	const advOpt_t *opts = TabOpts( m_iTab, n );
+	for( int i = 0; i < n; i++ )
+	{
+		if( !strcmp( opts[i].cvar, "ui_pcmenu" ))
+			continue; // never switch the PC menu off from "Defaults"
+		SetCvarString( opts[i].cvar, opts[i].def );
+	}
+}
+
+void CMenuPCAdvSettings::DrawOpt( int id, const advOpt_t *o, float x, float y, float w )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const char *label = T( o->vi, o->en );
+
+	switch( o->type )
+	{
+	case CT_TOGGLE:
+		CheckCvar( id, x, y + 4, label, o->cvar );
+		break;
+
+	case CT_SLIDER:
+	{
+		float v = EngFuncs::GetCvarFloat( o->cvar );
+		char txt[48];
+		if( v == 0.0f && o->zeroVi )
+			Q_strncpy( txt, T( o->zeroVi, o->zeroEn ), sizeof( txt ));
+		else
+			snprintf( txt, sizeof( txt ), "%.*f", o->dec, v );
+		if( Slider( id, x, y + 22, w, label, v, o->mn, o->mx, o->step, txt ))
+		{
+			char b[32];
+			snprintf( b, sizeof( b ), "%.*f", o->dec, v );
+			if( strcmp( b, EngFuncs::GetCvarString( o->cvar )))
+				SetCvarString( o->cvar, b );
+		}
+		break;
+	}
+
+	case CT_SEGMENT:
+	case CT_COLOR:
+	{
+		const char *labels[PCADV_MAX_CHOICES];
+		int n = o->numChoices < PCADV_MAX_CHOICES ? o->numChoices : PCADV_MAX_CHOICES;
+		for( int i = 0; i < n; i++ )
+			labels[i] = T( o->choices[i].vi, o->choices[i].en );
+
+		// current choice (colors may be written with or without alpha)
+		const char *cur = EngFuncs::GetCvarString( o->cvar );
+		int sel = -1;
+		for( int i = 0; i < n && sel < 0; i++ )
+		{
+			if( o->type == CT_COLOR ? Adv_SameColor( cur, o->choices[i].value )
+				: fabs( atof( cur ) - atof( o->choices[i].value )) < 0.001 )
+				sel = i;
+		}
+
+		float dw = ( o->type == CT_COLOR ) ? w - 34 : w;
+		int old = sel;
+		if( Drop( id, x, y + 22, dw, label, labels, n, sel ) && sel != old && sel >= 0 )
+			SetCvarString( o->cvar, o->choices[sel].value );
+
+		if( o->type == CT_COLOR )
+		{
+			// color swatch next to the list
+			int c[4] = { 0, 0, 0, 255 };
+			sscanf( EngFuncs::GetCvarString( o->cvar ), "%d %d %d %d", &c[0], &c[1], &c[2], &c[3] );
+			int bx = X( x + w - 26 ), by = Y( y + 22 ), bs = U( 22 );
+			PC_Box( bx, by, bs, bs, s.bgDark, true );
+			if( c[3] > 0 )
+				UI_FillRect( bx + U( 3 ), by + U( 3 ), bs - U( 6 ), bs - U( 6 ), PackRGBA( c[0], c[1], c[2], c[3] < 80 ? 80 : c[3] ));
+			else
+			{
+				// "none": a cross
+				for( int i = U( 5 ); i < bs - U( 5 ); i++ )
+				{
+					UI_FillRect( bx + i, by + i, 1, 1, s.textDim );
+					UI_FillRect( bx + bs - 1 - i, by + i, 1, 1, s.textDim );
+				}
+			}
+		}
+		break;
+	}
+
+	case CT_FONT:
+	{
+		const char *labels[ADV_MAX_FONTS + 1];
+		const char *values[ADV_MAX_FONTS + 1];
+		labels[0] = T( "Mặc định", "Default" );
+		values[0] = "";
+		for( int i = 0; i < m_iNumFonts; i++ )
+		{
+			labels[i + 1] = m_szFontLabels[i];
+			values[i + 1] = m_szFonts[i];
+		}
+		const char *cur = EngFuncs::GetCvarString( o->cvar );
+		int sel = 0;
+		for( int i = 0; i < m_iNumFonts; i++ )
+			if( !stricmp( cur, m_szFonts[i] )) sel = i + 1;
+		int old = sel;
+		if( Drop( id, x, y + 22, w, label, labels, m_iNumFonts + 1, sel ) && sel != old )
+			SetCvarString( o->cvar, values[sel] );
+		break;
+	}
+	}
+}
+
+void CMenuPCAdvSettings::DrawContents( void )
+{
+	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
+
+	// tabs + page
+	const char *names[ADV_NUM_TABS];
+	for( int i = 0; i < (int)ADV_NUM_TABS; i++ )
+		names[i] = T( s_tabs[i].vi, s_tabs[i].en );
+	PC_Bevel( X( 10 ), Y( 57 ), U( 720 ), U( 395 ), false );
+	m_iTab = Tabs( 12, 32, names, ADV_NUM_TABS, m_iTab );
+
+	const advTab_t &tab = s_tabs[m_iTab];
+	Label( 28, 68, T( tab.descVi, tab.descEn ), false, 680 );
+
+	// options: two columns, filled top to bottom
+	int n;
+	const advOpt_t *opts = TabOpts( m_iTab, n );
+	const float colX[2] = { 28, 388 }, colW = 320, top = 96, bottom = 392;
+	int col = 0;
+	float y = top;
+	for( int i = 0; i < n; i++ )
+	{
+		float h = OptHeight( &opts[i] );
+		if( y + h > bottom && col == 0 )
+		{
+			col = 1;
+			y = top;
+		}
+		DrawOpt( 100 + m_iTab * 50 + i, &opts[i], colX[col], y, colW );
+		y += h;
+	}
+
+	// hint at the bottom of the page
+	PC_Box( X( 20 ), Y( 396 ), U( 700 ), U( 48 ), g_pcScheme.bgDark, true );
+	LabelWrap( 28, 400, 684, 42, T( tab.tipVi, tab.tipEn ));
+
+	// language + buttons
+	static const char *langs[2] = { "Tiếng Việt", "English" };
+	int lang = En() ? 1 : 0;
+	if( Drop( 50, 10, 464, 110, NULL, langs, 2, lang ))
+	{
+		EngFuncs::CvarSetValue( "ui_adv_lang", (float)lang );
+		m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
+	}
+	if( Button( 903, 128, 464, 120, 24, T( "Mặc định", "Defaults" ))) Defaults();
+
+	if( Button( 900, 478, 464, 80, 24, "OK", true )) Ok();
+	else if( Button( 901, 564, 464, 80, 24, T( "Hủy", "Cancel" ))) Cancel();
+	else if( Button( 902, 650, 464, 80, 24, T( "Áp dụng", "Apply" ))) Apply();
+}
+
+static CMenuPCAdvSettings *s_pPCAdv = NULL;
+
 static void Adv_Precache( void )
 {
 	menu_advsettings = new CMenuAdvSettings();
+	s_pPCAdv = new CMenuPCAdvSettings();
 	Adv_RegisterCvars();
 }
 
@@ -1806,6 +2095,8 @@ static void Adv_Shutdown( void )
 {
 	delete menu_advsettings;
 	menu_advsettings = NULL;
+	delete s_pPCAdv;
+	s_pPCAdv = NULL;
 }
 
 // console command "menu_advsettings" works from anywhere: main menu, console,
@@ -1821,6 +2112,13 @@ void UI_AdvSettings_Menu( void )
 		UI_Main_Menu();
 		EngFuncs::KEY_SetDest( KEY_MENU );
 		direct = true;
+	}
+
+	if( s_pPCAdv && PC_Active( ))
+	{
+		s_pPCAdv->Show();
+		s_pPCAdv->m_bDirect = direct;
+		return;
 	}
 
 	menu_advsettings->Show();
