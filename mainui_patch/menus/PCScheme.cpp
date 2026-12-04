@@ -10,6 +10,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "PCScheme.h"
 #include "FontManager.h"
 #include "FontRenderer.h"
+#include "keydefs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -547,7 +548,152 @@ void PC_BannerPicture( const void *banner, const char *pic )
 static inline int PC_VX( float x ) { return (int)( uiStatic.xOffset + x * uiStatic.scaleX ); }
 static inline int PC_VY( float y ) { return (int)( uiStatic.yOffset + y * uiStatic.scaleY ); }
 
-void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner )
+// ---- movable dialogs for some old pages
+bool PC_DialogRect( const char *windowName, int *x, int *y, int *w, int *h )
+{
+	if( !windowName || !PC_Active( ))
+		return false;
+
+	if( !strcmp( windowName, "CMenuServerBrowser" ))
+	{
+		// items are placed from 0,0; the window itself is moved (see PC_FrameworkDrag)
+		int dw = uiStatic.width - 80;
+		if( dw > 1180 ) dw = 1180;
+		*w = dw;
+		*h = 620;
+		*x = 0;
+		*y = 0;
+		return true;
+	}
+	return false;
+}
+
+struct pcDrag_t
+{
+	char name[48];
+	int offX, offY;     // menu units
+	bool dragging;
+	int startX, startY; // cursor
+	int startOffX, startOffY;
+	bool closePressed;
+};
+static const void *s_closeWindow = NULL;
+
+bool PC_TakeClose( const void *window )
+{
+	if( window && s_closeWindow == window )
+	{
+		s_closeWindow = NULL;
+		return true;
+	}
+	return false;
+}
+static pcDrag_t s_drag[8];
+static int s_numDrag = 0;
+
+static pcDrag_t *PC_GetDrag( const char *name )
+{
+	for( int i = 0; i < s_numDrag; i++ )
+		if( !strcmp( s_drag[i].name, name )) return &s_drag[i];
+	if( s_numDrag >= 8 ) return NULL;
+	pcDrag_t *d = &s_drag[s_numDrag++];
+	memset( d, 0, sizeof( *d ));
+	Q_strncpy( d->name, name, sizeof( d->name ));
+	return d;
+}
+
+static int PC_TitleH( void )
+{
+	return (int)( 26 * PCScheme_Scale());
+}
+
+bool PC_FrameworkDrag( const void *window, const char *windowName, Point *pos )
+{
+	int x, y, w, h;
+	if( !PC_DialogRect( windowName, &x, &y, &w, &h ))
+		return false;
+	pcDrag_t *d = PC_GetDrag( windowName );
+	if( !d ) return false;
+
+	// home position: centered, near the top
+	int homeX = ( uiStatic.width - w ) / 2;
+	int homeY = ( 768 - h ) / 2;
+	if( homeY < 0 ) homeY = 0;
+
+	if( d->dragging )
+	{
+		if( !EngFuncs::KEY_IsDown( K_MOUSE1 ))
+			d->dragging = false;
+		d->offX = d->startOffX + (int)(( uiStatic.cursorX - d->startX ) / uiStatic.scaleX );
+		d->offY = d->startOffY + (int)(( uiStatic.cursorY - d->startY ) / uiStatic.scaleY );
+	}
+
+	// mainui reads negative positions from the right / bottom, so stay >= 0
+	if( homeX + d->offX < 0 ) d->offX = -homeX;
+	if( homeY + d->offY < 0 ) d->offY = -homeY;
+	if( homeX + d->offX > uiStatic.width - 80 ) d->offX = uiStatic.width - 80 - homeX;
+	if( homeY + d->offY > 768 - 40 ) d->offY = 768 - 40 - homeY;
+
+	int wantX = uiStatic.xOffset + homeX + d->offX;
+	int wantY = uiStatic.yOffset + homeY + d->offY;
+	if( pos->x != wantX || pos->y != wantY )
+	{
+		pos->x = wantX;
+		pos->y = wantY;
+		return true;
+	}
+	return false;
+}
+
+int PC_WindowKey( const void *window, const char *windowName, int key, bool down, Point off )
+{
+	if( key != K_MOUSE1 )
+		return 0;
+	int x, y, w, h;
+	if( !PC_DialogRect( windowName, &x, &y, &w, &h ))
+		return 0;
+	pcDrag_t *d = PC_GetDrag( windowName );
+	if( !d ) return 0;
+
+	float sc = PCScheme_Scale();
+	int sx = off.x + (int)( x * uiStatic.scaleX ), sy = off.y + (int)( y * uiStatic.scaleY );
+	int sw = (int)( w * uiStatic.scaleX );
+	int cs = (int)( 16 * sc ), cx = sx + sw - (int)( 8 * sc ) - cs, cy = sy + ( PC_TitleH() - cs ) / 2;
+	bool onClose = uiStatic.cursorX >= cx && uiStatic.cursorX < cx + cs && uiStatic.cursorY >= cy && uiStatic.cursorY < cy + cs;
+
+	if( down && onClose )
+	{
+		d->closePressed = true;
+		return 1;
+	}
+	if( !down && d->closePressed )
+	{
+		d->closePressed = false;
+		if( onClose ) s_closeWindow = window;
+		return 1;
+	}
+
+	if( down )
+	{
+		if( uiStatic.cursorX >= sx && uiStatic.cursorX < sx + sw && uiStatic.cursorY >= sy && uiStatic.cursorY < sy + PC_TitleH() )
+		{
+			d->dragging = true;
+			d->startX = uiStatic.cursorX;
+			d->startY = uiStatic.cursorY;
+			d->startOffX = d->offX;
+			d->startOffY = d->offY;
+			return 1;
+		}
+	}
+	else if( d->dragging )
+	{
+		d->dragging = false;
+		return 1;
+	}
+	return 0;
+}
+
+void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner, Point off )
 {
 	if( !PC_Active( ))
 		return;
@@ -567,13 +713,34 @@ void PC_FrameworkBackground( const void *window, const char *windowName, const c
 	if( bannerName && bannerName[0] )
 		title = bannerName;
 
+	float sc = PCScheme_Scale();
+	int titleH = PC_TitleH();
+	HFont ft = s_fFrameTitle.Get( s.titleFont, s.titleTall );
+
+	int dx, dy, dw, dh;
+	if( PC_DialogRect( windowName, &dx, &dy, &dw, &dh ))
+	{
+		// movable dialog
+		int x = off.x + (int)( dx * uiStatic.scaleX ), y = off.y + (int)( dy * uiStatic.scaleY );
+		int w = (int)( dw * uiStatic.scaleX ), h = (int)( dh * uiStatic.scaleY );
+		PC_Window( x, y, w, h, title ? title : "", ft, titleH );
+
+		// close button look (the page's own Done / Cancel buttons close it)
+		int cs = (int)( 16 * sc ), cx = x + w - (int)( 8 * sc ) - cs, cy = y + ( titleH - cs ) / 2;
+		PC_Box( cx, cy, cs, cs, s.bg, false );
+		int c = cs / 4, t = (int)( 1.4f * sc ) < 1 ? 1 : (int)( 1.4f * sc );
+		for( int i = c; i < cs - c; i++ )
+		{
+			UI_FillRect( cx + i, cy + i, t, t, s.text );
+			UI_FillRect( cx + cs - 1 - i, cy + i, t, t, s.text );
+		}
+		return;
+	}
+
 	int x = PC_VX( 40 ), y = PC_VY( 168 );
 	int w = PC_VX( uiStatic.width - 20 ) - x;
 	int h = PC_VY( 754 ) - y;
-	float sc = PCScheme_Scale();
-	int titleH = (int)( 26 * sc );
 
-	HFont ft = s_fFrameTitle.Get( s.titleFont, s.titleTall );
 	PC_Window( x, y, w, h, title ? title : "", ft, titleH );
 
 	// inner sunken panel like a VGUI property page

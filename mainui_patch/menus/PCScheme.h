@@ -96,7 +96,12 @@ void PC_ApplyGlobalColors( void );            // scheme -> mainui colors (uiProm
 unsigned int PC_SelColor( void );             // selected row in tables
 void PC_SetNoFrame( const void *window );     // window draws itself, no VGUI frame behind it
 void PC_BannerPicture( const void *banner, const char *pic ); // remember page title from banner art
-void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner );
+void PC_FrameworkBackground( const void *window, const char *windowName, const char *bannerName, const void *banner, Point windowOffset );
+// pages shown as a movable dialog (Servers...): rect in menu units, relative to the window
+bool PC_DialogRect( const char *windowName, int *x, int *y, int *w, int *h );
+bool PC_FrameworkDrag( const void *window, const char *windowName, Point *pos );   // true = items must be placed again
+bool PC_TakeClose( const void *window );   // close button of a movable dialog was pressed
+int  PC_WindowKey( const void *window, const char *windowName, int key, bool down, Point windowOffset );
 bool PC_DrawPicButton( Point pos, Size sz, const char *name, int flags, bool focused, bool pressed );
 bool PC_DrawCheckBox( Point pos, Size sz, Point textPos, Size textSize, const char *name, HFont font, int chSize, bool checked, int flags, bool focused, bool pressed );
 bool PC_DrawSlider( Point pos, Size sz, int thumbX, int thumbW, const char *name, HFont font, int chSize, bool focused );

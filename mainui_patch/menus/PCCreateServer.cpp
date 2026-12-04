@@ -227,6 +227,11 @@ public:
 
 	int m_iPressed; // button id while pressed
 
+	// window drag by the title bar
+	bool m_bDrag;
+	int m_iDragX, m_iDragY, m_iDragStartX, m_iDragStartY, m_iDragCurX, m_iDragCurY;
+	void PlaceFields( void );
+
 	void DrawDrop( const pcsvOpt_t *o, int x, int y, int w );
 	void DrawCheck( const pcsvOpt_t *o, int x, int y );
 	void OptRect( const pcsvOpt_t *o, int x, int y, int w, int r[4] ) const;
@@ -266,6 +271,8 @@ CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServe
 	m_bConfirm = false;
 	m_iPressed = -1;
 	m_iNumPlaced = 0;
+	m_bDrag = false;
+	m_iDragX = m_iDragY = m_iDragStartX = m_iDragStartY = m_iDragCurX = m_iDragCurY = 0;
 }
 
 static void PCSV_RegisterCvars( void )
@@ -318,13 +325,22 @@ void CMenuPCCreateServer::Layout( void )
 
 	ww = U( 640 );
 	wh = U( 500 );
-	wx = ( (int)ScreenWidth - ww ) / 2;
-	wy = ( (int)ScreenHeight - wh ) / 2;
+	wx = ( (int)ScreenWidth - ww ) / 2 + m_iDragX;
+	wy = ( (int)ScreenHeight - wh ) / 2 + m_iDragY;
 
-	// keep the window right of the main menu texts when there is room
-	int minX = (int)( ScreenHeight * 0.30f );
-	if( wx < minX && minX + ww < ScreenWidth - U( 10 ))
-		wx = minX;
+	// keep the title bar reachable
+	if( wx > ScreenWidth - U( 60 )) wx = (int)ScreenWidth - U( 60 );
+	if( wx + ww < U( 60 )) wx = U( 60 ) - ww;
+	if( wy < 0 ) wy = 0;
+	if( wy > ScreenHeight - U( 26 )) wy = (int)ScreenHeight - U( 26 );
+}
+
+void CMenuPCCreateServer::PlaceFields( void )
+{
+	HFont f = fText.GetPx( g_pcScheme.font, U( 12.5f ));
+	Point off = pos.Scale();
+	hostName.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 91 ), U( 250 - 10 ), U( 22 ), f );
+	password.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 205 ), U( 170 - 10 ), U( 22 ), f );
 }
 
 void CMenuPCCreateServer::_VidInit( void )
@@ -332,10 +348,7 @@ void CMenuPCCreateServer::_VidInit( void )
 	Layout();
 	PCScheme_Load();
 
-	HFont f = fText.GetPx( g_pcScheme.font, U( 12.5f ));
-	Point off = pos.Scale();
-	hostName.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 91 ), U( 250 - 10 ), U( 22 ), f );
-	password.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 205 ), U( 170 - 10 ), U( 22 ), f );
+	PlaceFields();
 	UpdateFields();
 }
 
@@ -619,8 +632,6 @@ void CMenuPCCreateServer::DrawPanel( void )
 	HFont f = fText.GetPx( s.font, U( 12.5f ));
 	HFont ftab = fTab.GetPx( s.font, U( 12.5f ));
 
-	PC_DrawMainMenuBehind();
-
 	// window
 	PC_Window( wx, wy, ww, wh, "Create Server", ft, U( 26 ));
 
@@ -847,6 +858,17 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 	CloseRect( cr );
 	if( PCSV_In( cr[0], cr[1], cr[2], cr[3] )) { m_iPressed = 10; return true; }
 
+	// title bar: move the window
+	if( PCSV_In( wx, wy, ww, U( 26 )))
+	{
+		m_bDrag = true;
+		m_iDragStartX = m_iDragX;
+		m_iDragStartY = m_iDragY;
+		m_iDragCurX = uiStatic.cursorX;
+		m_iDragCurY = uiStatic.cursorY;
+		return true;
+	}
+
 	// tabs
 	int tr[3][4];
 	TabRects( tr );
@@ -922,6 +944,12 @@ bool CMenuPCCreateServer::PanelKeyUp( int key )
 {
 	if( key != K_MOUSE1 )
 		return false;
+
+	if( m_bDrag )
+	{
+		m_bDrag = false;
+		return true;
+	}
 
 	if( m_bListDown )
 	{
@@ -1090,6 +1118,22 @@ void CPCServerPanel::VidInit( void )
 void CPCServerPanel::Draw( void )
 {
 	if( !owner ) return;
+
+	// move the window
+	if( owner->m_bDrag )
+	{
+		int nx = owner->m_iDragStartX + ( uiStatic.cursorX - owner->m_iDragCurX );
+		int ny = owner->m_iDragStartY + ( uiStatic.cursorY - owner->m_iDragCurY );
+		if( nx != owner->m_iDragX || ny != owner->m_iDragY )
+		{
+			owner->m_iDragX = nx;
+			owner->m_iDragY = ny;
+			owner->Layout();
+			owner->PlaceFields();
+			owner->hostName.VidInit();
+			owner->password.VidInit();
+		}
+	}
 
 	// drag the map list with the finger
 	if( owner->m_bListDown )
