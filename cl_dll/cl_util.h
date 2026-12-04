@@ -16,6 +16,7 @@
 // cl_util.h
 //
 #pragma once
+#include <string.h>
 #include "cvardef.h"
 #ifndef TRUE
 #define TRUE 1
@@ -41,7 +42,22 @@ extern cvar_t *hud_textmode;
 
 inline float CVAR_GET_FLOAT( const char *x ) {	return gEngfuncs.pfnGetCvarFloat( (char*)x ); }
 inline char* CVAR_GET_STRING( const char *x ) {	return gEngfuncs.pfnGetCvarString( (char*)x ); }
-inline struct cvar_s *CVAR_CREATE( const char *cv, const char *val, const int flags ) {	return gEngfuncs.pfnRegisterVariable( (char*)cv, (char*)val, flags ); }
+// The engine puts the default value back when a cvar that already exists is
+// registered again. Many cvars of this client are created late (on first use in
+// a map), after config.cfg and the menu (Advanced Settings) already set them, so
+// the saved value was lost. Keep the current value when the cvar already exists.
+inline struct cvar_s *CVAR_CREATE( const char *cv, const char *val, const int flags )
+{
+	struct cvar_s *cur = gEngfuncs.pfnGetCvarPointer( (char*)cv );
+	if( cur && cur->string && cur->string[0] )
+	{
+		char keep[256];
+		strncpy( keep, cur->string, sizeof( keep ) - 1 );
+		keep[sizeof( keep ) - 1] = 0;
+		return gEngfuncs.pfnRegisterVariable( (char*)cv, keep, flags );
+	}
+	return gEngfuncs.pfnRegisterVariable( (char*)cv, (char*)val, flags );
+}
 
 #define SPR_Load (*gEngfuncs.pfnSPR_Load)
 #define SPR_Set (*gEngfuncs.pfnSPR_Set)
