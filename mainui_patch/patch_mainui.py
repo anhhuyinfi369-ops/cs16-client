@@ -331,6 +331,27 @@ else:
             shutil.copyfile(os.path.join(here, 'menus', f), os.path.join(root, 'menus', f))
             print('copied: menus/' + f)
 
+        # Create Server window: the old page becomes UI_ClassicCreateGame_Menu
+        cg_src = os.path.join(here, 'menus', 'PCCreateServer.cpp')
+        cg_path = os.path.join(root, 'menus', 'CreateGame.cpp')
+        if os.path.exists(cg_src) and os.path.exists(cg_path):
+            s = read(cg_path)
+            ok = PCM in s
+            if not ok:
+                m = re.search(r'ADD_MENU\s*\(\s*menu_creategame\s*,\s*CMenuCreateGame\s*,\s*UI_CreateGame_Menu\s*\)', s)
+                if m:
+                    s = s[:m.start()] + 'ADD_MENU( menu_creategame, CMenuCreateGame, UI_ClassicCreateGame_Menu ) /* %s */' % PCM + s[m.end():]
+                    write(cg_path, s)
+                    print('patched (old page renamed): menus/CreateGame.cpp')
+                    ok = True
+                else:
+                    print('WARNING: ADD_MENU( menu_creategame ... ) not found, PC Create Server window skipped')
+            else:
+                print('already patched: menus/CreateGame.cpp')
+            if ok:
+                shutil.copyfile(cg_src, os.path.join(root, 'menus', 'PCCreateServer.cpp'))
+                print('copied: menus/PCCreateServer.cpp')
+
         # direct font files for the scheme fonts
         for path in cpp_files():
             s = read(path)
@@ -352,3 +373,110 @@ else:
             break
         else:
             print('WARNING: CFontManager::FindFontDataFile not found, PC menu uses the default font')
+
+# ---- 6. [cs16-pcmenu] VGUI skin for the other mainui pages (only while ui_pcmenu 1)
+#         frame window behind each page, VGUI buttons / check boxes / sliders / tabs,
+#         scheme colors for tables and fields
+def pcm_patch(relpath, edits, label):
+    path = os.path.join(root, relpath)
+    if not os.path.exists(path):
+        print('WARNING: %s not found, %s skipped' % (relpath, label))
+        return
+    s = read(path)
+    if PCM + ' skin' in s:
+        print('already patched:', relpath)
+        return
+    done = 0
+    for pattern, code, where in edits:
+        m = re.search(pattern, s)
+        if not m:
+            print('WARNING: %s: anchor not found for %s' % (relpath, label))
+            continue
+        pos = m.end() if where == 'after' else m.start()
+        s = s[:pos] + code + s[pos:]
+        done += 1
+    if not done:
+        return
+    includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+    pos = includes[-1].end() if includes else 0
+    s = s[:pos] + '#include "PCScheme.h" // %s skin\n' % PCM + s[pos:]
+    write(path, s)
+    print('patched (%s): %s, %d place(s)' % (label, relpath, done))
+
+if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
+    T = '/* %s skin */' % PCM
+
+    # Framework.cpp needs a custom edit (insert before BaseClass::Draw inside CMenuFramework::Draw)
+    fpath = os.path.join(root, 'controls', 'Framework.cpp')
+    if os.path.exists(fpath):
+        s = read(fpath)
+        if PCM + ' skin' in s:
+            print('already patched: controls/Framework.cpp')
+        else:
+            n = 0
+            m = re.search(r'void\s+CMenuFramework::Draw\s*\(\s*(void)?\s*\)\s*\{', s)
+            if m:
+                m2 = re.compile(r'\n([ \t]*)BaseClass::Draw\s*\(\s*\)\s*;').search(s, m.end())
+                if m2:
+                    code = '\n%s%s PC_FrameworkBackground( this, szName, banner.szName, &banner );' % (m2.group(1), T)
+                    s = s[:m2.start()] + code + s[m2.start():]
+                    n += 1
+            m = re.search(r'void\s+CMenuFramework::CMenuBannerBitmap::Draw\s*\(\s*Point\s+\w+\s*,\s*Size\s+\w+\s*\)\s*\{', s)
+            if m:
+                s = s[:m.end()] + '\n\t%s if( PC_Active( )) return;' % T + s[m.end():]
+                n += 1
+            m = re.search(r'void\s+CMenuFramework::CMenuBannerBitmap::SetPicture\s*\(\s*const\s+char\s*\*\s*(\w+)\s*\)\s*\{', s)
+            if m:
+                s = s[:m.end()] + '\n\t%s PC_BannerPicture( this, %s );' % (T, m.group(1)) + s[m.end():]
+                n += 1
+            if n:
+                includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
+                pos = includes[-1].end() if includes else 0
+                s = s[:pos] + '#include "PCScheme.h" // %s skin\n' % PCM + s[pos:]
+                write(fpath, s)
+            print('patched (page frame): controls/Framework.cpp, %d of 3 place(s)' % n)
+
+    pcm_patch('controls/PicButton.cpp', [
+        (r'void\s+CMenuPicButton::Draw\s*\(\s*(void)?\s*\)\s*\{',
+         '\n\t%s if( PC_DrawPicButton( m_scPos, m_scSize, szName, iFlags, m_pParent && this == m_pParent->ItemAtCursor(), m_bPressed )) return;' % T,
+         'after'),
+    ], 'VGUI buttons')
+
+    pcm_patch('controls/CheckBox.cpp', [
+        (r'void\s+CMenuCheckBox::Draw\s*\(\s*(void)?\s*\)\s*\{',
+         '\n\t%s if( PC_DrawCheckBox( m_scPos, m_scSize, m_scTextPos, m_scTextSize, szName, font, m_scChSize, bChecked, iFlags, m_pParent && this == m_pParent->ItemAtCursor(), m_bPressed )) return;' % T,
+         'after'),
+    ], 'VGUI check boxes')
+
+    pcm_patch('controls/Slider.cpp', [
+        (r'\n[ \t]*sliderX\s*=[^;]*;',
+         '\n\t%s if( PC_DrawSlider( m_scPos, m_scSize, sliderX, m_scCenterBox.w, szName, font, m_scChSize, m_pParent && this == m_pParent->ItemAtCursor() )) return;' % T,
+         'after'),
+    ], 'VGUI sliders')
+
+    switch_code = '''
+	%s
+	if( PC_Active( ))
+	{
+		UI_DrawString( font, m_scTextPos, m_scTextSize, szName, uiColorHelp, m_scChSize, eTextAlignment, ETF_FORCECOL );
+		for( int i = 0; i < m_switches.Count(); i++ )
+		{
+			if( m_switches[i].hidden )
+				continue;
+			Point pt = m_switches[i].pt;
+			Size sz = m_switches[i].sz;
+			if( i == m_switches.Count() - 1 )
+				sz.w = m_scSize.w - ( pt.x - m_scPos.x );
+			PC_DrawTab( pt, sz, m_switches[i].name, font, m_scChSize, m_iState == i,
+				UI_CursorInRect( pt, sz ) && !( iFlags & ( QMF_GRAYED | QMF_INACTIVE )), ( iFlags & QMF_GRAYED ) != 0 );
+		}
+		return;
+	}''' % T
+    pcm_patch('controls/Switch.cpp', [
+        (r'void\s+CMenuSwitch::Draw\s*\(\s*(void)?\s*\)\s*\{', switch_code, 'after'),
+    ], 'VGUI tabs')
+
+    pcm_patch('controls/Table.cpp', [
+        (r'\n[ \t]*int\s+selColor\s*=\s*PackRGB\s*\([^;]*;',
+         '\n\t%s if( PC_Active( )) selColor = PC_SelColor();' % T, 'after'),
+    ], 'table selection color')
