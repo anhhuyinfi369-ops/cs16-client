@@ -589,7 +589,7 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
     # loading window (connection progress) like the PC version
     pcm_patch('controls/ProgressBar.cpp', [
         (r'\n([ \t]*)//\s*draw the background\s*\n',
-         '\n\t%s if( PC_DrawProgress( m_scPos, m_scSize, flProgress )) return;\n' % T, 'before'),
+         '\n\t%s if( PC_DrawProgress( m_scPos, m_scSize, flProgress, m_szCvarName )) return;\n' % T, 'before'),
     ], 'VGUI progress bar')
 
     cpath = os.path.join(root, 'menus', 'ConnectionProgress.cpp')
@@ -610,7 +610,7 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
 	%s
 	if( PC_Active( ))
 	{
-		int w = 440, h = ( m_iState == STATE_DOWNLOAD ) ? 180 : 120;
+		int w = 460, h = 160; // third row: status / download from the server (drawn by PC_DrawLoadingFrame)
 		SetRect( ( uiStatic.width - w ) / 2, ( 768 - h ) / 2, w, h );
 		pos.x += uiStatic.xOffset;
 		pos.y += uiStatic.yOffset;
@@ -621,12 +621,10 @@ if pcm_ok and os.path.exists(os.path.join(root, 'menus', 'PCScheme.h')):
 		commonProgress.SetRect( 18, 72, w - 140, 24 );
 		disconnectButton.szName = "Cancel";
 		disconnectButton.SetRect( w - 114, 70, 96, 28 );
-		if( m_iState == STATE_DOWNLOAD )
-		{
-			downloadText.SetRect( 18, 106, w - 36, 24 );
-			downloadProgress.SetRect( 18, 138, w - 140, 24 );
-			skipButton.SetRect( w - 114, 136, 96, 28 );
-		}
+		// the engine never reports downloads to the menu: the status row shows scr_download
+		downloadText.Hide();
+		downloadProgress.Hide();
+		skipButton.Hide();
 	}
 """ % T
                     pos = m.end() + line_start
@@ -665,6 +663,7 @@ void UI_PCLoading_Begin( void )
 	if( !PC_Active( )) return;
 	s_pcLoading = true;
 	s_pcLoadingStart = uiStatic.realTime;
+	PC_LoadingStart();
 	if( !s_pcLevelshots )
 	{
 		s_pcOldLevelshots = EngFuncs::GetCvarFloat( "allow_levelshots" );
@@ -676,6 +675,7 @@ void UI_PCLoading_Begin( void )
 void UI_PCLoading_End( void )
 {
 	s_pcLoading = false;
+	PC_LoadingStop();
 	if( s_pcKeyMenu )
 	{
 		s_pcKeyMenu = false;
