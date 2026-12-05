@@ -120,8 +120,7 @@ void CPCWindow::_Init( void )
 
 void CPCWindow::Layout( void )
 {
-	float user = EngFuncs::GetCvarFloat( "ui_pc_scale" );
-	if( user <= 0.1f ) user = 1.0f;
+	float user = PCWin_Scale(); // ui_pc_scale * ui_pc_winscale
 
 	k = ScreenHeight / ( m_dh + 140.0f ) * user;
 	float kw = ScreenWidth * 0.98f / m_dw;

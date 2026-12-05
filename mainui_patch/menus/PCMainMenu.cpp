@@ -373,7 +373,7 @@ void CMenuPCMain::OpenQuitDialog( void )
 void CMenuPCMain::Layout( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	HFont f = m_fMenu.Get( s.menuFont, s.menuTall );
+	HFont f = m_fMenu.GetPx( s.menuFont, (int)( (s.menuTall) * PCMain_Scale() + 0.5f ));
 	int fh = PC_FontH( f );
 	int lineH = (int)( fh * 1.62f );
 	int sepH = lineH / 2;
@@ -391,7 +391,7 @@ void CMenuPCMain::Layout( void )
 	if( last >= 0 && ( m_items[last].flags & PCF_SEPARATOR ))
 		total -= sepH;
 
-	float sc = PCScheme_Scale();
+	float sc = PCMain_Scale();
 	int x = (int)( 46 * sc );
 	int bottom = (int)( ScreenHeight - 70 * sc );
 	int y = bottom - total;
@@ -451,14 +451,14 @@ void CMenuPCMain::Draw( void )
 		}
 	}
 
-	HFont f = m_fMenu.Get( s.menuFont, s.menuTall );
+	HFont f = m_fMenu.GetPx( s.menuFont, (int)( (s.menuTall) * PCMain_Scale() + 0.5f ));
 	for( int i = 0; i < m_iNumItems; i++ )
 	{
 		if( m_rect[i][3] <= 0 ) continue;
 		unsigned int col = s.menuText;
 		if( i == m_iPressed ) col = s.accent;
 		else if( i == m_iHot && !m_bQuitDlg ) col = s.menuTextHot;
-		PC_Text( f, m_rect[i][0] + (int)( 10 * PCScheme_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
+		PC_Text( f, m_rect[i][0] + (int)( 10 * PCMain_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
 			PCM_Loc( m_items[i].label ), col, QM_LEFT, true );
 	}
 
@@ -475,18 +475,18 @@ void CMenuPCMain::DrawBehind( void )
 	}
 	const pcScheme_t &s = g_pcScheme;
 	Layout();
-	HFont f = m_fMenu.Get( s.menuFont, s.menuTall );
+	HFont f = m_fMenu.GetPx( s.menuFont, (int)( (s.menuTall) * PCMain_Scale() + 0.5f ));
 	for( int i = 0; i < m_iNumItems; i++ )
 	{
 		if( m_rect[i][3] <= 0 ) continue;
-		PC_Text( f, m_rect[i][0] + (int)( 10 * PCScheme_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
+		PC_Text( f, m_rect[i][0] + (int)( 10 * PCMain_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
 			PCM_Loc( m_items[i].label ), s.menuText, QM_LEFT, true );
 	}
 }
 
 void CMenuPCMain::DialogRects( int r[2][4], int win[4] ) const
 {
-	float sc = PCScheme_Scale();
+	float sc = PCMain_Scale();
 	int w = (int)( 330 * sc ), h = (int)( 130 * sc );
 	win[0] = ( (int)ScreenWidth - w ) / 2;
 	win[1] = ( (int)ScreenHeight - h ) / 2;
@@ -502,15 +502,15 @@ void CMenuPCMain::DialogRects( int r[2][4], int win[4] ) const
 void CMenuPCMain::DrawQuitDialog( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	float sc = PCScheme_Scale();
+	float sc = PCMain_Scale();
 
 	UI_FillRect( 0, 0, (int)ScreenWidth, (int)ScreenHeight, PackRGBA( 0, 0, 0, 90 ));
 
 	int r[2][4], win[4];
 	DialogRects( r, win );
 
-	HFont ft = m_fTitle.Get( s.titleFont, s.titleTall );
-	HFont fx = m_fText.Get( s.font, s.tall );
+	HFont ft = m_fTitle.GetPx( s.titleFont, (int)( (s.titleTall) * PCMain_Scale() + 0.5f ));
+	HFont fx = m_fText.GetPx( s.font, (int)( (s.tall) * PCMain_Scale() + 0.5f ));
 	int titleH = (int)( 26 * sc );
 
 	PC_Window( win[0], win[1], win[2], win[3], PCM_Loc( "#GameUI_QuitConfirmationTitle" ), ft, titleH );
@@ -654,6 +654,8 @@ static void PCMain_Precache( void )
 {
 	EngFuncs::CvarRegister( "ui_pcmenu", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_pc_scale", "1", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_pc_menuscale", "1", FCVAR_ARCHIVE ); // main menu size
+	EngFuncs::CvarRegister( "ui_pc_winscale", "1", FCVAR_ARCHIVE );  // window size
 	EngFuncs::CvarRegister( "ui_pc_advitem", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_pc_console", "1", FCVAR_ARCHIVE );
 	s_pPCMain = new CMenuPCMain();

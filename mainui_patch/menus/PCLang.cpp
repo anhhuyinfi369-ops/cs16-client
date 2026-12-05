@@ -575,6 +575,8 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Voice transmit volume", "Âm lượng nói" },
 	{ "White", "Trắng" },
 	{ "Language", "Ngôn ngữ" },
+	{ "Main menu size", "Cỡ menu chính" },
+	{ "Window size", "Cỡ cửa sổ" },
 	{ "Yellow", "Vàng" },
 	{ "Language (restart the game to apply)", "Ngôn ngữ (khởi động lại game để áp dụng)" },
 };

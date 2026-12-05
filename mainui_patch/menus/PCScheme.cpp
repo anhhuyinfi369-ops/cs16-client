@@ -301,6 +301,28 @@ void PCScheme_Load( bool force )
 		afile ? "resource/TrackerScheme.res" : "built-in", s_numPairs, s_numFonts );
 }
 
+// separate sizes: main menu (ui_pc_menuscale) and windows (ui_pc_winscale),
+// both on top of ui_pc_scale
+static float PCS_UserScale( const char *cvar )
+{
+	float v = EngFuncs::GetCvarFloat( cvar );
+	if( v <= 0.1f ) v = 1.0f;
+	if( v > 3.0f ) v = 3.0f;
+	return v;
+}
+
+float PCMain_Scale( void )
+{
+	return PCScheme_Scale() * PCS_UserScale( "ui_pc_menuscale" );
+}
+
+float PCWin_Scale( void )
+{
+	float user = EngFuncs::GetCvarFloat( "ui_pc_scale" );
+	if( user <= 0.1f ) user = 1.0f;
+	return user * PCS_UserScale( "ui_pc_winscale" );
+}
+
 float PCScheme_Scale( void )
 {
 	float user = EngFuncs::GetCvarFloat( "ui_pc_scale" );

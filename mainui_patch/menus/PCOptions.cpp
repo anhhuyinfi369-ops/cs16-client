@@ -705,6 +705,10 @@ void CMenuPCOptions::TabVideo( void )
 		SetCvarValue( "ui_adv_lang", lang ? 0.0f : 1.0f ); // Advanced Settings follows (0 = Vietnamese)
 		Message( 94, "Language", "Restart the game to apply changes", "OK" );
 	}
+
+	// sizes of the menu (also: ui_pc_menuscale / ui_pc_winscale in the console)
+	SliderCvar( 95, 360, 360, 300, "Main menu size", "ui_pc_menuscale", 0.6f, 2.0f, 0.05f, 2 );
+	SliderCvar( 96, 360, 412, 300, "Window size", "ui_pc_winscale", 0.6f, 1.6f, 0.05f, 2 );
 }
 
 void CMenuPCOptions::TabVoice( void )

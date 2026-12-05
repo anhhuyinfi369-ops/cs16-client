@@ -63,6 +63,8 @@ unsigned int PCScheme_GetColor( const char *key, unsigned int def );
 
 // screen scale: 1.0 on a 600 line screen, multiplied by ui_pc_scale
 float PCScheme_Scale( void );
+float PCMain_Scale( void );   // main menu size (ui_pc_scale * ui_pc_menuscale)
+float PCWin_Scale( void );    // window size factor (ui_pc_scale * ui_pc_winscale)
 
 // font handle helper: creates the font the first time and again when
 // the screen scale changes. face = name from the scheme (Verdana, Tahoma...)
