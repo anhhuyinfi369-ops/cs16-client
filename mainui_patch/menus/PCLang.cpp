@@ -577,6 +577,9 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Language", "Ngôn ngữ" },
 	{ "Main menu size", "Cỡ menu chính" },
 	{ "Window size", "Cỡ cửa sổ" },
+	{ "Downloading from the server:", "Đang tải dữ liệu từ máy chủ:" },
+	{ "Receiving data from the server", "Đang nhận dữ liệu từ máy chủ" },
+	{ "Waiting for the server", "Đang chờ máy chủ" },
 	{ "Yellow", "Vàng" },
 	{ "Language (restart the game to apply)", "Ngôn ngữ (khởi động lại game để áp dụng)" },
 };

@@ -12,6 +12,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "FontManager.h"
 #include "FontRenderer.h"
 #include "keydefs.h"
+#include "net_api.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -892,12 +893,54 @@ void PC_DrawTab( Point pos, Size sz, const char *name, HFont font, int chSize, b
 	UI_DrawString( font, x, y, w, h, name, col, chSize, QM_CENTER, ETF_NOSIZELIMIT | ETF_FORCECOL );
 }
 
-bool PC_DrawProgress( Point pos, Size sz, float progress )
+// ---- loading progress ----
+// The engine (FWGS) only resets scr_loading, it never moves it. So while a map
+// loads the bar is driven by time: it moves fast first, then slower and slower
+// (never past 95 percent) until the game starts; a real value is used when bigger.
+// Server downloads use scr_download (0..100 for the file being downloaded).
+static int s_iLoadStart = 0;
+
+void PC_LoadingStart( void )
+{
+	if( !s_iLoadStart )
+		s_iLoadStart = uiStatic.realTime ? uiStatic.realTime : 1;
+}
+
+void PC_LoadingStop( void )
+{
+	s_iLoadStart = 0;
+}
+
+static float PC_LoadingFraction( float real )
+{
+	if( !s_iLoadStart )
+		return real;
+	float t = ( uiStatic.realTime - s_iLoadStart ) * 0.001f;
+	if( t < 0.0f ) t = 0.0f;
+	float fake = 0.95f * ( 1.0f - expf( -t / 9.0f ));
+	return fake > real ? fake : real;
+}
+
+static bool PC_Connected( void )
+{
+	if( !EngFuncs::textfuncs.pNetAPI || !EngFuncs::textfuncs.pNetAPI->Status )
+		return false;
+	net_status_t st;
+	memset( &st, 0, sizeof( st ));
+	EngFuncs::textfuncs.pNetAPI->Status( &st );
+	return st.connected != 0;
+}
+
+bool PC_DrawProgress( Point pos, Size sz, float progress, const char *cvar )
 {
 	if( !PC_Active( ))
 		return false;
 	PCScheme_Load();
 	const pcScheme_t &s = g_pcScheme;
+
+	const bool loadingBar = cvar && !strcmp( cvar, "scr_loading" );
+	if( loadingBar )
+		progress = PC_LoadingFraction( progress );
 
 	if( progress < 0 ) progress = 0;
 	if( progress > 1 ) progress = 1;
@@ -914,7 +957,50 @@ bool PC_DrawProgress( Point pos, Size sz, float progress )
 	int filled = (int)( total * progress + 0.001f );
 	for( int i = 0; i < filled; i++ )
 		UI_FillRect( pos.x + pad + i * ( bw + gap ), pos.y + pad, bw, bh, s.accent );
+
+	// still working: a dim block runs over the empty part
+	if( loadingBar && s_iLoadStart && filled < total )
+	{
+		int left = total - filled;
+		int i = filled + ( uiStatic.realTime / 90 ) % left;
+		unsigned int c = ( s.accent & 0x00FFFFFF ) | 0x60000000;
+		UI_FillRect( pos.x + pad + i * ( bw + gap ), pos.y + pad, bw, bh, c );
+	}
 	return true;
+}
+
+// third row of the loading window: what is going on, with the download bar
+static pcFont_t s_fLoadStatus;
+static void PC_DrawLoadingStatus( int x, int y, int w, int h )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const float sx = uiStatic.scaleX, sy = uiStatic.scaleY;
+	HFont f = s_fLoadStatus.GetPx( s.font, (int)( 15 * sy + 0.5f ));
+
+	int tx = x + (int)( 18 * sx ), tw = w - (int)( 36 * sx );
+	int ty = y + (int)( 104 * sy ), th = (int)( 20 * sy );
+
+	char text[128];
+	const float dl = EngFuncs::GetCvarFloat( "scr_download" );
+	if( dl >= 0.0f )
+	{
+		snprintf( text, sizeof( text ), "%s %d%%", L( "Downloading from the server:" ), (int)dl );
+		PC_Text( f, tx, ty, tw, th, text, s.text, QM_LEFT );
+
+		Point bp; Size bs;
+		bp.x = tx; bp.y = y + (int)( 128 * sy );
+		bs.w = w - (int)( 140 * sx ); bs.h = (int)( 18 * sy );
+		PC_DrawProgress( bp, bs, dl / 100.0f, "scr_download" );
+	}
+	else
+	{
+		int secs = s_iLoadStart ? ( uiStatic.realTime - s_iLoadStart ) / 1000 : 0;
+		if( secs < 0 ) secs = 0;
+		const char *what = PC_Connected() ? L( "Receiving data from the server" ) : L( "Waiting for the server" );
+		static const char *dots[4] = { "", ".", "..", "..." };
+		snprintf( text, sizeof( text ), "%s%s  (%d s)", what, dots[( uiStatic.realTime / 400 ) % 4], secs );
+		PC_Text( f, tx, ty, tw, th, text, s.textDim, QM_LEFT );
+	}
 }
 
 void PC_DrawLoadingFrame( int x, int y, int w, int h, bool after )
@@ -939,4 +1025,6 @@ void PC_DrawLoadingFrame( int x, int y, int w, int h, bool after )
 	UI_FillRect( x + pad, iy, icon, icon, s.accent );
 	UI_DrawRectangleExt( x + pad, iy, icon, icon, s.borderDark, 1 );
 	PC_Text( ft, x + pad + icon + (int)( 6 * sc ), y, w - pad * 2 - icon, titleH, title, s.textBright, QM_LEFT );
+
+	PC_DrawLoadingStatus( x, y, w, h );
 }
