@@ -22,6 +22,9 @@
 #include "studio.h"
 #include "com_model.h"
 
+// uses models/texture/<name>.bmp|tga|png for textures of a model (CSBTE style models)
+void StudioCheckExternalTextures( struct model_s *mod, studiohdr_t *hdr );
+
 class CStudioModelRenderer
 {
 public:
