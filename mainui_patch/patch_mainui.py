@@ -691,6 +691,45 @@ void UI_PCLoading_End( void )
 			EngFuncs::CvarSetValue( "allow_levelshots", 0.0f );
 	}
 }
+// Cancel while the overlay is up: the menu is closed, so the window gets no input
+// the normal way. UI_KeyEvent / UI_MouseMove send it here.
+bool CMenuConnectionProgress::PCOverlayKey( int key, int down )
+{
+	bool cancel = false;
+	if( key == K_ESCAPE && down )
+		cancel = true;
+	else if( key == K_MOUSE1 && !down )
+	{
+		Point bp = disconnectButton.GetRenderPosition();
+		Size bs = disconnectButton.GetRenderSize();
+		int pad = 8; // a bit bigger for fingers
+		cancel = uiStatic.cursorX >= bp.x - pad && uiStatic.cursorX < bp.x + bs.w + pad
+			&& uiStatic.cursorY >= bp.y - pad && uiStatic.cursorY < bp.y + bs.h + pad;
+	}
+	if( !cancel )
+		return true; // eat the key: nothing else is open
+
+	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	UI_PCLoading_End();
+	m_iState = STATE_NONE;
+	EngFuncs::ClientCmd( true, "http_clear\\n" ); // stop HTTP downloads too
+	EngFuncs::ClientCmd( false, "disconnect\\n" );
+	UI_SetActiveMenu( true ); // back to the main menu
+	return true;
+}
+
+bool UI_PCLoading_Key( int key, int down )
+{
+	if( !s_pcLoading || uiStatic.menu.IsActive() || uiStatic.client.IsActive() || !menu_connectionprogress )
+		return false;
+	return menu_connectionprogress->PCOverlayKey( key, down );
+}
+
+bool UI_PCLoading_Active( void )
+{
+	return s_pcLoading && !uiStatic.menu.IsActive() && !uiStatic.client.IsActive();
+}
+
 bool UI_PCLoading_Update( void )
 {
 	if( !s_pcLoading )
@@ -740,6 +779,11 @@ bool UI_PCLoading_Update( void )
 }
 ''' % PCM
                 s = s[:m.end()] + helper + s[m.end():]
+                md = re.search(r'(class\s+CMenuConnectionProgress\b.*?)(void\s+HandleDisconnect\s*\(\s*(void)?\s*\)\s*;)', s, re.S)
+                if md:
+                    s = s[:md.end()] + '\n\tbool PCOverlayKey( int key, int down ); // %s' % PCM + s[md.end():]
+                else:
+                    print('WARNING: CMenuConnectionProgress class not found, Cancel in the overlay skipped')
                 for fn in ('Download', 'Precache', 'Connect', 'ChangeLevel', 'ParseServerInfo'):
                     mm = re.search(r'void\s+UI_ConnectionProgress_' + fn + r'\s*\([^)]*\)\s*(//[^\n]*)?\s*\{', s)
                     if mm:
@@ -783,13 +827,32 @@ bool UI_PCLoading_Update( void )
 
 	}''' % PCM
                 s = s[:ls] + watch + '\n\tif( UI_PCLoading_Update( )) return; // %s loading overlay' % PCM + s[ls:]
-                s = s[:m.start()] + 'bool UI_PCLoading_Update( void ); // %s\n' % PCM + s[m.start():]
+                s = s[:m.start()] + 'bool UI_PCLoading_Update( void ); // %s\nbool UI_PCLoading_Key( int key, int down );\nbool UI_PCLoading_Active( void );\n' % PCM + s[m.start():]
+                mm2 = re.search(r'void\s+UI_MouseMove\s*\([^)]*\)\s*\{.*?menuActive\s*=\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*;', s, re.S)
+                if mm2:
+                    s = s[:mm2.end()] + '''
+
+	// %s the loading window needs the finger position for its Cancel button
+	if( !clientActive && !menuActive && UI_PCLoading_Active( ))
+	{
+		uiStatic.cursorX = x;
+		uiStatic.cursorY = y;
+		return;
+	}''' % PCM + s[mm2.end():]
+                else:
+                    print('WARNING: UI_MouseMove not found, Cancel in the overlay may not work')
                 # NOTE: no "touch_setclientonly 0" when the menu closes or every second: touch
                 # menus made with cfg files (buy menu, settings...) use client only mode too
                 # keys / touches sent to the menu while nothing of it is open (stuck in KEY_MENU):
                 # give them back to the game, so the touch buttons and the console work again
                 mk = re.search(r'(menuActive\s*=\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*;)', s)
                 if mk:
+                    s = s[:mk.end()] + '''
+
+	// %s Cancel button of the loading window while the engine has closed the menu
+	if( UI_PCLoading_Key( key, down ))
+		return;''' % PCM + s[mk.end():]
+                    mk = re.search(r'(menuActive\s*=\s*uiStatic\.menu\.IsActive\s*\(\s*\)\s*;)', s)
                     s = s[:mk.end()] + '''
 
 	// %s nothing is open but the keys still come here: the game lost its keys
