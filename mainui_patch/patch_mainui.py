@@ -228,6 +228,13 @@ if not os.path.exists(adv_src):
 else:
     shutil.copyfile(adv_src, os.path.join(root, 'menus', 'AdvancedSettings.cpp'))
     print('copied: menus/AdvancedSettings.cpp')
+    # weapon preview of the CSO hands tab (used by AdvancedSettings.cpp)
+    hp_src = os.path.join(here, 'menus', 'PCHandPreview.cpp')
+    if os.path.exists(hp_src):
+        shutil.copyfile(hp_src, os.path.join(root, 'menus', 'PCHandPreview.cpp'))
+        print('copied: menus/PCHandPreview.cpp')
+    else:
+        print('WARNING: mainui_patch/menus/PCHandPreview.cpp not found, the build will fail')
 
     # a) button in the Configuration menu
     cfg_path = os.path.join(root, 'menus', 'Configuration.cpp')
