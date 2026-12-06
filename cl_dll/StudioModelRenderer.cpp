@@ -82,7 +82,8 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 
 // ---- external model textures (CSBTE style) ----
 // Some models (CSBTE, CSO ports) keep only a tiny placeholder in the .mdl and expect
-// the real picture in the game files. For every texture of a studio model we look for
+// the real picture in the game files. For every such texture ("#..." name or a tiny
+// placeholder of 64 pixels or less) of a studio model we look for
 //   models/texture/<texture name>.bmp|.tga|.png
 // and for names like "#256256hand" (# + width + height + name) also models/texture/hand.*
 // (a subfolder models/texture/<model name>/ is tried first).
@@ -176,6 +177,14 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 			continue;
 		}
 
+		// only textures that are meant to come from outside: "#..." names or tiny
+		// placeholders; normal textures are left alone (no file lookups for them)
+		if( t->name[0] != '#' && t->width * t->height > 64 )
+		{
+			t->name[63] = EXTTEX_MARK;
+			continue;
+		}
+
 		char base[64];
 		strncpy( base, t->name, sizeof( base ) - 1 );
 		base[sizeof( base ) - 1] = 0;
@@ -227,6 +236,96 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 	}
 }
 
+
+// Called while the map is still loading (InitHUD message, after the precache): checks the
+// textures of every precached studio model now, so taking out a weapon later doesn't stall.
+void StudioPreloadExternalTextures( void )
+{
+	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
+		return;
+
+	int models = 0;
+	for( int i = 1; i < 1024; i++ ) // the engine checks the range, NULL past the last one
+	{
+		model_t *mod = IEngineStudio.GetModelByIndex( i );
+		if( !mod || mod->type != mod_studio || !mod->name[0] )
+			continue;
+
+		studiohdr_t *hdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( mod );
+		if( !hdr )
+			continue;
+
+		StudioCheckExternalTextures( mod, hdr );
+		models++;
+	}
+
+	// hands of cl_viewhand as well
+	model_t *hand = g_StudioRenderer.StudioGetViewHandModel();
+	if( hand )
+		StudioCheckExternalTextures( hand, (studiohdr_t *)IEngineStudio.Mod_Extradata( hand ));
+
+	gEngfuncs.Con_DPrintf( "external textures: checked %d models\n", models );
+}
+
+// ---- male / female hands in view models (CSBTE / CSO style) ----
+// Such v_ models have a body part with "hand" in its name and two (or more) sub models,
+// e.g. "f_ak47_Male_hand_Low" and "f_p90_Female_hand_Low". The weapon code always sends
+// an even body value, so the first (male) one is drawn; cl_hand_female picks the hands.
+static cvar_t *s_pCvarHandFemale = NULL;
+
+static bool StrHasNoCase( const char *s, const char *sub )
+{
+	size_t n = strlen( sub );
+	for( ; *s; s++ )
+		if( !strnicmp( s, sub, n ))
+			return true;
+	return false;
+}
+
+static bool HandNameIsFemale( const char *name )
+{
+	return StrHasNoCase( name, "female" ) || StrHasNoCase( name, "girl" ) || StrHasNoCase( name, "woman" );
+}
+
+// body value with the hand sub model chosen by cl_hand_female (-1 = leave as the game sets it)
+static int StudioHandBody( studiohdr_t *hdr, int body )
+{
+	if( !s_pCvarHandFemale || s_pCvarHandFemale->value < 0.0f || !hdr )
+		return body;
+
+	const bool female = s_pCvarHandFemale->value != 0.0f;
+	mstudiobodyparts_t *parts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+
+	for( int i = 0; i < hdr->numbodyparts; i++ )
+	{
+		mstudiobodyparts_t *bp = &parts[i];
+		if( bp->nummodels < 2 || bp->base <= 0 || !StrHasNoCase( bp->name, "hand" ))
+			continue;
+
+		mstudiomodel_t *models = (mstudiomodel_t *)((byte *)hdr + bp->modelindex);
+		int femaleIdx = -1, maleIdx = -1;
+		for( int m = 0; m < bp->nummodels; m++ )
+		{
+			if( HandNameIsFemale( models[m].name ))
+			{
+				if( femaleIdx < 0 ) femaleIdx = m;
+			}
+			else if( maleIdx < 0 || StrHasNoCase( models[m].name, "male" ))
+			{
+				if( maleIdx < 0 || !StrHasNoCase( models[maleIdx].name, "male" ))
+					maleIdx = m;
+			}
+		}
+		if( femaleIdx < 0 ) femaleIdx = 1; // names don't say: second one is the female hands
+		if( maleIdx < 0 ) maleIdx = 0;
+
+		const int want = female ? femaleIdx : maleIdx;
+		const int cur = ( body / bp->base ) % bp->nummodels;
+		body += ( want - cur ) * bp->base;
+	}
+	return body;
+}
+
 void CStudioModelRenderer::Init(void)
 {
 	m_pCvarHiModels = IEngineStudio.GetCvar("cl_himodels");
@@ -236,6 +335,7 @@ void CStudioModelRenderer::Init(void)
 
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
+	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
 
 	static bool bViewHandCmds = false;
 
@@ -1461,7 +1561,14 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 
 		IEngineStudio.StudioSetRemapColors(m_nTopColor, m_nBottomColor);
 
+		// male / female hands of the view model (cl_hand_female)
+		const int iSaveBody = m_pCurrentEntity->curstate.body;
+		if( bIsViewModel )
+			m_pCurrentEntity->curstate.body = StudioHandBody( m_pStudioHeader, iSaveBody );
+
 		StudioRenderModel(dir);
+
+		m_pCurrentEntity->curstate.body = iSaveBody;
 
 		// hands go right after the weapon, while its bones are still cached
 		// and cl_righthand is still flipped for knives/shields

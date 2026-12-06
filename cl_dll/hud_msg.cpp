@@ -95,8 +95,13 @@ int CHud :: MsgFunc_ViewMode( const char *pszName, int iSize, void *pbuf )
 	return 1;
 }
 
+void StudioPreloadExternalTextures( void ); // StudioModelRenderer.cpp
+
 int CHud :: MsgFunc_InitHUD( const char *pszName, int iSize, void *pbuf )
 {
+	// the map is still loading here: get the models/texture/ pictures of all weapons now
+	StudioPreloadExternalTextures();
+
 	// prepare all hud data
 	HUDLIST *pList = m_pHudList;
 
