@@ -24,6 +24,8 @@
 
 // uses models/texture/<name>.bmp|tga|png for textures of a model (CSBTE style models)
 void StudioCheckExternalTextures( struct model_s *mod, studiohdr_t *hdr );
+// does the above for every precached model (called while the map loads)
+void StudioPreloadExternalTextures( void );
 
 class CStudioModelRenderer
 {
