@@ -87,6 +87,8 @@ CPCWindow::CPCWindow( const char *name, const char *title, float dw, float dh ) 
 	m_iDragStartX = m_iDragStartY = 0;
 	m_iDropId = -1;
 	m_pDropLabels = NULL;
+	m_iDropScroll = m_iDropDragY = m_iDropDragScroll = 0;
+	m_bDropDragging = m_bDropDragged = false;
 	m_iDropCount = m_iDropSel = 0;
 	m_iDropHot = -1;
 	m_iDropResultId = -1;
@@ -421,6 +423,15 @@ bool CPCWindow::Drop( int id, float fx, float fy, float fw, const char *label, c
 		m_iDropSel = sel;
 		m_iDropHot = -1;
 		m_dropBox[0] = x; m_dropBox[1] = y; m_dropBox[2] = w; m_dropBox[3] = h;
+		// long lists scroll: start with the current choice in the middle
+		{
+			int vis = DropVisibleRows();
+			int sc = sel - vis / 2;
+			if( sc > m_iDropCount - vis ) sc = m_iDropCount - vis;
+			if( sc < 0 ) sc = 0;
+			m_iDropScroll = sc;
+			m_bDropDragging = m_bDropDragged = false;
+		}
 		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
 	}
 	return changed;
@@ -715,16 +726,29 @@ void CPCWindow::DrawAll( void )
 	}
 }
 
+int CPCWindow::DropVisibleRows( void ) const
+{
+	int rh = U( 20 );
+	int fit = rh > 0 ? ( (int)ScreenHeight - U( 8 ) - 2 ) / rh : m_iDropCount;
+	if( fit < 3 ) fit = 3;
+	return m_iDropCount < fit ? m_iDropCount : fit;
+}
+
 void CPCWindow::DropListRect( int r[4] ) const
 {
 	int rh = U( 20 );
 	r[0] = m_dropBox[0];
 	r[2] = m_dropBox[2];
-	r[3] = m_iDropCount * rh + 2;
+	r[3] = DropVisibleRows() * rh + 2;
 	r[1] = m_dropBox[1] + m_dropBox[3];
 	if( r[1] + r[3] > ScreenHeight - U( 4 ))
 		r[1] = m_dropBox[1] - r[3];
-	if( r[1] < 0 ) r[1] = 0;
+	if( r[1] < 0 )
+	{
+		// fits neither below nor above the box: as high as needed, inside the screen
+		r[1] = (int)ScreenHeight - U( 4 ) - r[3];
+		if( r[1] < 0 ) r[1] = 0;
+	}
 }
 
 void CPCWindow::DrawOverlay( void )
@@ -740,31 +764,87 @@ void CPCWindow::DrawOverlay( void )
 		UI_FillRect( r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2, s.borderOuter );
 		PC_Box( r[0], r[1], r[2], r[3], s.bg, false );
 
-		if( in.down && InRect( r[0], r[1], r[2], r[3] ))
-			m_iDropHot = ( uiStatic.cursorY - r[1] - 1 ) / rh;
+		const int vis = DropVisibleRows();
+		const int maxScroll = m_iDropCount - vis > 0 ? m_iDropCount - vis : 0;
 
-		for( int i = 0; i < m_iDropCount; i++ )
+		// scrolling: drag with the finger / mouse, or the mouse wheel
+		if( maxScroll > 0 )
 		{
-			int y = r[1] + 1 + i * rh;
+			if( in.pressed && InRect( r[0], r[1], r[2], r[3] ))
+			{
+				m_bDropDragging = true;
+				m_bDropDragged = false;
+				m_iDropDragY = uiStatic.cursorY;
+				m_iDropDragScroll = m_iDropScroll;
+			}
+			if( m_bDropDragging && in.down )
+			{
+				int dy = uiStatic.cursorY - m_iDropDragY;
+				if( dy > U( 6 ) || dy < -U( 6 ))
+					m_bDropDragged = true;
+				if( m_bDropDragged && rh > 0 )
+					m_iDropScroll = m_iDropDragScroll - dy / rh;
+			}
+			if( s_wheel && InRect( r[0], r[1], r[2], r[3] ))
+			{
+				m_iDropScroll += s_wheel * 3;
+				s_wheel = 0;
+			}
+			if( m_iDropScroll > maxScroll ) m_iDropScroll = maxScroll;
+			if( m_iDropScroll < 0 ) m_iDropScroll = 0;
+		}
+		else m_iDropScroll = 0;
+
+		if( in.down && !m_bDropDragged && InRect( r[0], r[1], r[2], r[3] ))
+			m_iDropHot = m_iDropScroll + ( uiStatic.cursorY - r[1] - 1 ) / rh;
+		else if( m_bDropDragged )
+			m_iDropHot = -1;
+
+		for( int row = 0; row < vis; row++ )
+		{
+			int i = m_iDropScroll + row;
+			if( i >= m_iDropCount ) break;
+			int y = r[1] + 1 + row * rh;
 			bool hot = ( i == m_iDropHot ) || ( m_iDropHot < 0 && i == m_iDropSel );
 			if( hot ) UI_FillRect( r[0] + 1, y, r[2] - 2, rh, s.selBg );
-			PC_Text( f, r[0] + U( 6 ), y, r[2] - U( 8 ), rh, m_pDropLabels[i], hot ? s.selText : s.text, QM_LEFT );
+			PC_Text( f, r[0] + U( 6 ), y, r[2] - U( 14 ), rh, m_pDropLabels[i], hot ? s.selText : s.text, QM_LEFT );
+		}
+
+		// scroll bar
+		if( maxScroll > 0 )
+		{
+			int th = r[3] - 2, bh = th * vis / m_iDropCount;
+			if( bh < U( 12 )) bh = U( 12 );
+			int by = r[1] + 1 + ( th - bh ) * m_iDropScroll / maxScroll;
+			UI_FillRect( r[0] + r[2] - U( 5 ), r[1] + 1, U( 4 ), th, s.bgDark );
+			UI_FillRect( r[0] + r[2] - U( 5 ), by, U( 4 ), bh, s.text );
 		}
 
 		if( in.released )
 		{
-			if( in.rx >= r[0] && in.rx < r[0] + r[2] && in.ry >= r[1] && in.ry < r[1] + r[3] )
+			bool inside = in.rx >= r[0] && in.rx < r[0] + r[2] && in.ry >= r[1] && in.ry < r[1] + r[3];
+			if( m_bDropDragged )
 			{
-				int i = ( in.ry - r[1] - 1 ) / rh;
-				if( i >= 0 && i < m_iDropCount )
-				{
-					m_iDropResultId = m_iDropId;
-					m_iDropResult = i;
-					EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
-				}
+				// a scroll, not a choice: keep the list open
+				m_bDropDragging = m_bDropDragged = false;
+				in.released = false;
 			}
-			m_iDropId = -1;
-			in.released = false;
+			else
+			{
+				if( inside )
+				{
+					int i = m_iDropScroll + ( in.ry - r[1] - 1 ) / rh;
+					if( i >= 0 && i < m_iDropCount )
+					{
+						m_iDropResultId = m_iDropId;
+						m_iDropResult = i;
+						EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+					}
+				}
+				m_bDropDragging = false;
+				m_iDropId = -1;
+				in.released = false;
+			}
 		}
 	}
 

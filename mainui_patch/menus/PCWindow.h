@@ -26,7 +26,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 #define PCW_MAX_FIELDS 4
 #define PCW_MAX_SAVED  96
-#define PCW_MAX_DROP   64
+#define PCW_MAX_DROP   128
 
 class CPCWindow;
 
@@ -162,6 +162,10 @@ protected:
 	const char *m_dropLabels[PCW_MAX_DROP];
 	int m_iDropCount, m_iDropSel, m_iDropHot, m_iDropResultId, m_iDropResult;
 	int m_dropBox[4];
+	int m_iDropScroll;               // first row shown when the list is taller than the screen
+	int m_iDropDragY, m_iDropDragScroll;
+	bool m_bDropDragging, m_bDropDragged;
+	int DropVisibleRows( void ) const;
 	void DropListRect( int r[4] ) const;
 
 	// message box
