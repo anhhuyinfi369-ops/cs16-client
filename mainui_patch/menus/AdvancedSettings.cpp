@@ -581,6 +581,38 @@ static const advOpt_t s_optView[] = {
 	OPT_SLIDER( "cl_vm_sway_scale", "1", "Độ quán tính", "Sway strength", 0, 3, 0.1f, 1 ),
 };
 
+// ---- CSO hands (tattoos from models/texture/hands/, StudioModelRenderer.cpp in the client)
+static const advChoice_t s_handType[] = { { "Tay nam", "Male hands", "0" }, { "Tay nữ", "Female hands", "1" } };
+static const advChoice_t s_handTattoo[] = {
+	{ "Không xăm", "None", "0" },
+	{ "Tre (Bamboo)", "Bamboo", "1" },
+	{ "CSO World Championship", "CSO World Championship", "2" },
+	{ "Tuỳ chỉnh (Custom)", "Custom", "3" },
+	{ "Dione", "Dione", "4" },
+	{ "Rồng (Dragon)", "Dragon", "5" },
+	{ "Lửa (Flame)", "Flame", "6" },
+	{ "Gluttony", "Gluttony", "7" },
+	{ "Chữ 1 (Letters 1)", "Letters 1", "8" },
+	{ "Chữ 2 (Letters 2)", "Letters 2", "9" },
+	{ "Chữ 3 (Letters 3)", "Letters 3", "10" },
+	{ "Thợ máy điên (Mad Mechanic)", "Mad Mechanic", "11" },
+	{ "Neid and Zavist", "Neid and Zavist", "12" },
+	{ "Phobos", "Phobos", "13" },
+	{ "Lửa độc (Poison Fire)", "Poison Fire", "14" },
+	{ "Bọ cạp gỉ (Rusty Scorpion)", "Rusty Scorpion", "15" },
+	{ "Rắn (Snake)", "Snake", "16" },
+	{ "Tuyết (Snow)", "Snow", "17" },
+	{ "Hổ (Tiger)", "Tiger", "18" },
+};
+
+static const advOpt_t s_optHands[] = {
+	OPT_SEG( "cl_hand_female", "0", "Loại tay", "Hands", s_handType ),
+	OPT_SEG( "cl_hand_tattoo_m", "0", "Hình xăm tay nam", "Male hands tattoo", s_handTattoo ),
+	OPT_SEG( "cl_hand_tattoo_f", "0", "Hình xăm tay nữ", "Female hands tattoo", s_handTattoo ),
+};
+
+bool PC_DrawHandPreview( int x, int y, int w, int h ); // PCHandPreview.cpp
+
 // ---- shadows
 static const advChoice_t s_shType[] = { { "Tắt", "Off", "0" }, { "Tròn", "Round", "1" }, { "Theo hình", "Shape", "2" } };
 static const advChoice_t s_shSmooth[] = { { "Tắt", "Off", "0" }, { "Vừa", "Medium", "1" }, { "Mịn", "Smooth", "2" } };
@@ -649,6 +681,10 @@ static const advTab_t s_tabs[] = {
 	  "Bộ tay lấy từ models/hand/v_hand_N.mdl. Vị trí súng đổi theo trục của khẩu súng.",
 	  "Hands come from models/hand/v_hand_N.mdl. Offsets follow the weapon's own axes.",
 	  s_optView, ADV_COUNT( s_optView ) },
+	{ "Tay CSO", "CSO hands", "Tay nam / nữ và hình xăm của tay CSO", "Male / female CSO hands and their tattoos",
+	  "Dùng cho súng kiểu CSO / CSBTE có tay cso_highq_hand / cso_girl_hand. Ảnh xăm lấy từ models/texture/hands/.",
+	  "For CSO / CSBTE weapons with cso_highq_hand / cso_girl_hand hands. Tattoos come from models/texture/hands/.",
+	  s_optHands, ADV_COUNT( s_optHands ) },
 	{ "Bóng đổ", "Shadows", "Bóng nhân vật và khẩu súng in trên mặt đất", "Player and weapon shadows on the ground",
 	  "Các mục chỉ có tác dụng khi chọn kiểu \"Theo hình\". Máy yếu nên giảm độ chi tiết xuống 96.",
 	  "Rows below the type only work with \"Shape\" shadows. Lower the detail to 96 on slow devices.",
@@ -1800,6 +1836,10 @@ static void Adv_RegisterCvars( void )
 
 	Adv_RegisterKeep( "ui_adv_lang", "0" );
 	Adv_RegisterKeep( "ui_vietnamese", "0" ); // mainui language (Options -> Video)
+	Adv_RegisterKeep( "ui_hand_preview", "models/v_m4a1.mdl" ); // weapon shown in the CSO hands tab
+	Adv_RegisterKeep( "ui_hand_preview_fov", "60" );
+	Adv_RegisterKeep( "ui_hand_preview_pitch", "15" ); // look down
+	Adv_RegisterKeep( "ui_hand_preview_yaw", "20" );   // look left (the gun is on the left in the mdl)
 
 	// the Menu tab was removed, its cvars are still used by the menu
 	for( int i = 0; i < ADV_COUNT( s_optMenu ); i++ )
@@ -2049,6 +2089,20 @@ void CMenuPCAdvSettings::DrawContents( void )
 		}
 		DrawOpt( 100 + m_iTab * 50 + i, &opts[i], colX[col], y, colW );
 		y += h;
+	}
+
+	// CSO hands tab: weapon preview with the chosen hands / tattoo in the right column
+	if( tab.opts == s_optHands )
+	{
+		const float px = 388, py = 96, pw = 320, ph = 180;
+		PC_Box( X( px ) - 1, Y( py ) - 1, U( pw ) + 2, U( ph ) + 2, g_pcScheme.bgDark, true );
+		if( !PC_DrawHandPreview( X( px ), Y( py ), U( pw ), U( ph )))
+		{
+			char msg[192];
+			snprintf( msg, sizeof( msg ), T( "Không tìm thấy %s", "%s not found" ), EngFuncs::GetCvarString( "ui_hand_preview" ));
+			LabelWrap( px + 10, py + 70, pw - 20, 40, msg );
+		}
+		Label( px, py + ph + 6, T( "Xem trước (súng để tay trái như trong file mdl)", "Preview (as stored in the mdl, left handed)" ), false, pw );
 	}
 
 	// hint at the bottom of the page
