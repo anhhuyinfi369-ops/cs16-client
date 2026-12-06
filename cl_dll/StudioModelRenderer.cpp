@@ -306,8 +306,19 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK )
 		{
 			memset( t->name + EXTTEX_OFS_ORIG, 0, 64 - EXTTEX_OFS_ORIG );
-			// only "#..." names or tiny placeholders; colormaps keep their palette
-			if(( t->name[0] != '#' && t->width * t->height > 64 )
+			// only "#..." names, tiny placeholders and CSO hands kept inside the mdl
+			// (those get tattoos); colormaps keep their palette
+			bool inMdlHand = false;
+			if( t->name[0] != '#' && t->width * t->height > 64 )
+			{
+				char nb[64];
+				strncpy( nb, t->name, EXTTEX_OFS_ORIG );
+				nb[EXTTEX_OFS_ORIG] = 0;
+				char *nd = strrchr( nb, '.' );
+				if( nd ) *nd = 0;
+				inMdlHand = ExtTex_HandKind( nb ) != NULL;
+			}
+			if(( t->name[0] != '#' && t->width * t->height > 64 && !inMdlHand )
 				|| !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
 			{
 				t->name[EXTTEX_OFS_MARK] = (char)EXTTEX_MARK;
@@ -350,9 +361,16 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 			if( tat[0] )
 			{
 				char p[256];
-				if( codedW > 0 && codedH > 0 )
+				// size: coded in "#WWWHHH..." or, for hands inside the mdl, the texture's own
+				int sw = codedW, sh = codedH;
+				if( sw <= 0 || sh <= 0 )
 				{
-					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%dx%d", tat, hk->file, codedW, codedH );
+					sw = t->width;
+					sh = t->height;
+				}
+				if( sw > 64 && sh > 64 )
+				{
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%dx%d", tat, hk->file, sw, sh );
 					texnum = ExtTex_LoadAnyExt( p );
 				}
 				if( !texnum )
@@ -363,9 +381,10 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 			}
 		}
 
-		if( !texnum )
+		const bool hasOwnPicture = base[0] != '#' && t->width * t->height > 64;
+		if( !texnum && !hasOwnPicture )
 			texnum = ExtTex_Find( mdlbase, base );
-		if( !texnum && shortname != base )
+		if( !texnum && !hasOwnPicture && shortname != base )
 			texnum = ExtTex_Find( mdlbase, shortname );
 
 		if( texnum )
@@ -390,7 +409,8 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		}
 		else
 		{
-			gEngfuncs.Con_DPrintf( "external texture not found for %s (%s)\n", base, mdlbase );
+			if( !hasOwnPicture )
+				gEngfuncs.Con_DPrintf( "external texture not found for %s (%s)\n", base, mdlbase );
 			// nothing found: back to the texture inside the model
 			int orig;
 			memcpy( &orig, t->name + EXTTEX_OFS_ORIG, sizeof( int ));
