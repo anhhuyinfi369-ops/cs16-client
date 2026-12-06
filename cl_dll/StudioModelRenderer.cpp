@@ -79,6 +79,154 @@ static void Cmd_ViewHandNext(void) { g_StudioRenderer.ViewHandCycle( 1 ); }
 static void Cmd_ViewHandPrev(void) { g_StudioRenderer.ViewHandCycle( -1 ); }
 static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 
+
+// ---- external model textures (CSBTE style) ----
+// Some models (CSBTE, CSO ports) keep only a tiny placeholder in the .mdl and expect
+// the real picture in the game files. For every texture of a studio model we look for
+//   models/texture/<texture name>.bmp|.tga|.png
+// and for names like "#256256hand" (# + width + height + name) also models/texture/hand.*
+// (a subfolder models/texture/<model name>/ is tried first).
+// When found, the model uses that picture; the size coded in the name (or the picture's
+// own size for placeholders) is used for the texture coordinates.
+#define EXTTEX_DIR  "models/texture/"
+#define EXTTEX_MARK 0x7F // stored in the last byte of the texture name once it has been checked
+
+static cvar_t *s_pCvarExtTextures = NULL;
+
+static int ExtTex_Load( const char *mdlbase, const char *file )
+{
+	static const char *exts[] = { ".bmp", ".tga", ".png" };
+
+	for( size_t e = 0; e < 2 * sizeof( exts ) / sizeof( exts[0] ); e++ )
+	{
+		// first models/texture/<model name>/<file>, then models/texture/<file>
+		const size_t x = e % ( sizeof( exts ) / sizeof( exts[0] ));
+		const bool sub = e < sizeof( exts ) / sizeof( exts[0] );
+		char path[256];
+		if( sub )
+			snprintf( path, sizeof( path ), EXTTEX_DIR "%s/%s%s", mdlbase, file, exts[x] );
+		else
+			snprintf( path, sizeof( path ), EXTTEX_DIR "%s%s", file, exts[x] );
+
+		int len = 0;
+		byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+		if( !buf )
+			continue;
+
+		// own copy for every model: the engine frees a model's textures with the model
+		char name[300];
+		snprintf( name, sizeof( name ), "exttex/%s/%s%s", mdlbase, file, exts[x] );
+		int texnum = len > 0 ? gRenderAPI.GL_LoadTexture( name, buf, len, 0 ) : 0;
+		gEngfuncs.COM_FreeFile( buf );
+
+		if( texnum )
+		{
+			gEngfuncs.Con_DPrintf( "external texture %s for %s\n", path, mdlbase );
+			return texnum;
+		}
+	}
+	return 0;
+}
+
+void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
+{
+	if( !mod || !hdr || hdr->numtextures <= 0 || hdr->textureindex <= 0 )
+		return;
+
+	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
+		return;
+
+	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
+
+	// quick exit: every texture of this model was checked already
+	bool done = true;
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		if( ptex[i].name[63] != EXTTEX_MARK && strlen( ptex[i].name ) < 63 )
+		{
+			done = false;
+			break;
+		}
+	}
+	if( done )
+		return;
+
+	// model file name without folder and extension
+	char mdlbase[64];
+	{
+		const char *n = mod->name, *slash = strrchr( n, '/' );
+		if( slash ) n = slash + 1;
+		strncpy( mdlbase, n, sizeof( mdlbase ) - 1 );
+		mdlbase[sizeof( mdlbase ) - 1] = 0;
+		char *dot = strrchr( mdlbase, '.' );
+		if( dot ) *dot = 0;
+	}
+
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		mstudiotexture_t *t = &ptex[i];
+
+		if( t->name[63] == EXTTEX_MARK || strlen( t->name ) >= 63 )
+			continue;
+
+		// colormap (team colour) textures keep their palette, leave them alone
+		if( !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
+		{
+			t->name[63] = EXTTEX_MARK;
+			continue;
+		}
+
+		char base[64];
+		strncpy( base, t->name, sizeof( base ) - 1 );
+		base[sizeof( base ) - 1] = 0;
+		char *dot = strrchr( base, '.' );
+		if( dot ) *dot = 0;
+
+		// "#WWWHHHname": size coded in the name
+		int codedW = 0, codedH = 0;
+		const char *shortname = base;
+		if( base[0] == '#' && strlen( base ) > 7 )
+		{
+			bool digits = true;
+			for( int k = 1; k <= 6; k++ )
+				if( base[k] < '0' || base[k] > '9' ) digits = false;
+			if( digits )
+			{
+				codedW = ( base[1] - '0' ) * 100 + ( base[2] - '0' ) * 10 + ( base[3] - '0' );
+				codedH = ( base[4] - '0' ) * 100 + ( base[5] - '0' ) * 10 + ( base[6] - '0' );
+				shortname = base + 7;
+			}
+		}
+
+		int texnum = ExtTex_Load( mdlbase, base );
+		if( !texnum && shortname != base )
+			texnum = ExtTex_Load( mdlbase, shortname );
+
+		if( texnum )
+		{
+			t->index = texnum;
+
+			if( codedW > 0 && codedH > 0 )
+			{
+				t->width = codedW;
+				t->height = codedH;
+			}
+			else if( t->width * t->height <= 64 ) // placeholder: use the picture's size
+			{
+				int w = (int)gRenderAPI.RenderGetParm( PARM_TEX_SRC_WIDTH, texnum );
+				int h = (int)gRenderAPI.RenderGetParm( PARM_TEX_SRC_HEIGHT, texnum );
+				if( w > 0 && h > 0 )
+				{
+					t->width = w;
+					t->height = h;
+				}
+			}
+		}
+
+		t->name[63] = EXTTEX_MARK;
+	}
+}
+
 void CStudioModelRenderer::Init(void)
 {
 	m_pCvarHiModels = IEngineStudio.GetCvar("cl_himodels");
@@ -87,6 +235,7 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarShadows = CVAR_CREATE("cl_shadows", "1", FCVAR_ARCHIVE );
 
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
+	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 
 	static bool bViewHandCmds = false;
 
@@ -1151,6 +1300,8 @@ void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
 	if( !pHandHeader || pHandHeader->numbodyparts == 0 || pHandHeader->numseq == 0 || m_nCachedBones == 0 )
 		return;
 
+	StudioCheckExternalTextures( pHandModel, pHandHeader );
+
 	// Only draw hands on weapons that share the arm skeleton. Weapons that don't (for
 	// example the stock CS models, which already have their own arms) would get the
 	// hands posed at rest in the wrong place, so they are skipped.
@@ -1233,6 +1384,7 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 
 	m_pRenderModel = m_pCurrentEntity->model;
 	m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(m_pRenderModel);
+	StudioCheckExternalTextures(m_pRenderModel, m_pStudioHeader);
 
 	IEngineStudio.StudioSetHeader(m_pStudioHeader);
 	IEngineStudio.SetRenderModel(m_pRenderModel);
@@ -1488,6 +1640,7 @@ int CStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplayer)
 		return 0;
 
 	m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(m_pRenderModel);
+	StudioCheckExternalTextures(m_pRenderModel, m_pStudioHeader);
 
 	IEngineStudio.StudioSetHeader(m_pStudioHeader);
 	IEngineStudio.SetRenderModel(m_pRenderModel);
@@ -1601,6 +1754,7 @@ int CStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplayer)
 			model_t *pweaponmodel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
 
 			m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(pweaponmodel);
+			StudioCheckExternalTextures(pweaponmodel, m_pStudioHeader);
 			IEngineStudio.StudioSetHeader(m_pStudioHeader);
 
 			StudioMergeBones(pweaponmodel);

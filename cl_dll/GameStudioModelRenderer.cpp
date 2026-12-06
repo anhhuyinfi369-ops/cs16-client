@@ -882,6 +882,7 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 
 	if( !m_pStudioHeader )
 		return 0;
+	StudioCheckExternalTextures(m_pRenderModel, m_pStudioHeader);
 
 	IEngineStudio.StudioSetHeader(m_pStudioHeader);
 	IEngineStudio.SetRenderModel(m_pRenderModel);
@@ -1010,6 +1011,7 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 			m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(pweaponmodel);
 			if( !m_pStudioHeader )
 				return 0;
+			StudioCheckExternalTextures(pweaponmodel, m_pStudioHeader);
 
 			IEngineStudio.StudioSetHeader(m_pStudioHeader);
 
