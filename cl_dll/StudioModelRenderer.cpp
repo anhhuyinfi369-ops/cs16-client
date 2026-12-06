@@ -91,8 +91,9 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 // texture coordinates.
 //
 // CSO hands with tattoos: textures named cso_highq_hand_512, cso_highq_hand__long_512,
-// cso_girl_hand and cso_girl_hand_long can be replaced by
+// cso_girl_hand, cso_girl_hand_long and the old "hand" can be replaced by
 //   models/texture/hands/<tattoo>_<Man|Girl>_<Short|Long>_<W>x<H>.bmp
+//   models/texture/hands/<tattoo>_Hand_<W>x<H>.bmp (old hand)
 // chosen with cl_hand_tattoo_m (male hands) and cl_hand_tattoo_f (female hands), which hold
 // the <tattoo> file name (the menu lists them from models/texture/hands/list.txt).
 //
@@ -115,12 +116,13 @@ static char s_szLastTattooM[64] = "\x01", s_szLastTattooF[64] = "\x01"; // "\x01
 static bool s_bExtPreloadPending = false;
 void StudioPreloadExternalTextures( void );
 
-struct handKind_t { const char *texname; const char *file; bool female; };
+struct handKind_t { const char *texname; const char *file; bool female; const char *fallback; };
 static const handKind_t s_handKinds[] = {
-	{ "cso_highq_hand_512",       "Man_Short",  false },
-	{ "cso_highq_hand__long_512", "Man_Long",   false },
-	{ "cso_girl_hand",            "Girl_Short", true },
-	{ "cso_girl_hand_long",       "Girl_Long",  true },
+	{ "cso_highq_hand_512",       "Man_Short",  false, "512x512" },
+	{ "cso_highq_hand__long_512", "Man_Long",   false, "512x512" },
+	{ "cso_girl_hand",            "Girl_Short", true,  "512x512" },
+	{ "cso_girl_hand_long",       "Girl_Long",  true,  "512x512" },
+	{ "hand",                     "Hand",       false, "256x256" }, // old CS male hand (#256256hand ...)
 };
 
 // which CSO hand a texture is, from words in its name (cso_highq_hand_512,
@@ -138,12 +140,14 @@ static const handKind_t *ExtTex_HandKind( const char *name )
 {
 	if( !ExtTex_Has( name, "hand" ))
 		return NULL;
+	if( !stricmp( name, "hand" ))
+		return &s_handKinds[4]; // the old 256 hand with the black leather gloves
 	const bool isLong = ExtTex_Has( name, "long" );
 	if( ExtTex_Has( name, "girl" ) || ExtTex_Has( name, "female" ) || ExtTex_Has( name, "woman" ))
 		return &s_handKinds[isLong ? 3 : 2];
 	if( ExtTex_Has( name, "highq" ) || ExtTex_Has( name, "man" ) || ExtTex_Has( name, "male" ))
 		return &s_handKinds[isLong ? 1 : 0];
-	return NULL; // the old 256 "hand" has another layout: no tattoo pictures for it
+	return NULL;
 }
 
 // shared pictures we loaded; checked on every map because the engine frees a model's
@@ -375,7 +379,7 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 				}
 				if( !texnum )
 				{
-					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_512x512", tat, hk->file );
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%s", tat, hk->file, hk->fallback );
 					texnum = ExtTex_LoadAnyExt( p );
 				}
 			}
