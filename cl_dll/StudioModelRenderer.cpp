@@ -84,49 +84,147 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 // Some models (CSBTE, CSO ports) keep only a tiny placeholder in the .mdl and expect
 // the real picture in the game files. For every such texture ("#..." name or a tiny
 // placeholder of 64 pixels or less) of a studio model we look for
+//   models/texture/<model name>/<texture name>.bmp|.tga|.png
 //   models/texture/<texture name>.bmp|.tga|.png
-// and for names like "#256256hand" (# + width + height + name) also models/texture/hand.*
-// (a subfolder models/texture/<model name>/ is tried first).
-// When found, the model uses that picture; the size coded in the name (or the picture's
-// own size for placeholders) is used for the texture coordinates.
-#define EXTTEX_DIR  "models/texture/"
-#define EXTTEX_MARK 0x7F // stored in the last byte of the texture name once it has been checked
+// and for names like "#256256hand" (# + width + height + name) also the short name (hand).
+// The size coded in the name (or the picture's own size for placeholders) is used for the
+// texture coordinates.
+//
+// CSO hands with tattoos: textures named cso_highq_hand_512, cso_highq_hand__long_512,
+// cso_girl_hand and cso_girl_hand_long can be replaced by
+//   models/texture/hands/<tattoo>_<Man|Girl>_<Short|Long>_<W>x<H>.bmp
+// chosen with cl_hand_tattoo_m (male hands) and cl_hand_tattoo_f (female hands).
+//
+// Pictures are loaded once and shared by every model that uses them.
+// State kept in the unused end of the texture name:
+//   name[56..59] engine texture of the placeholder, name[61] 'E' = external texture,
+//   name[62] generation it was set up for, name[63] EXTTEX_MARK once checked.
+#define EXTTEX_DIR      "models/texture/"
+#define EXTTEX_MARK     0x7F
+#define EXTTEX_OFS_ORIG 56
+#define EXTTEX_OFS_KIND 61
+#define EXTTEX_OFS_GEN  62
+#define EXTTEX_OFS_MARK 63
 
 static cvar_t *s_pCvarExtTextures = NULL;
+static cvar_t *s_pCvarTattooM = NULL;
+static cvar_t *s_pCvarTattooF = NULL;
+static unsigned char s_extGen = 1; // bumped when a tattoo changes or a shared picture was freed
+static int s_lastTattooM = -1000, s_lastTattooF = -1000;
+static bool s_bExtPreloadPending = false;
+void StudioPreloadExternalTextures( void );
 
-static int ExtTex_Load( const char *mdlbase, const char *file )
+// tattoo names, index = value of cl_hand_tattoo_m / cl_hand_tattoo_f (0 = none)
+static const char *s_szTattoos[] = {
+	"", "Bamboo", "CSO_World_Championship", "Custom", "Dione", "Dragon", "Flame", "Gluttony",
+	"Letters_1", "Letters_2", "Letters_3", "Mad_Mechanic", "Neid_and_Zavist", "Phobos",
+	"Poison_Fire", "Rusty_Scorpion", "Snake", "Snow", "Tiger"
+};
+#define NUM_TATTOOS ( (int)( sizeof( s_szTattoos ) / sizeof( s_szTattoos[0] )))
+
+struct handKind_t { const char *texname; const char *file; bool female; };
+static const handKind_t s_handKinds[] = {
+	{ "cso_highq_hand_512",       "Man_Short",  false },
+	{ "cso_highq_hand__long_512", "Man_Long",   false },
+	{ "cso_girl_hand",            "Girl_Short", true },
+	{ "cso_girl_hand_long",       "Girl_Long",  true },
+};
+
+// shared pictures we loaded; checked on every map because the engine frees a model's
+// textures together with the model, and another model may still use the same picture
+struct extLoaded_t { char name[128]; int texnum; };
+#define EXTTEX_MAX_LOADED 512
+static extLoaded_t s_extLoaded[EXTTEX_MAX_LOADED];
+static int s_numExtLoaded = 0;
+
+static int ExtTex_LoadFile( const char *path )
 {
-	static const char *exts[] = { ".bmp", ".tga", ".png" };
+	char name[160];
+	snprintf( name, sizeof( name ), "exttex/%s", path );
 
-	for( size_t e = 0; e < 2 * sizeof( exts ) / sizeof( exts[0] ); e++ )
+	int texnum = gRenderAPI.GL_FindTexture( name );
+	if( texnum )
+		return texnum;
+
+	int len = 0;
+	byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+	if( !buf )
+		return 0;
+
+	texnum = len > 0 ? gRenderAPI.GL_LoadTexture( name, buf, len, 0 ) : 0;
+	gEngfuncs.COM_FreeFile( buf );
+
+	if( texnum )
 	{
-		// first models/texture/<model name>/<file>, then models/texture/<file>
-		const size_t x = e % ( sizeof( exts ) / sizeof( exts[0] ));
-		const bool sub = e < sizeof( exts ) / sizeof( exts[0] );
-		char path[256];
-		if( sub )
-			snprintf( path, sizeof( path ), EXTTEX_DIR "%s/%s%s", mdlbase, file, exts[x] );
-		else
-			snprintf( path, sizeof( path ), EXTTEX_DIR "%s%s", file, exts[x] );
-
-		int len = 0;
-		byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
-		if( !buf )
-			continue;
-
-		// own copy for every model: the engine frees a model's textures with the model
-		char name[300];
-		snprintf( name, sizeof( name ), "exttex/%s/%s%s", mdlbase, file, exts[x] );
-		int texnum = len > 0 ? gRenderAPI.GL_LoadTexture( name, buf, len, 0 ) : 0;
-		gEngfuncs.COM_FreeFile( buf );
-
-		if( texnum )
+		gEngfuncs.Con_DPrintf( "external texture %s\n", path );
+		if( s_numExtLoaded < EXTTEX_MAX_LOADED )
 		{
-			gEngfuncs.Con_DPrintf( "external texture %s for %s\n", path, mdlbase );
-			return texnum;
+			strncpy( s_extLoaded[s_numExtLoaded].name, name, sizeof( s_extLoaded[0].name ) - 1 );
+			s_extLoaded[s_numExtLoaded].name[sizeof( s_extLoaded[0].name ) - 1] = 0;
+			s_extLoaded[s_numExtLoaded].texnum = texnum;
+			s_numExtLoaded++;
 		}
 	}
+	return texnum;
+}
+
+static int ExtTex_LoadAnyExt( const char *pathNoExt )
+{
+	static const char *exts[] = { ".bmp", ".tga", ".png" };
+	for( size_t e = 0; e < sizeof( exts ) / sizeof( exts[0] ); e++ )
+	{
+		char path[256];
+		snprintf( path, sizeof( path ), "%s%s", pathNoExt, exts[e] );
+		int texnum = ExtTex_LoadFile( path );
+		if( texnum )
+			return texnum;
+	}
 	return 0;
+}
+
+static int ExtTex_Find( const char *mdlbase, const char *file )
+{
+	char p[256];
+	snprintf( p, sizeof( p ), EXTTEX_DIR "%s/%s", mdlbase, file );
+	int texnum = ExtTex_LoadAnyExt( p );
+	if( texnum )
+		return texnum;
+	snprintf( p, sizeof( p ), EXTTEX_DIR "%s", file );
+	return ExtTex_LoadAnyExt( p );
+}
+
+static void ExtTex_NewGeneration( void )
+{
+	s_extGen++;
+	if( s_extGen == 0 ) s_extGen = 1;
+}
+
+static int ExtTex_CvarIndex( cvar_t *cv )
+{
+	int i = cv ? (int)cv->value : 0;
+	return ( i < 0 || i >= NUM_TATTOOS ) ? 0 : i;
+}
+
+static void ExtTex_CheckTattooCvars( void )
+{
+	int m = ExtTex_CvarIndex( s_pCvarTattooM ), f = ExtTex_CvarIndex( s_pCvarTattooF );
+	if( m != s_lastTattooM || f != s_lastTattooF )
+	{
+		if( s_lastTattooM != -1000 )
+		{
+			ExtTex_NewGeneration(); // set the hands up again with the new tattoo
+			s_bExtPreloadPending = true; // for every weapon at once, not when each is taken out
+		}
+		s_lastTattooM = m;
+		s_lastTattooF = f;
+	}
+}
+
+static inline bool ExtTex_NeedsWork( const mstudiotexture_t *t )
+{
+	if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK )
+		return strlen( t->name ) < EXTTEX_OFS_ORIG; // long names are never handled
+	return t->name[EXTTEX_OFS_KIND] == 'E' && (unsigned char)t->name[EXTTEX_OFS_GEN] != s_extGen;
 }
 
 void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
@@ -137,19 +235,20 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
 		return;
 
+	ExtTex_CheckTattooCvars();
+	if( s_bExtPreloadPending )
+	{
+		s_bExtPreloadPending = false;
+		StudioPreloadExternalTextures();
+	}
+
 	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
 
-	// quick exit: every texture of this model was checked already
-	bool done = true;
-	for( int i = 0; i < hdr->numtextures; i++ )
-	{
-		if( ptex[i].name[63] != EXTTEX_MARK && strlen( ptex[i].name ) < 63 )
-		{
-			done = false;
-			break;
-		}
-	}
-	if( done )
+	// quick exit: nothing to do for this model
+	bool work = false;
+	for( int i = 0; i < hdr->numtextures && !work; i++ )
+		work = ExtTex_NeedsWork( &ptex[i] );
+	if( !work )
 		return;
 
 	// model file name without folder and extension
@@ -167,27 +266,27 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 	{
 		mstudiotexture_t *t = &ptex[i];
 
-		if( t->name[63] == EXTTEX_MARK || strlen( t->name ) >= 63 )
+		if( !ExtTex_NeedsWork( t ))
 			continue;
 
-		// colormap (team colour) textures keep their palette, leave them alone
-		if( !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
+		// first look at this texture: is it one that comes from outside?
+		if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK )
 		{
-			t->name[63] = EXTTEX_MARK;
-			continue;
-		}
-
-		// only textures that are meant to come from outside: "#..." names or tiny
-		// placeholders; normal textures are left alone (no file lookups for them)
-		if( t->name[0] != '#' && t->width * t->height > 64 )
-		{
-			t->name[63] = EXTTEX_MARK;
-			continue;
+			memset( t->name + EXTTEX_OFS_ORIG, 0, 64 - EXTTEX_OFS_ORIG );
+			// only "#..." names or tiny placeholders; colormaps keep their palette
+			if(( t->name[0] != '#' && t->width * t->height > 64 )
+				|| !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
+			{
+				t->name[EXTTEX_OFS_MARK] = (char)EXTTEX_MARK;
+				continue;
+			}
+			memcpy( t->name + EXTTEX_OFS_ORIG, &t->index, sizeof( int ));
+			t->name[EXTTEX_OFS_KIND] = 'E';
 		}
 
 		char base[64];
-		strncpy( base, t->name, sizeof( base ) - 1 );
-		base[sizeof( base ) - 1] = 0;
+		strncpy( base, t->name, EXTTEX_OFS_ORIG );
+		base[EXTTEX_OFS_ORIG] = 0;
 		char *dot = strrchr( base, '.' );
 		if( dot ) *dot = 0;
 
@@ -207,9 +306,30 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 			}
 		}
 
-		int texnum = ExtTex_Load( mdlbase, base );
+		int texnum = 0;
+
+		// CSO hands: tattoo picture of the right size
+		if( codedW > 0 && codedH > 0 )
+		{
+			for( size_t k = 0; k < sizeof( s_handKinds ) / sizeof( s_handKinds[0] ); k++ )
+			{
+				if( stricmp( shortname, s_handKinds[k].texname ))
+					continue;
+				int tat = ExtTex_CvarIndex( s_handKinds[k].female ? s_pCvarTattooF : s_pCvarTattooM );
+				if( tat > 0 )
+				{
+					char p[256];
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%dx%d", s_szTattoos[tat], s_handKinds[k].file, codedW, codedH );
+					texnum = ExtTex_LoadAnyExt( p );
+				}
+				break;
+			}
+		}
+
+		if( !texnum )
+			texnum = ExtTex_Find( mdlbase, base );
 		if( !texnum && shortname != base )
-			texnum = ExtTex_Load( mdlbase, shortname );
+			texnum = ExtTex_Find( mdlbase, shortname );
 
 		if( texnum )
 		{
@@ -231,11 +351,19 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 				}
 			}
 		}
+		else
+		{
+			// nothing found: back to the texture inside the model
+			int orig;
+			memcpy( &orig, t->name + EXTTEX_OFS_ORIG, sizeof( int ));
+			if( orig )
+				t->index = orig;
+		}
 
-		t->name[63] = EXTTEX_MARK;
+		t->name[EXTTEX_OFS_GEN] = (char)s_extGen;
+		t->name[EXTTEX_OFS_MARK] = (char)EXTTEX_MARK;
 	}
 }
-
 
 // Called while the map is still loading (InitHUD message, after the precache): checks the
 // textures of every precached studio model now, so taking out a weapon later doesn't stall.
@@ -243,6 +371,17 @@ void StudioPreloadExternalTextures( void )
 {
 	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
 		return;
+
+	// a shared picture freed together with an unloaded model: set everything up again
+	bool lost = false;
+	for( int i = 0; i < s_numExtLoaded; i++ )
+		if( gRenderAPI.GL_FindTexture( s_extLoaded[i].name ) != s_extLoaded[i].texnum )
+			lost = true;
+	if( lost )
+	{
+		s_numExtLoaded = 0;
+		ExtTex_NewGeneration();
+	}
 
 	int models = 0;
 	for( int i = 1; i < 1024; i++ ) // the engine checks the range, NULL past the last one
@@ -336,6 +475,8 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
+	s_pCvarTattooM = CVAR_CREATE("cl_hand_tattoo_m", "0", FCVAR_ARCHIVE ); // tattoo of CSO male hands (0 = none)
+	s_pCvarTattooF = CVAR_CREATE("cl_hand_tattoo_f", "0", FCVAR_ARCHIVE ); // tattoo of CSO female hands (0 = none)
 
 	static bool bViewHandCmds = false;
 
