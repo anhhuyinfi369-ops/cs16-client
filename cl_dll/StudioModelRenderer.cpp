@@ -93,7 +93,8 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 // CSO hands with tattoos: textures named cso_highq_hand_512, cso_highq_hand__long_512,
 // cso_girl_hand and cso_girl_hand_long can be replaced by
 //   models/texture/hands/<tattoo>_<Man|Girl>_<Short|Long>_<W>x<H>.bmp
-// chosen with cl_hand_tattoo_m (male hands) and cl_hand_tattoo_f (female hands).
+// chosen with cl_hand_tattoo_m (male hands) and cl_hand_tattoo_f (female hands), which hold
+// the <tattoo> file name (the menu lists them from models/texture/hands/list.txt).
 //
 // Pictures are loaded once and shared by every model that uses them.
 // State kept in the unused end of the texture name:
@@ -110,17 +111,9 @@ static cvar_t *s_pCvarExtTextures = NULL;
 static cvar_t *s_pCvarTattooM = NULL;
 static cvar_t *s_pCvarTattooF = NULL;
 static unsigned char s_extGen = 1; // bumped when a tattoo changes or a shared picture was freed
-static int s_lastTattooM = -1000, s_lastTattooF = -1000;
+static char s_szLastTattooM[64] = "\x01", s_szLastTattooF[64] = "\x01"; // "\x01" = not read yet
 static bool s_bExtPreloadPending = false;
 void StudioPreloadExternalTextures( void );
-
-// tattoo names, index = value of cl_hand_tattoo_m / cl_hand_tattoo_f (0 = none)
-static const char *s_szTattoos[] = {
-	"", "Bamboo", "CSO_World_Championship", "Custom", "Dione", "Dragon", "Flame", "Gluttony",
-	"Letters_1", "Letters_2", "Letters_3", "Mad_Mechanic", "Neid_and_Zavist", "Phobos",
-	"Poison_Fire", "Rusty_Scorpion", "Snake", "Snow", "Tiger"
-};
-#define NUM_TATTOOS ( (int)( sizeof( s_szTattoos ) / sizeof( s_szTattoos[0] )))
 
 struct handKind_t { const char *texname; const char *file; bool female; };
 static const handKind_t s_handKinds[] = {
@@ -129,6 +122,29 @@ static const handKind_t s_handKinds[] = {
 	{ "cso_girl_hand",            "Girl_Short", true },
 	{ "cso_girl_hand_long",       "Girl_Long",  true },
 };
+
+// which CSO hand a texture is, from words in its name (cso_highq_hand_512,
+// cso_highq_hand__long_512, cso_girl_hand, cso_girl_hand_long and spellings close to them)
+static bool ExtTex_Has( const char *s, const char *sub )
+{
+	size_t n = strlen( sub );
+	for( ; *s; s++ )
+		if( !strnicmp( s, sub, n ))
+			return true;
+	return false;
+}
+
+static const handKind_t *ExtTex_HandKind( const char *name )
+{
+	if( !ExtTex_Has( name, "hand" ))
+		return NULL;
+	const bool isLong = ExtTex_Has( name, "long" );
+	if( ExtTex_Has( name, "girl" ) || ExtTex_Has( name, "female" ) || ExtTex_Has( name, "woman" ))
+		return &s_handKinds[isLong ? 3 : 2];
+	if( ExtTex_Has( name, "highq" ) || ExtTex_Has( name, "man" ) || ExtTex_Has( name, "male" ))
+		return &s_handKinds[isLong ? 1 : 0];
+	return NULL; // the old 256 "hand" has another layout: no tattoo pictures for it
+}
 
 // shared pictures we loaded; checked on every map because the engine frees a model's
 // textures together with the model, and another model may still use the same picture
@@ -199,24 +215,41 @@ static void ExtTex_NewGeneration( void )
 	if( s_extGen == 0 ) s_extGen = 1;
 }
 
-static int ExtTex_CvarIndex( cvar_t *cv )
+// tattoo file name from a cvar ("" / "0" / bad characters = no tattoo)
+static void ExtTex_TattooName( cvar_t *cv, char *out, size_t size )
 {
-	int i = cv ? (int)cv->value : 0;
-	return ( i < 0 || i >= NUM_TATTOOS ) ? 0 : i;
+	out[0] = 0;
+	const char *v = cv ? cv->string : NULL;
+	if( !v || !v[0] || !strcmp( v, "0" ))
+		return;
+	size_t k = 0;
+	for( const char *c = v; *c && k < size - 1; c++ )
+	{
+		if(( *c >= 'a' && *c <= 'z' ) || ( *c >= 'A' && *c <= 'Z' ) || ( *c >= '0' && *c <= '9' ) || *c == '_' || *c == '-' )
+			out[k++] = *c;
+		else
+		{
+			k = 0; // no folders or odd names
+			break;
+		}
+	}
+	out[k] = 0;
 }
 
 static void ExtTex_CheckTattooCvars( void )
 {
-	int m = ExtTex_CvarIndex( s_pCvarTattooM ), f = ExtTex_CvarIndex( s_pCvarTattooF );
-	if( m != s_lastTattooM || f != s_lastTattooF )
+	char m[64], f[64];
+	ExtTex_TattooName( s_pCvarTattooM, m, sizeof( m ));
+	ExtTex_TattooName( s_pCvarTattooF, f, sizeof( f ));
+	if( strcmp( m, s_szLastTattooM ) || strcmp( f, s_szLastTattooF ))
 	{
-		if( s_lastTattooM != -1000 )
+		if( s_szLastTattooM[0] != '\x01' )
 		{
 			ExtTex_NewGeneration(); // set the hands up again with the new tattoo
 			s_bExtPreloadPending = true; // for every weapon at once, not when each is taken out
 		}
-		s_lastTattooM = m;
-		s_lastTattooF = f;
+		strcpy( s_szLastTattooM, m );
+		strcpy( s_szLastTattooF, f );
 	}
 }
 
@@ -308,21 +341,25 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 
 		int texnum = 0;
 
-		// CSO hands: tattoo picture of the right size
-		if( codedW > 0 && codedH > 0 )
+		// CSO hands: tattoo picture of the right size (512x512 when that size is missing)
+		const handKind_t *hk = ExtTex_HandKind( shortname );
+		if( hk )
 		{
-			for( size_t k = 0; k < sizeof( s_handKinds ) / sizeof( s_handKinds[0] ); k++ )
+			char tat[64];
+			ExtTex_TattooName( hk->female ? s_pCvarTattooF : s_pCvarTattooM, tat, sizeof( tat ));
+			if( tat[0] )
 			{
-				if( stricmp( shortname, s_handKinds[k].texname ))
-					continue;
-				int tat = ExtTex_CvarIndex( s_handKinds[k].female ? s_pCvarTattooF : s_pCvarTattooM );
-				if( tat > 0 )
+				char p[256];
+				if( codedW > 0 && codedH > 0 )
 				{
-					char p[256];
-					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%dx%d", s_szTattoos[tat], s_handKinds[k].file, codedW, codedH );
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%dx%d", tat, hk->file, codedW, codedH );
 					texnum = ExtTex_LoadAnyExt( p );
 				}
-				break;
+				if( !texnum )
+				{
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_512x512", tat, hk->file );
+					texnum = ExtTex_LoadAnyExt( p );
+				}
 			}
 		}
 
@@ -353,6 +390,7 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		}
 		else
 		{
+			gEngfuncs.Con_DPrintf( "external texture not found for %s (%s)\n", base, mdlbase );
 			// nothing found: back to the texture inside the model
 			int orig;
 			memcpy( &orig, t->name + EXTTEX_OFS_ORIG, sizeof( int ));
@@ -465,6 +503,33 @@ static int StudioHandBody( studiohdr_t *hdr, int body )
 	return body;
 }
 
+// console: hand_texinfo -- textures of the weapon in your hands and what was used for them
+static void Cmd_HandTexInfo( void )
+{
+	cl_entity_t *vm = gEngfuncs.GetViewModel();
+	model_t *mod = vm ? vm->model : NULL;
+	studiohdr_t *hdr = mod ? (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ) : NULL;
+	if( !hdr || hdr->numtextures <= 0 )
+	{
+		gEngfuncs.Con_Printf( "hand_texinfo: no view model\n" );
+		return;
+	}
+	gEngfuncs.Con_Printf( "%s: %d textures\n", mod->name, hdr->numtextures );
+	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		char base[64];
+		strncpy( base, ptex[i].name, EXTTEX_OFS_ORIG );
+		base[EXTTEX_OFS_ORIG] = 0;
+		const char *shortname = base;
+		if( base[0] == '#' && strlen( base ) > 7 ) shortname = base + 7;
+		const handKind_t *hk = ExtTex_HandKind( shortname );
+		gEngfuncs.Con_Printf( "  %-36s %dx%d  %s%s\n", base, ptex[i].width, ptex[i].height,
+			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl",
+			hk ? ( hk->female ? "  [CSO female hand]" : "  [CSO male hand]" ) : "" );
+	}
+}
+
 void CStudioModelRenderer::Init(void)
 {
 	m_pCvarHiModels = IEngineStudio.GetCvar("cl_himodels");
@@ -475,8 +540,14 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
-	s_pCvarTattooM = CVAR_CREATE("cl_hand_tattoo_m", "0", FCVAR_ARCHIVE ); // tattoo of CSO male hands (0 = none)
-	s_pCvarTattooF = CVAR_CREATE("cl_hand_tattoo_f", "0", FCVAR_ARCHIVE ); // tattoo of CSO female hands (0 = none)
+	s_pCvarTattooM = CVAR_CREATE("cl_hand_tattoo_m", "", FCVAR_ARCHIVE ); // tattoo file name for CSO male hands ("" = none)
+	s_pCvarTattooF = CVAR_CREATE("cl_hand_tattoo_f", "", FCVAR_ARCHIVE ); // tattoo file name for CSO female hands ("" = none)
+	static bool bHandInfoCmd = false;
+	if( !bHandInfoCmd )
+	{
+		bHandInfoCmd = true;
+		gEngfuncs.pfnAddCommand( "hand_texinfo", Cmd_HandTexInfo );
+	}
 
 	static bool bViewHandCmds = false;
 
