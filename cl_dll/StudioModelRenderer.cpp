@@ -91,9 +91,8 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 // texture coordinates.
 //
 // CSO hands with tattoos: textures named cso_highq_hand_512, cso_highq_hand__long_512,
-// cso_girl_hand, cso_girl_hand_long and the old "hand" can be replaced by
+// cso_girl_hand and cso_girl_hand_long can be replaced by
 //   models/texture/hands/<tattoo>_<Man|Girl>_<Short|Long>_<W>x<H>.bmp
-//   models/texture/hands/<tattoo>_Hand_<W>x<H>.bmp (old hand)
 // chosen with cl_hand_tattoo_m (male hands) and cl_hand_tattoo_f (female hands), which hold
 // the <tattoo> file name (the menu lists them from models/texture/hands/list.txt).
 //
@@ -116,17 +115,14 @@ static char s_szLastTattooM[64] = "\x01", s_szLastTattooF[64] = "\x01"; // "\x01
 static bool s_bExtPreloadPending = false;
 void StudioPreloadExternalTextures( void );
 
-struct handKind_t { const char *texname; const char *file; bool female; const char *fallback; };
+struct handKind_t { const char *texname; const char *file; bool female; };
 static const handKind_t s_handKinds[] = {
-	{ "cso_highq_hand_512",       "Man_Short",  false, "512x512" },
-	{ "cso_highq_hand__long_512", "Man_Long",   false, "512x512" },
-	{ "cso_girl_hand",            "Girl_Short", true,  "512x512" },
-	{ "cso_girl_hand_long",       "Girl_Long",  true,  "512x512" },
-	{ "hand",                     "Hand",       false, "256x256" }, // old CS male hand (#256256hand ...)
+	{ "cso_highq_hand_512",       "Man_Short",  false },
+	{ "cso_highq_hand__long_512", "Man_Long",   false },
+	{ "cso_girl_hand",            "Girl_Short", true },
+	{ "cso_girl_hand_long",       "Girl_Long",  true },
 };
 
-// which CSO hand a texture is, from words in its name (cso_highq_hand_512,
-// cso_highq_hand__long_512, cso_girl_hand, cso_girl_hand_long and spellings close to them)
 static bool ExtTex_Has( const char *s, const char *sub )
 {
 	size_t n = strlen( sub );
@@ -136,18 +132,106 @@ static bool ExtTex_Has( const char *s, const char *sub )
 	return false;
 }
 
-static const handKind_t *ExtTex_HandKind( const char *name )
+// Which CSO hand a texture is. Clues, strongest first:
+//  1. words in its name: girl / female / woman = female, highq / male / man = male,
+//     long = long sleeves (cso_highq_hand_512, cso_highq_hand__long_512, cso_girl_hand, ...)
+//  2. the hand sub model that uses it (body part "hand" with Male_hand / Female_hand sub
+//     models, or first = male, second = female), see ExtTex_GenderHints
+//  3. its size: the CSO hand pictures are 508x505 (male short), 508x502 (male long),
+//     508x504 / 508x506 (female short), 504x505 (female long)
+//  4. any other "hand" texture of 500x500 or more is taken as the male CSO hand
+// Older and smaller "hand" textures (the 256 one) have another layout and get no tattoo.
+// hint: 0 = unknown, 1 = male, 2 = female (from ExtTex_GenderHints)
+static const handKind_t *ExtTex_HandKind( const char *name, int w = 0, int h = 0, int hint = 0 )
 {
 	if( !ExtTex_Has( name, "hand" ))
 		return NULL;
-	if( !stricmp( name, "hand" ))
-		return &s_handKinds[4]; // the old 256 hand with the black leather gloves
-	const bool isLong = ExtTex_Has( name, "long" );
+
+	bool isLong = ExtTex_Has( name, "long" );
+	int g = 0;
 	if( ExtTex_Has( name, "girl" ) || ExtTex_Has( name, "female" ) || ExtTex_Has( name, "woman" ))
+		g = 2;
+	else if( ExtTex_Has( name, "highq" ) || ExtTex_Has( name, "male" ) || ExtTex_Has( name, "man" ))
+		g = 1;
+	const bool named = g != 0;
+
+	// size clue
+	int sizeG = 0;
+	bool sizeLong = false;
+	if( w == 508 && h == 505 ) sizeG = 1;
+	else if( w == 508 && h == 502 ) { sizeG = 1; sizeLong = true; }
+	else if( w == 504 && h == 505 ) { sizeG = 2; sizeLong = true; }
+	else if( w == 508 && ( h == 504 || h == 506 )) sizeG = 2;
+
+	if( !named )
+	{
+		// no word in the name: only big pictures (the old 256 hand has another layout)
+		if( w < 500 || h < 500 )
+			return NULL;
+		g = hint ? hint : ( sizeG ? sizeG : 1 );
+	}
+	if( !isLong && sizeG == g )
+		isLong = sizeLong;
+
+	if( g == 2 )
 		return &s_handKinds[isLong ? 3 : 2];
-	if( ExtTex_Has( name, "highq" ) || ExtTex_Has( name, "man" ) || ExtTex_Has( name, "male" ))
-		return &s_handKinds[isLong ? 1 : 0];
-	return NULL;
+	return &s_handKinds[isLong ? 1 : 0];
+}
+
+// For every texture of the model: 1 = used only by a male hand sub model, 2 = only by a
+// female one, 0 = unknown / both. Same rules as StudioHandBody (cl_hand_female).
+#define EXTTEX_MAX_HINTS 256
+static void ExtTex_GenderHints( studiohdr_t *hdr, unsigned char *hint, int numhints )
+{
+	memset( hint, 0, numhints );
+	if( !hdr || hdr->numbodyparts <= 0 || hdr->bodypartindex <= 0 || hdr->skinindex <= 0
+		|| hdr->numskinref <= 0 || hdr->numskinfamilies <= 0 )
+		return;
+
+	const short *pskinref = (const short *)((byte *)hdr + hdr->skinindex);
+	mstudiobodyparts_t *parts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+	unsigned char used[EXTTEX_MAX_HINTS];
+	memset( used, 0, sizeof( used ));
+
+	for( int i = 0; i < hdr->numbodyparts; i++ )
+	{
+		mstudiobodyparts_t *bp = &parts[i];
+		if( bp->nummodels <= 0 || bp->modelindex <= 0 )
+			continue;
+		mstudiomodel_t *models = (mstudiomodel_t *)((byte *)hdr + bp->modelindex);
+		const bool handPart = ExtTex_Has( bp->name, "hand" );
+
+		for( int m = 0; m < bp->nummodels; m++ )
+		{
+			const char *mn = models[m].name;
+			int g = 0;
+			if( ExtTex_Has( mn, "female" ) || ExtTex_Has( mn, "girl" ) || ExtTex_Has( mn, "woman" ))
+				g = 2;
+			else if( ExtTex_Has( mn, "male" ) || ( ExtTex_Has( mn, "man" ) && ExtTex_Has( mn, "hand" )))
+				g = 1;
+			else if( handPart && bp->nummodels >= 2 && m < 2 )
+				g = m == 0 ? 1 : 2; // names don't say: first male, second female
+			if( !g || models[m].nummesh <= 0 || models[m].meshindex <= 0 )
+				continue;
+
+			mstudiomesh_t *meshes = (mstudiomesh_t *)((byte *)hdr + models[m].meshindex);
+			for( int k = 0; k < models[m].nummesh; k++ )
+			{
+				const int ref = meshes[k].skinref;
+				if( ref < 0 || ref >= hdr->numskinref )
+					continue;
+				for( int f = 0; f < hdr->numskinfamilies; f++ )
+				{
+					const int tex = pskinref[f * hdr->numskinref + ref];
+					if( tex >= 0 && tex < numhints && tex < hdr->numtextures )
+						used[tex] |= ( g == 2 ) ? 2 : 1;
+				}
+			}
+		}
+	}
+
+	for( int t = 0; t < numhints; t++ )
+		hint[t] = ( used[t] == 1 || used[t] == 2 ) ? used[t] : 0;
 }
 
 // shared pictures we loaded; checked on every map because the engine frees a model's
@@ -299,9 +383,14 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		if( dot ) *dot = 0;
 	}
 
+	// male / female hand sub models: which textures they use
+	unsigned char hints[EXTTEX_MAX_HINTS];
+	ExtTex_GenderHints( hdr, hints, EXTTEX_MAX_HINTS );
+
 	for( int i = 0; i < hdr->numtextures; i++ )
 	{
 		mstudiotexture_t *t = &ptex[i];
+		const int hint = i < EXTTEX_MAX_HINTS ? hints[i] : 0;
 
 		if( !ExtTex_NeedsWork( t ))
 			continue;
@@ -320,7 +409,7 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 				nb[EXTTEX_OFS_ORIG] = 0;
 				char *nd = strrchr( nb, '.' );
 				if( nd ) *nd = 0;
-				inMdlHand = ExtTex_HandKind( nb ) != NULL;
+				inMdlHand = ExtTex_HandKind( nb, t->width, t->height, hint ) != NULL;
 			}
 			if(( t->name[0] != '#' && t->width * t->height > 64 && !inMdlHand )
 				|| !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
@@ -357,7 +446,8 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		int texnum = 0;
 
 		// CSO hands: tattoo picture of the right size (512x512 when that size is missing)
-		const handKind_t *hk = ExtTex_HandKind( shortname );
+		const handKind_t *hk = ExtTex_HandKind( shortname,
+			codedW > 0 ? codedW : t->width, codedH > 0 ? codedH : t->height, hint );
 		if( hk )
 		{
 			char tat[64];
@@ -379,7 +469,7 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 				}
 				if( !texnum )
 				{
-					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_%s", tat, hk->file, hk->fallback );
+					snprintf( p, sizeof( p ), EXTTEX_DIR "hands/%s_%s_512x512", tat, hk->file );
 					texnum = ExtTex_LoadAnyExt( p );
 				}
 			}
@@ -540,17 +630,34 @@ static void Cmd_HandTexInfo( void )
 	}
 	gEngfuncs.Con_Printf( "%s: %d textures\n", mod->name, hdr->numtextures );
 	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
+	unsigned char hints[EXTTEX_MAX_HINTS];
+	ExtTex_GenderHints( hdr, hints, EXTTEX_MAX_HINTS );
+	char tatM[64], tatF[64];
+	ExtTex_TattooName( s_pCvarTattooM, tatM, sizeof( tatM ));
+	ExtTex_TattooName( s_pCvarTattooF, tatF, sizeof( tatF ));
+	gEngfuncs.Con_Printf( "cl_hand_tattoo_m \"%s\", cl_hand_tattoo_f \"%s\"\n", tatM, tatF );
 	for( int i = 0; i < hdr->numtextures; i++ )
 	{
 		char base[64];
 		strncpy( base, ptex[i].name, EXTTEX_OFS_ORIG );
 		base[EXTTEX_OFS_ORIG] = 0;
+		char *dot = strrchr( base, '.' );
+		if( dot ) *dot = 0;
 		const char *shortname = base;
-		if( base[0] == '#' && strlen( base ) > 7 ) shortname = base + 7;
-		const handKind_t *hk = ExtTex_HandKind( shortname );
+		int w = ptex[i].width, h = ptex[i].height;
+		if( base[0] == '#' && strlen( base ) > 7 )
+		{
+			shortname = base + 7;
+			int cw = 0, ch = 0;
+			if( sscanf( base + 1, "%3d%3d", &cw, &ch ) == 2 && cw > 0 && ch > 0 ) { w = cw; h = ch; }
+		}
+		const handKind_t *hk = ExtTex_HandKind( shortname, w, h, i < EXTTEX_MAX_HINTS ? hints[i] : 0 );
+		const char *tat = hk ? ( hk->female ? tatF : tatM ) : "";
+		char info[128] = "";
+		if( hk )
+			snprintf( info, sizeof( info ), "  [CSO hand %s, tattoo %s]", hk->file, tat[0] ? tat : "none" );
 		gEngfuncs.Con_Printf( "  %-36s %dx%d  %s%s\n", base, ptex[i].width, ptex[i].height,
-			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl",
-			hk ? ( hk->female ? "  [CSO female hand]" : "  [CSO male hand]" ) : "" );
+			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl", info );
 	}
 }
 
