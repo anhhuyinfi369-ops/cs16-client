@@ -23,7 +23,8 @@ GNU General Public License for more details.
 //   ui_class_zoom   2.2  how much bigger than the old full body view (1 = old view)
 //   ui_class_height 14   point of the model in the middle of the box (0 = hips, 25 = head)
 //   ui_class_yaw    25   turn in degrees (positive = looks to the left, negative = to the right)
-static cvar_t *s_pClassZoom, *s_pClassHeight, *s_pClassYaw;
+//   ui_class_weapon 1    CT holds m4a1, T ak47 (0 = no rifle)
+static cvar_t *s_pClassZoom, *s_pClassHeight, *s_pClassYaw, *s_pClassWeapon;
 
 static void ClassViewCvars( void )
 {
@@ -34,28 +35,164 @@ static void ClassViewCvars( void )
 	s_pClassZoom = EngFuncs::CvarRegister( "ui_class_zoom", "2.2", FCVAR_ARCHIVE );
 	s_pClassHeight = EngFuncs::CvarRegister( "ui_class_height", "14", FCVAR_ARCHIVE );
 	s_pClassYaw = EngFuncs::CvarRegister( "ui_class_yaw", "25", FCVAR_ARCHIVE );
+	s_pClassWeapon = EngFuncs::CvarRegister( "ui_class_weapon", "1", FCVAR_ARCHIVE );
+}
+
+// [female-chars] the preview model holds a rifle: CT models/p_m4a1.mdl, T models/p_ak47.mdl,
+// in the aiming pose of the model (ref_aim_rifle / ref_aim_ak47). ui_class_weapon 0 turns it off.
+// The engine draws the menu models itself (not with the client), so the rifle is a second
+// entity that follows the preview model like the weapon of a player (MOVETYPE_FOLLOW).
+// Such an entity is only drawn when its aiment is an entity of the game with a studio
+// model: the client gives one in the cvar _cl_menu_follow (female_chars.cpp).
+// sequence number by name, read from the studio header of the model
+// (studio.h is not in the menu include paths: offsets of studiohdr_t / mstudioseqdesc_t)
+static int ClassModelSequence( model_t *mod, const char *label )
+{
+	if( !mod || mod->type != mod_studio || !mod->cache.data )
+		return -1;
+
+	const byte *hdr = (const byte *)mod->cache.data;
+	if( memcmp( hdr, "IDST", 4 ))
+		return -1;
+
+	int numseq, seqindex;
+	memcpy( &numseq, hdr + 168, sizeof( int ));
+	memcpy( &seqindex, hdr + 172, sizeof( int ));
+	if( numseq <= 0 || numseq > 2048 || seqindex <= 0 )
+		return -1;
+
+	for( int i = 0; i < numseq; i++ )
+	{
+		const char *name = (const char *)( hdr + seqindex + i * 176 ); // label[32] is first
+		if( !strnicmp( name, label, 32 ))
+			return i;
+	}
+	return -1;
 }
 
 class CClassModelView : public CMenuPlayerModelView
 {
 public:
+	CClassModelView()
+	{
+		memset( &weapon, 0, sizeof( weapon ));
+		weaponPath = NULL;
+		weaponAnim = NULL;
+		loadedWeapon[0] = 0;
+		posed = false;
+	}
+
+	const char *weaponPath; // models/p_m4a1.mdl or models/p_ak47.mdl (NULL: no rifle)
+	const char *weaponAnim; // ref_aim_rifle or ref_aim_ak47
+
 	void Draw() override
 	{
-		if( ent && eOverrideMode == PMV_SHOWMODEL )
+		if( !ent || eOverrideMode != PMV_SHOWMODEL )
 		{
-			float zoom = s_pClassZoom ? s_pClassZoom->value : 1.0f;
-			if( zoom < 0.5f ) zoom = 0.5f;
-			if( zoom > 6.0f ) zoom = 6.0f;
-			const float height = s_pClassHeight ? s_pClassHeight->value : 0.0f;
-			const float yaw = s_pClassYaw ? s_pClassYaw->value : 0.0f;
-
-			// the old view shows 45 units above and below the middle (whole body)
-			ent->origin[0] = ent->curstate.origin[0] = ( 45.0f / zoom ) / tan( DEG2RAD( refdef.fov_y / 2.0f ));
-			ent->origin[1] = ent->curstate.origin[1] = 0.0f;
-			ent->origin[2] = ent->curstate.origin[2] = 2.0f - height;
-			ent->angles[1] = ent->curstate.angles[1] = 180.0f - yaw;
+			CMenuPlayerModelView::Draw();
+			return;
 		}
-		CMenuPlayerModelView::Draw();
+
+		float zoom = s_pClassZoom ? s_pClassZoom->value : 1.0f;
+		if( zoom < 0.5f ) zoom = 0.5f;
+		if( zoom > 6.0f ) zoom = 6.0f;
+		const float height = s_pClassHeight ? s_pClassHeight->value : 0.0f;
+		const float yaw = s_pClassYaw ? s_pClassYaw->value : 0.0f;
+
+		// the old view shows 45 units above and below the middle (whole body)
+		ent->origin[0] = ent->curstate.origin[0] = ( 45.0f / zoom ) / tan( DEG2RAD( refdef.fov_y / 2.0f ));
+		ent->origin[1] = ent->curstate.origin[1] = 0.0f;
+		ent->origin[2] = ent->curstate.origin[2] = 2.0f - height;
+		ent->angles[1] = ent->curstate.angles[1] = 180.0f - yaw;
+
+		if( !SetupWeapon() )
+		{
+			if( posed ) // back to the normal preview
+			{
+				ent->curstate.sequence = 1;
+				ent->curstate.blending[0] = 0;
+				ent->index = 0;
+				posed = false;
+			}
+			CMenuPlayerModelView::Draw();
+			return;
+		}
+
+		// like CMenuPlayerModelView::Draw, with the rifle as a second entity
+		UI_FillRect( m_scPos, m_scSize, backgroundColor );
+		UI_DrawRectangleExt( m_scPos, m_scSize, colorStroke, iStrokeWidth );
+
+		if( uiStatic.enableAlphaFactor )
+		{
+			ent->curstate.rendermode = kRenderTransTexture;
+			ent->curstate.renderamt = uiStatic.alphaFactor * 255;
+		}
+		else
+		{
+			ent->curstate.rendermode = kRenderNormal;
+			ent->curstate.renderamt = 255;
+		}
+		weapon.curstate.rendermode = ent->curstate.rendermode;
+		weapon.curstate.renderamt = ent->curstate.renderamt;
+
+		EngFuncs::ClearScene();
+		EngFuncs::CL_CreateVisibleEntity( ET_NORMAL, ent );
+		EngFuncs::CL_CreateVisibleEntity( ET_NORMAL, &weapon );
+		EngFuncs::RenderScene( &refdef );
+	}
+
+private:
+	cl_entity_t weapon;
+	char loadedWeapon[64];
+	bool posed;
+
+	bool SetupWeapon( void )
+	{
+		if( !weaponPath || !ent->model || ( s_pClassWeapon && s_pClassWeapon->value == 0.0f ))
+			return false;
+
+		const int follow = (int)EngFuncs::GetCvarFloat( "_cl_menu_follow" );
+		if( follow <= 0 )
+			return false; // client without this feature, or no entity to follow
+
+		int seq = ClassModelSequence( ent->model, weaponAnim );
+		if( seq < 0 )
+			seq = ClassModelSequence( ent->model, "ref_aim_rifle" );
+		if( seq < 0 )
+			return false; // the model has no aiming pose: no rifle (it would float)
+
+		if( strcmp( loadedWeapon, weaponPath ))
+		{
+			memset( &weapon, 0, sizeof( weapon ));
+			EngFuncs::SetModel( &weapon, weaponPath );
+			Q_strncpy( loadedWeapon, weaponPath, sizeof( loadedWeapon ));
+		}
+		if( !weapon.model )
+			return false;
+
+		// the preview model gets the number of a game entity, the rifle follows it
+		ent->index = follow;
+		ent->curstate.sequence = seq;
+		ent->curstate.blending[0] = 127; // aim straight ahead
+		posed = true;
+
+		weapon.index = 0;
+		weapon.player = false;
+		weapon.curstate.movetype = MOVETYPE_FOLLOW;
+		weapon.curstate.aiment = follow;
+		weapon.curstate.number = 0;
+		weapon.curstate.body = 0;
+		weapon.curstate.skin = 0;
+		weapon.curstate.scale = 1.0f;
+		weapon.curstate.framerate = 1.0f;
+		weapon.curstate.animtime = ent->curstate.animtime;
+		weapon.curstate.sequence = 0; // p_ models: their bones are taken from the hands
+		weapon.curstate.effects = ent->curstate.effects;
+		VectorCopy( ent->origin, weapon.origin );
+		VectorCopy( ent->curstate.origin, weapon.curstate.origin );
+		VectorCopy( ent->angles, weapon.angles );
+		VectorCopy( ent->curstate.angles, weapon.curstate.angles );
+		return true;
 	}
 };
 
@@ -63,7 +200,11 @@ class CClientJoinClass : public CClientWindow
 {
 public:
 	typedef CClientWindow BaseClass;
-	CClientJoinClass() : BaseClass( "CClientJoinClass" ) {}
+	CClientJoinClass() : BaseClass( "CClientJoinClass" )
+	{
+		numClassBtns = 0;
+		selectedClass = NULL;
+	}
 
 	CEventCallback MakeCb( const char *cmd )
 	{
@@ -83,6 +224,26 @@ public:
 	bool hasCzero;
 	CClassModelView player;
 	CMenuAction text;
+
+	// [female-chars] first press shows the class (button lit), second press on it picks it
+	CMenuAction *classBtns[16];
+	const char *classIds[16];
+	int numClassBtns;
+	const char *selectedClass;
+
+	void MarkSelected( const char *id )
+	{
+		selectedClass = id;
+		for( int i = 0; i < numClassBtns; i++ )
+		{
+			const bool on = id && classIds[i] == id;
+			if( on )
+				classBtns[i]->SetBackground( PackRGBA( 255, 140, 0, 150 ), PackRGBA( 255, 140, 0, 190 ));
+			else
+				classBtns[i]->SetBackground( 0U, PackRGBA( 255, 0, 0, 64 ));
+			classBtns[i]->iStrokeWidth = on ? 3 : 1;
+		}
+	}
 
 	void ConfirmSelection()
 	{
@@ -121,6 +282,13 @@ protected:
 		return buf;
 	}
 
+	// CT holds m4a1, T ak47 (player animation "rifle" for m4a1, as the weapon code says)
+	void SetPreviewWeapon( bool ct )
+	{
+		player.weaponPath = ct ? "models/p_m4a1.mdl" : "models/p_ak47.mdl";
+		player.weaponAnim = ct ? "ref_aim_rifle" : "ref_aim_ak47";
+	}
+
 private:
 	void classFocusCb( void *pExtra )
 	{
@@ -155,6 +323,8 @@ private:
 
 		bool showModel = true;
 
+		player.weaponPath = NULL; // set below for a class (no rifle for auto select)
+
 		// "sas_w" -> female version of "sas"
 		char base[64];
 		Q_strncpy( base, sz, sizeof( base ));
@@ -174,11 +344,13 @@ private:
 		{
 			command.Format( "joinclass %d", czeroClass.joinClass );
 			loctext = L( czeroClass.labelT );
+			SetPreviewWeapon( false );
 		}
 		else if( hasCzero && !female && !strcmp( sz, czeroClass.modelCT ) )
 		{
 			command.Format( "joinclass %d", czeroClass.joinClass );
 			loctext = L( czeroClass.labelCT );
+			SetPreviewWeapon( true );
 		}
 		else
 		{
@@ -190,9 +362,15 @@ private:
 				const char *label = NULL;
 
 				if( !strcmp( base, entry.modelT ) )
+				{
 					label = entry.labelT;
+					SetPreviewWeapon( false );
+				}
 				else if( !strcmp( base, entry.modelCT ) )
+				{
 					label = entry.labelCT;
+					SetPreviewWeapon( true );
+				}
 				else
 					continue;
 
@@ -249,8 +427,25 @@ private:
 
 	void classPressedCb( void *pExtra )
 	{
+		const char *id = (const char *)pExtra;
+
+		if( selectedClass && selectedClass == id )
+		{
+			// second press on the lit button: pick this class
+			PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+			MarkSelected( NULL );
+			ConfirmSelection();
+			return;
+		}
+
+		// first press: show it, light the button, wait for a second press
 		classFocusCb( pExtra );
-		ConfirmSelection();
+		MarkSelected( id );
+		PlayLocalSound( uiStatic.sounds[SND_GLOW] );
+
+		static char hint[1200];
+		snprintf( hint, sizeof( hint ), "%s\n\n>> %s", text.szName ? text.szName : "", L( "Press again to select" ));
+		text.SetText( hint );
 	}
 };
 
@@ -306,6 +501,8 @@ void CClientJoinClass::Reload()
 
 	if( m_szDefaultClass )
 		classFocusCb( (void*)m_szDefaultClass );
+
+	MarkSelected( NULL ); // nothing picked yet: the first press only shows a class
 }
 
 
@@ -327,7 +524,13 @@ CMenuAction *CClientJoinClass::AddButton( int key, const char *name, const char 
 		name++;
 
 	CMenuAction *act = CClientWindow::AddButton( key, name, pos, MakeCb( modelname ) );
-	act->onGotFocus = MakeFocusCb( modelname );
+	// [female-chars] no preview on focus (a swipe over the buttons changed it): only a press shows a class
+	if( numClassBtns < (int)( sizeof( classBtns ) / sizeof( classBtns[0] )))
+	{
+		classBtns[numClassBtns] = act;
+		classIds[numClassBtns] = modelname;
+		numClassBtns++;
+	}
 	return act;
 }
 
