@@ -1170,3 +1170,4 @@ bool CL_IsFemalePlayer( int index );
 int  CL_ViewPlayerIndex( void );
 bool CL_ViewPlayerIsFemale( void );
 bool CL_PlayFemaleRadio( const char *msg, int pitch );
+void CL_UpdateMenuFollowIndex( void );

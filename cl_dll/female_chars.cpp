@@ -17,6 +17,7 @@ your option) any later version.
 #include "hud.h"
 #include "cl_util.h"
 #include "pm_shared.h"
+#include "com_model.h"
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -214,4 +215,33 @@ const char *PM_FemalePlayerSound( const char *sample )
 	snprintf( out, sizeof( buf[0] ), "player_w/%s", sample + 7 );
 
 	return SoundFileExists( out ) ? out : sample;
+}
+
+// ---- class menu: the preview model holds a rifle ----
+// The menu draws the rifle (models/p_m4a1.mdl / p_ak47.mdl) as an entity that follows the
+// preview model (MOVETYPE_FOLLOW). The engine only draws such an entity when its aiment is
+// an entity of the game with a studio model, so we tell the menu one (cvar _cl_menu_follow).
+void CL_UpdateMenuFollowIndex( void )
+{
+	static cvar_t *pFollow = NULL;
+	if( !pFollow )
+		pFollow = CVAR_CREATE( "_cl_menu_follow", "0", 0 );
+	if( !pFollow )
+		return;
+
+	int found = 0;
+	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
+	int first = local ? local->index : 1;
+
+	for( int n = 0; n <= gEngfuncs.GetMaxClients() && !found; n++ )
+	{
+		int i = n == 0 ? first : n;
+		if( i < 1 ) continue;
+		cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
+		if( ent && ent->model && ent->model->type == mod_studio )
+			found = i;
+	}
+
+	if( (int)pFollow->value != found )
+		gEngfuncs.Cvar_SetValue( "_cl_menu_follow", found );
 }

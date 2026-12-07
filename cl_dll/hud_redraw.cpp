@@ -88,6 +88,8 @@ int CHud :: Redraw( float flTime, int intermission )
 	m_flTimeDelta = (double)m_flTime - m_fOldTime;
 	static int m_flShotTime = 0;
 
+	CL_UpdateMenuFollowIndex(); // class menu: the rifle of the preview model needs it (female_chars.cpp)
+
 	// Clock was reset, reset delta
 	if ( m_flTimeDelta < 0 )
 		m_flTimeDelta = 0;
