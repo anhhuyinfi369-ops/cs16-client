@@ -19,6 +19,46 @@ GNU General Public License for more details.
 #include "ClientWindow.h"
 #include "PlayerModelView.h"
 
+// [female-chars] class preview closer and turned a little:
+//   ui_class_zoom   2.2  how much bigger than the old full body view (1 = old view)
+//   ui_class_height 14   point of the model in the middle of the box (0 = hips, 25 = head)
+//   ui_class_yaw    25   turn in degrees (positive = looks to the left, negative = to the right)
+static cvar_t *s_pClassZoom, *s_pClassHeight, *s_pClassYaw;
+
+static void ClassViewCvars( void )
+{
+	static bool registered = false;
+	if( registered )
+		return;
+	registered = true;
+	s_pClassZoom = EngFuncs::CvarRegister( "ui_class_zoom", "2.2", FCVAR_ARCHIVE );
+	s_pClassHeight = EngFuncs::CvarRegister( "ui_class_height", "14", FCVAR_ARCHIVE );
+	s_pClassYaw = EngFuncs::CvarRegister( "ui_class_yaw", "25", FCVAR_ARCHIVE );
+}
+
+class CClassModelView : public CMenuPlayerModelView
+{
+public:
+	void Draw() override
+	{
+		if( ent && eOverrideMode == PMV_SHOWMODEL )
+		{
+			float zoom = s_pClassZoom ? s_pClassZoom->value : 1.0f;
+			if( zoom < 0.5f ) zoom = 0.5f;
+			if( zoom > 6.0f ) zoom = 6.0f;
+			const float height = s_pClassHeight ? s_pClassHeight->value : 0.0f;
+			const float yaw = s_pClassYaw ? s_pClassYaw->value : 0.0f;
+
+			// the old view shows 45 units above and below the middle (whole body)
+			ent->origin[0] = ent->curstate.origin[0] = ( 45.0f / zoom ) / tan( DEG2RAD( refdef.fov_y / 2.0f ));
+			ent->origin[1] = ent->curstate.origin[1] = 0.0f;
+			ent->origin[2] = ent->curstate.origin[2] = 2.0f - height;
+			ent->angles[1] = ent->curstate.angles[1] = 180.0f - yaw;
+		}
+		CMenuPlayerModelView::Draw();
+	}
+};
+
 class CClientJoinClass : public CClientWindow
 {
 public:
@@ -41,7 +81,7 @@ public:
 	CMenuAction *AddButton( int key, const char *name, const char *modelname, Point pos );
 
 	bool hasCzero;
-	CMenuPlayerModelView player;
+	CClassModelView player;
 	CMenuAction text;
 
 	void ConfirmSelection()
@@ -230,6 +270,7 @@ public:
 
 void CClientJoinClass::_Init()
 {
+	ClassViewCvars();
 
 	player.SetRect( 400, 180, 400, 284 );
 	player.backgroundColor = uiColorBlack;
@@ -260,7 +301,7 @@ void CClientJoinClass::Reload()
 	player.ent = EngFuncs::GetPlayerModel();
 	if( player.ent )
 	{
-		player.ent->angles[1] += 15;
+		player.ent->angles[1] = 180.0f; // [female-chars] the view sets the turn (ui_class_yaw)
 	}
 
 	if( m_szDefaultClass )
@@ -270,6 +311,21 @@ void CClientJoinClass::Reload()
 
 CMenuAction *CClientJoinClass::AddButton( int key, const char *name, const char *modelname, Point pos )
 {
+	// [female-chars] the localized names can start with their old number ("&1 Phoenix
+	// Connexion"): drop it and show the key that really selects the button
+	char text[256];
+	const char *p = name;
+	if( *p == '&' ) p++;
+	while( *p >= '0' && *p <= '9' ) p++;
+	if( p != name && ( *p == ' ' || *p == '.' || *p == ')' ))
+	{
+		while( *p == ' ' || *p == '.' || *p == ')' ) p++;
+		snprintf( text, sizeof( text ), "%c %s", key, p );
+		name = text;
+	}
+	else if( *name == '&' )
+		name++;
+
 	CMenuAction *act = CClientWindow::AddButton( key, name, pos, MakeCb( modelname ) );
 	act->onGotFocus = MakeFocusCb( modelname );
 	return act;
