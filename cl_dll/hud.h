@@ -1174,3 +1174,11 @@ extern int g_iTeamNumber;
 extern int g_iUser1;
 extern int g_iUser2;
 extern int g_iUser3;
+
+// female characters: model name ends with "_w" (female_chars.cpp)
+bool CL_ModelIsFemale( const char *model );
+bool CL_IsFemalePlayer( int index );
+int  CL_ViewPlayerIndex( void );
+bool CL_ViewPlayerIsFemale( void );
+bool CL_PlayFemaleRadio( const char *msg, int pitch );
+void CL_UpdateMenuFollowIndex( void );
