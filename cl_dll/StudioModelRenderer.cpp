@@ -345,6 +345,7 @@ static cvar_t *s_pCvarHandFemale = NULL;
 // cl_hand_auto 1: the character picks the hands (female characters *_w -> female hands),
 // cl_hand_female is used only with cl_hand_auto 0
 static cvar_t *s_pCvarHandAuto = NULL;
+static cvar_t *s_pCvarClassWeapon = NULL; // class menu preview holds a rifle (StudioDrawModel)
 
 static bool StrHasNoCase( const char *s, const char *sub )
 {
@@ -442,7 +443,8 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
-	s_pCvarHandAuto = CVAR_CREATE("cl_hand_auto", "1", FCVAR_ARCHIVE );      // 1 hands by character (*_w = female), 0 use cl_hand_female
+	s_pCvarHandAuto = CVAR_CREATE("cl_hand_auto", "1", FCVAR_ARCHIVE );
+	s_pCvarClassWeapon = CVAR_CREATE("cl_class_weapon", "1", FCVAR_ARCHIVE ); // class menu: CT holds m4a1, T ak47      // 1 hands by character (*_w = female), 0 use cl_hand_female
 	static bool bHandInfoCmd = false;
 	if( !bHandInfoCmd )
 	{
@@ -1594,6 +1596,50 @@ static model_t *StudioFemaleViewModel( model_t *mod )
 	return knifeW;
 }
 
+// ---- class menu preview: the character holds a rifle (CT m4a1, T ak47) ----
+// The menu draws the chosen player model as entity 0 (not a player), so there is no
+// weapon model and no aiming pose. For such a model we use the sequence ref_aim_rifle (m4a1)
+// or ref_aim_ak47 (ak47) and draw models/p_<weapon>.mdl on it. cl_class_weapon 0 turns it off.
+// models/player/sas_w/sas_w.mdl -> "m4a1", models/player/terror/terror.mdl -> "ak47"
+static const char *ClassPreviewWeapon( const model_t *mod )
+{
+	if( !s_pCvarClassWeapon || s_pCvarClassWeapon->value == 0.0f || !mod )
+		return NULL;
+
+	const char *name = mod->name;
+	if( strnicmp( name, "models/player/", 14 ))
+		return NULL;
+
+	char folder[64];
+	int n = 0;
+	for( const char *c = name + 14; *c && *c != '/' && n < (int)sizeof( folder ) - 1; c++ )
+		folder[n++] = *c;
+	folder[n] = 0;
+	if( n > 2 && !stricmp( folder + n - 2, "_w" ))
+		folder[n - 2] = 0;
+
+	static const char *ct[] = { "urban", "gsg9", "sas", "gign", "spetsnaz", "vip" };
+	for( size_t i = 0; i < sizeof( ct ) / sizeof( ct[0] ); i++ )
+	{
+		if( !stricmp( folder, ct[i] ))
+			return "m4a1";
+	}
+	return "ak47";
+}
+
+static int StudioFindSequence( studiohdr_t *hdr, const char *label )
+{
+	if( !hdr )
+		return -1;
+	mstudioseqdesc_t *seq = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex);
+	for( int i = 0; i < hdr->numseq; i++ )
+	{
+		if( !stricmp( seq[i].label, label ))
+			return i;
+	}
+	return -1;
+}
+
 int CStudioModelRenderer::StudioDrawModel(int flags)
 {
 	bool bChangedRightHand = false;
@@ -1680,6 +1726,35 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		gHUD.cl_righthand->value = !gHUD.cl_righthand->value;
 	}
 
+	// class menu preview: aiming pose with a rifle (see ClassPreviewWeapon)
+	model_t *pPreviewWeapon = NULL;
+	const int iSaveSequence = m_pCurrentEntity->curstate.sequence;
+	const byte iSaveBlending = m_pCurrentEntity->curstate.blending[0];
+	if( !bIsViewModel && m_pCurrentEntity->index == 0 && !m_pCurrentEntity->player )
+	{
+		const char *weapon = ClassPreviewWeapon( m_pRenderModel );
+		if( weapon )
+		{
+			char path[64];
+			// player animations: m4a1 uses "rifle", ak47 its own (as the weapon code says)
+			int seq = StudioFindSequence( m_pStudioHeader, !strcmp( weapon, "m4a1" ) ? "ref_aim_rifle" : "ref_aim_ak47" );
+			if( seq < 0 )
+				seq = StudioFindSequence( m_pStudioHeader, "ref_aim_rifle" );
+			if( seq >= 0 )
+			{
+				snprintf( path, sizeof( path ), "models/p_%s.mdl", weapon );
+				pPreviewWeapon = IEngineStudio.Mod_ForName( path, 0 );
+				if( pPreviewWeapon && pPreviewWeapon->type == mod_studio )
+				{
+					m_pCurrentEntity->curstate.sequence = seq;
+					m_pCurrentEntity->curstate.blending[0] = 127; // aim straight ahead
+				}
+				else
+					pPreviewWeapon = NULL;
+			}
+		}
+	}
+
 	if (m_pCurrentEntity->curstate.movetype == MOVETYPE_FOLLOW)
 		StudioMergeBones(m_pRenderModel);
 	else
@@ -1731,6 +1806,34 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		// and cl_righthand is still flipped for knives/shields
 		if( bIsViewModel )
 			StudioDrawViewHands(dir);
+
+		// class menu preview: the rifle in the hands (like the weapon of a player)
+		if( pPreviewWeapon )
+		{
+			cl_entity_t saveent = *m_pCurrentEntity;
+			studiohdr_t *pSaveHeader = m_pStudioHeader;
+
+			m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata( pPreviewWeapon );
+			if( m_pStudioHeader )
+			{
+				StudioCheckExternalTextures( pPreviewWeapon, m_pStudioHeader );
+				IEngineStudio.StudioSetHeader( m_pStudioHeader );
+
+				StudioMergeBones( pPreviewWeapon );
+				IEngineStudio.StudioSetupLighting( &lighting );
+				StudioRenderModel( dir );
+			}
+
+			*m_pCurrentEntity = saveent;
+			m_pStudioHeader = pSaveHeader;
+			IEngineStudio.StudioSetHeader( m_pStudioHeader );
+		}
+	}
+
+	if( pPreviewWeapon )
+	{
+		m_pCurrentEntity->curstate.sequence = iSaveSequence;
+		m_pCurrentEntity->curstate.blending[0] = iSaveBlending;
 	}
 
 	if( bChangedRightHand )
