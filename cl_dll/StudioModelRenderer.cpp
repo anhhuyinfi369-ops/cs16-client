@@ -139,8 +139,10 @@ static bool ExtTex_Has( const char *s, const char *sub )
 //     models, or first = male, second = female), see ExtTex_GenderHints
 //  3. its size: the CSO hand pictures are 508x505 (male short), 508x502 (male long),
 //     508x504 / 508x506 (female short), 504x505 (female long)
-//  4. any other "hand" texture of 500x500 or more is taken as the male CSO hand
-// Older and smaller "hand" textures (the 256 one) have another layout and get no tattoo.
+//  4. any other "hand" texture of 256x256 or more is taken as the male CSO hand: the
+//     "#256256hand" of CSO / CSBTE view models (f_xxx_Male_hand_Low) has the same layout
+//     as the 512 male hand, only smaller, so the 512x512 tattoo fits it
+// Smaller "hand" textures get no tattoo.
 // hint: 0 = unknown, 1 = male, 2 = female (from ExtTex_GenderHints)
 static const handKind_t *ExtTex_HandKind( const char *name, int w = 0, int h = 0, int hint = 0 )
 {
@@ -165,8 +167,8 @@ static const handKind_t *ExtTex_HandKind( const char *name, int w = 0, int h = 0
 
 	if( !named )
 	{
-		// no word in the name: only big pictures (the old 256 hand has another layout)
-		if( w < 500 || h < 500 )
+		// no word in the name: only real hand pictures, not tiny ones
+		if( w < 256 || h < 256 )
 			return NULL;
 		g = hint ? hint : ( sizeG ? sizeG : 1 );
 	}
