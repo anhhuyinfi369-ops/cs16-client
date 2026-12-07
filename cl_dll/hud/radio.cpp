@@ -60,7 +60,9 @@ int CHudRadio::MsgFunc_SendAudio( const char *pszName, int iSize, void *pbuf )
 	char *sentence = reader.ReadString( );
 	int pitch = reader.ReadShort( );
 
-	Broadcast( sentence, pitch );
+	// female characters (model *_w) use radio_w/ instead of radio/
+	if( !( SenderID >= 1 && SenderID <= MAX_PLAYERS && CL_IsFemalePlayer( SenderID ) && CL_PlayFemaleRadio( sentence, pitch )))
+		Broadcast( sentence, pitch );
 
 	if( SenderID >= 1 && SenderID <= MAX_PLAYERS )
 	{
