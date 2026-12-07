@@ -581,139 +581,6 @@ static const advOpt_t s_optView[] = {
 	OPT_SLIDER( "cl_vm_sway_scale", "1", "Độ quán tính", "Sway strength", 0, 3, 0.1f, 1 ),
 };
 
-// ---- CSO hands (tattoos from models/texture/hands/, StudioModelRenderer.cpp in the client)
-static const advChoice_t s_handType[] = { { "Tay nam", "Male hands", "0" }, { "Tay nữ", "Female hands", "1" } };
-// tattoo list read from models/texture/hands/list.txt, one tattoo per line:
-//   <file name> | <name shown in the menu>        (the "| name" part is optional)
-// Lines starting with // or # are comments. The cvars keep the file name.
-#define HAND_MAX_TATTOOS 120
-static advChoice_t s_handTattoo[HAND_MAX_TATTOOS + 1] = { { "Không xăm", "None", "" } };
-static char s_szTattooFile[HAND_MAX_TATTOOS][64];
-static char s_szTattooName[HAND_MAX_TATTOOS][96];
-
-static advOpt_t s_optHands[] = {
-	OPT_SEG( "cl_hand_female", "0", "Loại tay", "Hands", s_handType ),
-	{ "cl_hand_tattoo_m", "", CT_SEGMENT, "Hình xăm tay nam", "Male hands tattoo", 0, 0, 0, 0, s_handTattoo, 1, NULL, NULL },
-	{ "cl_hand_tattoo_f", "", CT_SEGMENT, "Hình xăm tay nữ", "Female hands tattoo", 0, 0, 0, 0, s_handTattoo, 1, NULL, NULL },
-};
-
-static void Hands_LoadList( void )
-{
-	int n = 0;
-	int len = 0;
-	char *buf = (char *)EngFuncs::COM_LoadFile( "models/texture/hands/list.txt", &len );
-	if( buf )
-	{
-		const char *p = buf, *end = buf + len;
-		while( p < end && n < HAND_MAX_TATTOOS )
-		{
-			// one line
-			const char *ls = p;
-			while( p < end && *p != '\n' && *p != '\r' ) p++;
-			const char *le = p;
-			while( p < end && ( *p == '\n' || *p == '\r' )) p++;
-
-			if( le - ls >= 3 && (unsigned char)ls[0] == 0xEF && (unsigned char)ls[1] == 0xBB && (unsigned char)ls[2] == 0xBF )
-				ls += 3; // UTF-8 BOM
-			while( ls < le && ( *ls == ' ' || *ls == '\t' )) ls++;
-			while( le > ls && ( le[-1] == ' ' || le[-1] == '\t' )) le--;
-			if( ls >= le || *ls == '#' || ( le - ls >= 2 && ls[0] == '/' && ls[1] == '/' ))
-				continue;
-
-			const char *bar = ls;
-			while( bar < le && *bar != '|' ) bar++;
-
-			// file name: letters, digits, _ and - only
-			char file[64];
-			int k = 0;
-			for( const char *c = ls; c < bar && k < (int)sizeof( file ) - 1; c++ )
-			{
-				if(( *c >= 'a' && *c <= 'z' ) || ( *c >= 'A' && *c <= 'Z' ) || ( *c >= '0' && *c <= '9' ) || *c == '_' || *c == '-' )
-					file[k++] = *c;
-				else if( *c != ' ' && *c != '\t' )
-				{
-					k = 0; // bad character: skip the line
-					break;
-				}
-			}
-			file[k] = 0;
-			if( !file[0] )
-				continue;
-
-			char name[96];
-			if( bar < le )
-			{
-				const char *ns = bar + 1;
-				while( ns < le && ( *ns == ' ' || *ns == '\t' )) ns++;
-				int nl = (int)( le - ns );
-				if( nl > (int)sizeof( name ) - 1 ) nl = sizeof( name ) - 1;
-				memcpy( name, ns, nl );
-				name[nl] = 0;
-			}
-			else name[0] = 0;
-			if( !name[0] )
-			{
-				// no name given: the file name with spaces
-				Q_strncpy( name, file, sizeof( name ));
-				for( char *c = name; *c; c++ ) if( *c == '_' ) *c = ' ';
-			}
-
-			Q_strncpy( s_szTattooFile[n], file, sizeof( s_szTattooFile[n] ));
-			Q_strncpy( s_szTattooName[n], name, sizeof( s_szTattooName[n] ));
-			s_handTattoo[n + 1].vi = s_handTattoo[n + 1].en = s_szTattooName[n];
-			s_handTattoo[n + 1].value = s_szTattooFile[n];
-			n++;
-		}
-		EngFuncs::COM_FreeFile( buf );
-	}
-
-	// no list.txt (or nothing in it): list the tattoos found in the folder, from the
-	// names of their Man_Short / Girl_Short 512x512 pictures
-	if( n == 0 )
-	{
-		static const char *masks[] = {
-			"models/texture/hands/*_Man_Short_512x512.bmp", "models/texture/hands/*_Girl_Short_512x512.bmp" };
-		static const char *tails[] = { "_Man_Short_512x512.bmp", "_Girl_Short_512x512.bmp" };
-		for( int mi = 0; mi < 2; mi++ )
-		{
-			int num = 0;
-			char **list = EngFuncs::GetFilesList( masks[mi], &num, false );
-			for( int i = 0; list && i < num && n < HAND_MAX_TATTOOS; i++ )
-			{
-				if( !list[i] ) continue;
-				const char *fn = strrchr( list[i], '/' );
-				fn = fn ? fn + 1 : list[i];
-				const char *tail = NULL;
-				for( const char *c = fn; *c; c++ )
-					if( !strnicmp( c, tails[mi], strlen( tails[mi] ))) tail = c;
-				if( !tail || tail == fn || tail - fn >= 63 )
-					continue;
-				char file[64];
-				memcpy( file, fn, tail - fn );
-				file[tail - fn] = 0;
-				bool ok = true, dup = false;
-				for( const char *c = file; *c; c++ )
-					if( !(( *c >= 'a' && *c <= 'z' ) || ( *c >= 'A' && *c <= 'Z' ) || ( *c >= '0' && *c <= '9' ) || *c == '_' || *c == '-' ))
-						ok = false;
-				for( int k = 0; k < n && !dup; k++ )
-					dup = !stricmp( s_szTattooFile[k], file );
-				if( !ok || dup )
-					continue;
-				Q_strncpy( s_szTattooFile[n], file, sizeof( s_szTattooFile[n] ));
-				Q_strncpy( s_szTattooName[n], file, sizeof( s_szTattooName[n] ));
-				for( char *c = s_szTattooName[n]; *c; c++ ) if( *c == '_' ) *c = ' ';
-				s_handTattoo[n + 1].vi = s_handTattoo[n + 1].en = s_szTattooName[n];
-				s_handTattoo[n + 1].value = s_szTattooFile[n];
-				n++;
-			}
-		}
-	}
-	s_optHands[1].numChoices = s_optHands[2].numChoices = n + 1;
-}
-
-bool PC_DrawHandPreview( int x, int y, int w, int h ); // PCHandPreview.cpp
-const char *PC_HandPreviewPath( void );
-
 // ---- shadows
 static const advChoice_t s_shType[] = { { "Tắt", "Off", "0" }, { "Tròn", "Round", "1" }, { "Theo hình", "Shape", "2" } };
 static const advChoice_t s_shSmooth[] = { { "Tắt", "Off", "0" }, { "Vừa", "Medium", "1" }, { "Mịn", "Smooth", "2" } };
@@ -782,10 +649,6 @@ static const advTab_t s_tabs[] = {
 	  "Bộ tay lấy từ models/hand/v_hand_N.mdl. Vị trí súng đổi theo trục của khẩu súng.",
 	  "Hands come from models/hand/v_hand_N.mdl. Offsets follow the weapon's own axes.",
 	  s_optView, ADV_COUNT( s_optView ) },
-	{ "Tay CSO", "CSO hands", "Tay nam / nữ và hình xăm của tay CSO", "Male / female CSO hands and their tattoos",
-	  "Dùng cho súng kiểu CSO / CSBTE có tay cso_highq_hand / cso_girl_hand. Ảnh xăm lấy từ models/texture/hands/.",
-	  "For CSO / CSBTE weapons with cso_highq_hand / cso_girl_hand hands. Tattoos come from models/texture/hands/.",
-	  s_optHands, ADV_COUNT( s_optHands ) },
 	{ "Bóng đổ", "Shadows", "Bóng nhân vật và khẩu súng in trên mặt đất", "Player and weapon shadows on the ground",
 	  "Các mục chỉ có tác dụng khi chọn kiểu \"Theo hình\". Máy yếu nên giảm độ chi tiết xuống 96.",
 	  "Rows below the type only work with \"Shape\" shadows. Lower the detail to 96 on slow devices.",
@@ -1672,7 +1535,7 @@ void CAdvPanel::Draw( void )
 	// floor
 	GradV( bx, by + bh * 3 / 5, bw, bh * 2 / 5, PackRGBA( 175, 172, 166, 255 ), PackRGBA( 215, 212, 206, 255 ));
 	// soft blob under the feet so the shadow tab still reads at a glance
-	if( m_iTab == 2 && EngFuncs::GetCvarFloat( "cl_shadows" ) != 0.0f )
+	if( s_tabs[m_iTab].opts == s_optShadow && EngFuncs::GetCvarFloat( "cl_shadows" ) != 0.0f )
 	{
 		int a = (int)EngFuncs::GetCvarFloat( "cl_shadow_alpha" );
 		if( a < 0 ) a = 0;
@@ -1835,7 +1698,6 @@ static void Adv_RegisterCvars( void );
 void CMenuAdvSettings::Show( void )
 {
 	Adv_RegisterCvars();
-	Hands_LoadList();
 
 	// remember the values so "Cancel" can restore them
 	m_iNumSaved = 0;
@@ -1955,7 +1817,6 @@ static void Adv_RegisterCvars( void )
 
 	Adv_RegisterKeep( "ui_adv_lang", "0" );
 	Adv_RegisterKeep( "ui_vietnamese", "0" ); // mainui language (Options -> Video)
-	Hands_LoadList();
 
 	// the Menu tab was removed, its cvars are still used by the menu
 	for( int i = 0; i < ADV_COUNT( s_optMenu ); i++ )
@@ -2048,7 +1909,6 @@ void CMenuPCAdvSettings::ScanFonts( void )
 void CMenuPCAdvSettings::Show( void )
 {
 	Adv_RegisterCvars();
-	Hands_LoadList(); // list.txt may have changed
 	ForgetSavedCvars();
 	ScanFonts();
 	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
@@ -2206,20 +2066,6 @@ void CMenuPCAdvSettings::DrawContents( void )
 		}
 		DrawOpt( 100 + m_iTab * 50 + i, &opts[i], colX[col], y, colW );
 		y += h;
-	}
-
-	// CSO hands tab: picture of the chosen hand texture in the right column
-	if( tab.opts == s_optHands )
-	{
-		const float px = 418, py = 92, ps = 260;
-		PC_Box( X( px ) - 1, Y( py ) - 1, U( ps ) + 2, U( ps ) + 2, g_pcScheme.bgDark, true );
-		if( !PC_DrawHandPreview( X( px ), Y( py ), U( ps ), U( ps )))
-		{
-			char msg[300];
-			snprintf( msg, sizeof( msg ), T( "Không tìm thấy %s", "%s not found" ), PC_HandPreviewPath( ));
-			LabelWrap( px + 10, py + 100, ps - 20, 60, msg );
-		}
-		Label( px, py + ps + 6, T( "Texture tay đang chọn", "Selected hand texture" ), false, ps );
 	}
 
 	// hint at the bottom of the page

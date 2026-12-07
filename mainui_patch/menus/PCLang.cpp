@@ -88,6 +88,7 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Exponent factor, more aggressive (touch_exp_mult)", "Hệ số mũ, mạnh hơn (touch_exp_mult)" },
 	{ "FPS limit", "Giới hạn FPS" },
 	{ "Favorite", "Yêu thích" },
+	{ "Female", "Nữ" },
 	{ "Favorites", "Yêu thích" },
 	{ "Forward", "Tiến" },
 	{ "Forward movement sensitivity", "Độ nhạy đi tới" },
