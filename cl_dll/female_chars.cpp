@@ -18,6 +18,7 @@ your option) any later version.
 #include "cl_util.h"
 #include "pm_shared.h"
 #include "com_model.h"
+#include "event_api.h"
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -218,30 +219,45 @@ const char *PM_FemalePlayerSound( const char *sample )
 }
 
 // ---- class menu: the preview model holds a rifle ----
-// The menu draws the rifle (models/p_m4a1.mdl / p_ak47.mdl) as an entity that follows the
-// preview model (MOVETYPE_FOLLOW). The engine only draws such an entity when its aiment is
-// an entity of the game with a studio model, so we tell the menu one (cvar _cl_menu_follow).
+// The engine draws the menu preview itself. To get the rifle (models/p_m4a1.mdl /
+// p_ak47.mdl) the menu draws the preview as a player with a weapon model, like a player
+// in the game. For that it needs, from us:
+//   _cl_menu_slot  a free player slot (number 1..maxclients) whose player info is empty,
+//                  so the engine keeps the preview model instead of a player's model
+//   _cl_menu_m4a1  model index of models/p_m4a1.mdl (0 = not loaded)
+//   _cl_menu_ak47  model index of models/p_ak47.mdl
+static void SetMenuCvar( cvar_t *&cv, const char *name, int value )
+{
+	if( !cv )
+		cv = CVAR_CREATE( name, "0", 0 );
+	if( cv && (int)cv->value != value )
+		gEngfuncs.Cvar_SetValue( name, value );
+}
+
 void CL_UpdateMenuFollowIndex( void )
 {
-	static cvar_t *pFollow = NULL;
-	if( !pFollow )
-		pFollow = CVAR_CREATE( "_cl_menu_follow", "0", 0 );
-	if( !pFollow )
+	static cvar_t *pSlot, *pM4, *pAk;
+	static float lastTime = -100.0f;
+
+	// once a second is enough (the time goes back on a new map: then at once)
+	float now = gEngfuncs.GetClientTime();
+	if( now >= lastTime && now - lastTime < 1.0f )
 		return;
+	lastTime = now;
 
-	int found = 0;
-	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
-	int first = local ? local->index : 1;
-
-	for( int n = 0; n <= gEngfuncs.GetMaxClients() && !found; n++ )
+	int slot = 0;
+	for( int i = gEngfuncs.GetMaxClients(); i >= 1 && i <= MAX_PLAYERS; i-- )
 	{
-		int i = n == 0 ? first : n;
-		if( i < 1 ) continue;
-		cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
-		if( ent && ent->model && ent->model->type == mod_studio )
-			found = i;
+		const char *model = gEngfuncs.PlayerInfo_ValueForKey( i, "model" );
+		const char *name = gEngfuncs.PlayerInfo_ValueForKey( i, "name" );
+		if(( !model || !model[0] ) && ( !name || !name[0] ))
+		{
+			slot = i;
+			break;
+		}
 	}
 
-	if( (int)pFollow->value != found )
-		gEngfuncs.Cvar_SetValue( "_cl_menu_follow", found );
+	SetMenuCvar( pSlot, "_cl_menu_slot", slot );
+	SetMenuCvar( pM4, "_cl_menu_m4a1", gEngfuncs.pEventAPI->EV_FindModelIndex( "models/p_m4a1.mdl" ));
+	SetMenuCvar( pAk, "_cl_menu_ak47", gEngfuncs.pEventAPI->EV_FindModelIndex( "models/p_ak47.mdl" ));
 }
