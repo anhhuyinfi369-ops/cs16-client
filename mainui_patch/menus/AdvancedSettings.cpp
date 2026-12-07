@@ -666,6 +666,48 @@ static void Hands_LoadList( void )
 		}
 		EngFuncs::COM_FreeFile( buf );
 	}
+
+	// no list.txt (or nothing in it): list the tattoos found in the folder, from the
+	// names of their Man_Short / Girl_Short 512x512 pictures
+	if( n == 0 )
+	{
+		static const char *masks[] = {
+			"models/texture/hands/*_Man_Short_512x512.bmp", "models/texture/hands/*_Girl_Short_512x512.bmp" };
+		static const char *tails[] = { "_Man_Short_512x512.bmp", "_Girl_Short_512x512.bmp" };
+		for( int mi = 0; mi < 2; mi++ )
+		{
+			int num = 0;
+			char **list = EngFuncs::GetFilesList( masks[mi], &num, false );
+			for( int i = 0; list && i < num && n < HAND_MAX_TATTOOS; i++ )
+			{
+				if( !list[i] ) continue;
+				const char *fn = strrchr( list[i], '/' );
+				fn = fn ? fn + 1 : list[i];
+				const char *tail = NULL;
+				for( const char *c = fn; *c; c++ )
+					if( !strnicmp( c, tails[mi], strlen( tails[mi] ))) tail = c;
+				if( !tail || tail == fn || tail - fn >= 63 )
+					continue;
+				char file[64];
+				memcpy( file, fn, tail - fn );
+				file[tail - fn] = 0;
+				bool ok = true, dup = false;
+				for( const char *c = file; *c; c++ )
+					if( !(( *c >= 'a' && *c <= 'z' ) || ( *c >= 'A' && *c <= 'Z' ) || ( *c >= '0' && *c <= '9' ) || *c == '_' || *c == '-' ))
+						ok = false;
+				for( int k = 0; k < n && !dup; k++ )
+					dup = !stricmp( s_szTattooFile[k], file );
+				if( !ok || dup )
+					continue;
+				Q_strncpy( s_szTattooFile[n], file, sizeof( s_szTattooFile[n] ));
+				Q_strncpy( s_szTattooName[n], file, sizeof( s_szTattooName[n] ));
+				for( char *c = s_szTattooName[n]; *c; c++ ) if( *c == '_' ) *c = ' ';
+				s_handTattoo[n + 1].vi = s_handTattoo[n + 1].en = s_szTattooName[n];
+				s_handTattoo[n + 1].value = s_szTattooFile[n];
+				n++;
+			}
+		}
+	}
 	s_optHands[1].numChoices = s_optHands[2].numChoices = n + 1;
 }
 
