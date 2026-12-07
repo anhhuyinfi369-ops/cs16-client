@@ -40,10 +40,10 @@ static void ClassViewCvars( void )
 
 // [female-chars] the preview model holds a rifle: CT models/p_m4a1.mdl, T models/p_ak47.mdl,
 // in the aiming pose of the model (ref_aim_rifle / ref_aim_ak47). ui_class_weapon 0 turns it off.
-// The engine draws the menu models itself (not with the client), so the rifle is a second
-// entity that follows the preview model like the weapon of a player (MOVETYPE_FOLLOW).
-// Such an entity is only drawn when its aiment is an entity of the game with a studio
-// model: the client gives one in the cvar _cl_menu_follow (female_chars.cpp).
+// The engine draws the menu models itself (not with the client). Its player drawing puts the
+// weapon model in the hands, so with a rifle the preview is drawn as a player of a free
+// player slot (the engine then keeps the preview model). The client gives the free slot and
+// the model numbers of the rifles in _cl_menu_slot / _cl_menu_m4a1 / _cl_menu_ak47.
 // sequence number by name, read from the studio header of the model
 // (studio.h is not in the menu include paths: offsets of studiohdr_t / mstudioseqdesc_t)
 static int ClassModelSequence( model_t *mod, const char *label )
@@ -75,85 +75,57 @@ class CClassModelView : public CMenuPlayerModelView
 public:
 	CClassModelView()
 	{
-		memset( &weapon, 0, sizeof( weapon ));
-		weaponPath = NULL;
+		weaponCvar = NULL;
 		weaponAnim = NULL;
-		loadedWeapon[0] = 0;
 		posed = false;
 	}
 
-	const char *weaponPath; // models/p_m4a1.mdl or models/p_ak47.mdl (NULL: no rifle)
+	const char *weaponCvar; // _cl_menu_m4a1 or _cl_menu_ak47 (NULL: no rifle)
 	const char *weaponAnim; // ref_aim_rifle or ref_aim_ak47
 
 	void Draw() override
 	{
-		if( !ent || eOverrideMode != PMV_SHOWMODEL )
+		if( ent && eOverrideMode == PMV_SHOWMODEL )
 		{
-			CMenuPlayerModelView::Draw();
-			return;
-		}
+			float zoom = s_pClassZoom ? s_pClassZoom->value : 1.0f;
+			if( zoom < 0.5f ) zoom = 0.5f;
+			if( zoom > 6.0f ) zoom = 6.0f;
+			const float height = s_pClassHeight ? s_pClassHeight->value : 0.0f;
+			const float yaw = s_pClassYaw ? s_pClassYaw->value : 0.0f;
 
-		float zoom = s_pClassZoom ? s_pClassZoom->value : 1.0f;
-		if( zoom < 0.5f ) zoom = 0.5f;
-		if( zoom > 6.0f ) zoom = 6.0f;
-		const float height = s_pClassHeight ? s_pClassHeight->value : 0.0f;
-		const float yaw = s_pClassYaw ? s_pClassYaw->value : 0.0f;
+			// the old view shows 45 units above and below the middle (whole body)
+			ent->origin[0] = ent->curstate.origin[0] = ( 45.0f / zoom ) / tan( DEG2RAD( refdef.fov_y / 2.0f ));
+			ent->origin[1] = ent->curstate.origin[1] = 0.0f;
+			ent->origin[2] = ent->curstate.origin[2] = 2.0f - height;
+			ent->angles[1] = ent->curstate.angles[1] = 180.0f - yaw;
 
-		// the old view shows 45 units above and below the middle (whole body)
-		ent->origin[0] = ent->curstate.origin[0] = ( 45.0f / zoom ) / tan( DEG2RAD( refdef.fov_y / 2.0f ));
-		ent->origin[1] = ent->curstate.origin[1] = 0.0f;
-		ent->origin[2] = ent->curstate.origin[2] = 2.0f - height;
-		ent->angles[1] = ent->curstate.angles[1] = 180.0f - yaw;
-
-		if( !SetupWeapon() )
-		{
-			if( posed ) // back to the normal preview
+			if( !SetupWeapon() && posed )
 			{
+				// back to the normal preview
+				ent->player = false;
+				ent->curstate.number = 1;
+				ent->curstate.weaponmodel = 0;
 				ent->curstate.sequence = 1;
 				ent->curstate.blending[0] = 0;
-				ent->index = 0;
 				posed = false;
 			}
-			CMenuPlayerModelView::Draw();
-			return;
 		}
 
-		// like CMenuPlayerModelView::Draw, with the rifle as a second entity
-		UI_FillRect( m_scPos, m_scSize, backgroundColor );
-		UI_DrawRectangleExt( m_scPos, m_scSize, colorStroke, iStrokeWidth );
-
-		if( uiStatic.enableAlphaFactor )
-		{
-			ent->curstate.rendermode = kRenderTransTexture;
-			ent->curstate.renderamt = uiStatic.alphaFactor * 255;
-		}
-		else
-		{
-			ent->curstate.rendermode = kRenderNormal;
-			ent->curstate.renderamt = 255;
-		}
-		weapon.curstate.rendermode = ent->curstate.rendermode;
-		weapon.curstate.renderamt = ent->curstate.renderamt;
-
-		EngFuncs::ClearScene();
-		EngFuncs::CL_CreateVisibleEntity( ET_NORMAL, ent );
-		EngFuncs::CL_CreateVisibleEntity( ET_NORMAL, &weapon );
-		EngFuncs::RenderScene( &refdef );
+		CMenuPlayerModelView::Draw();
 	}
 
 private:
-	cl_entity_t weapon;
-	char loadedWeapon[64];
 	bool posed;
 
 	bool SetupWeapon( void )
 	{
-		if( !weaponPath || !ent->model || ( s_pClassWeapon && s_pClassWeapon->value == 0.0f ))
+		if( !weaponCvar || !ent->model || ( s_pClassWeapon && s_pClassWeapon->value == 0.0f ))
 			return false;
 
-		const int follow = (int)EngFuncs::GetCvarFloat( "_cl_menu_follow" );
-		if( follow <= 0 )
-			return false; // client without this feature, or no entity to follow
+		const int slot = (int)EngFuncs::GetCvarFloat( "_cl_menu_slot" );
+		const int weaponmodel = (int)EngFuncs::GetCvarFloat( weaponCvar );
+		if( slot <= 0 || weaponmodel <= 0 )
+			return false; // client without this feature, no free slot or rifle not loaded
 
 		int seq = ClassModelSequence( ent->model, weaponAnim );
 		if( seq < 0 )
@@ -161,37 +133,15 @@ private:
 		if( seq < 0 )
 			return false; // the model has no aiming pose: no rifle (it would float)
 
-		if( strcmp( loadedWeapon, weaponPath ))
-		{
-			memset( &weapon, 0, sizeof( weapon ));
-			EngFuncs::SetModel( &weapon, weaponPath );
-			Q_strncpy( loadedWeapon, weaponPath, sizeof( loadedWeapon ));
-		}
-		if( !weapon.model )
-			return false;
-
-		// the preview model gets the number of a game entity, the rifle follows it
-		ent->index = follow;
+		ent->player = true;
+		ent->index = 0;
+		ent->curstate.number = slot;
+		ent->curstate.weaponmodel = weaponmodel;
+		ent->curstate.gaitsequence = 0;
 		ent->curstate.sequence = seq;
 		ent->curstate.blending[0] = 127; // aim straight ahead
+		ent->curstate.body = 0;
 		posed = true;
-
-		weapon.index = 0;
-		weapon.player = false;
-		weapon.curstate.movetype = MOVETYPE_FOLLOW;
-		weapon.curstate.aiment = follow;
-		weapon.curstate.number = 0;
-		weapon.curstate.body = 0;
-		weapon.curstate.skin = 0;
-		weapon.curstate.scale = 1.0f;
-		weapon.curstate.framerate = 1.0f;
-		weapon.curstate.animtime = ent->curstate.animtime;
-		weapon.curstate.sequence = 0; // p_ models: their bones are taken from the hands
-		weapon.curstate.effects = ent->curstate.effects;
-		VectorCopy( ent->origin, weapon.origin );
-		VectorCopy( ent->curstate.origin, weapon.curstate.origin );
-		VectorCopy( ent->angles, weapon.angles );
-		VectorCopy( ent->curstate.angles, weapon.curstate.angles );
 		return true;
 	}
 };
@@ -285,7 +235,7 @@ protected:
 	// CT holds m4a1, T ak47 (player animation "rifle" for m4a1, as the weapon code says)
 	void SetPreviewWeapon( bool ct )
 	{
-		player.weaponPath = ct ? "models/p_m4a1.mdl" : "models/p_ak47.mdl";
+		player.weaponCvar = ct ? "_cl_menu_m4a1" : "_cl_menu_ak47";
 		player.weaponAnim = ct ? "ref_aim_rifle" : "ref_aim_ak47";
 	}
 
@@ -323,7 +273,7 @@ private:
 
 		bool showModel = true;
 
-		player.weaponPath = NULL; // set below for a class (no rifle for auto select)
+		player.weaponCvar = NULL; // set below for a class (no rifle for auto select)
 
 		// "sas_w" -> female version of "sas"
 		char base[64];
