@@ -89,6 +89,7 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "FPS limit", "Giới hạn FPS" },
 	{ "Favorite", "Yêu thích" },
 	{ "Female", "Nữ" },
+	{ "Press again to select", "Bấm lần nữa để chọn nhân vật này" },
 	{ "Favorites", "Yêu thích" },
 	{ "Forward", "Tiến" },
 	{ "Forward movement sensitivity", "Độ nhạy đi tới" },
