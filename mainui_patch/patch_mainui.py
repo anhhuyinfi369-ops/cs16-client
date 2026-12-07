@@ -228,13 +228,11 @@ if not os.path.exists(adv_src):
 else:
     shutil.copyfile(adv_src, os.path.join(root, 'menus', 'AdvancedSettings.cpp'))
     print('copied: menus/AdvancedSettings.cpp')
-    # weapon preview of the CSO hands tab (used by AdvancedSettings.cpp)
-    hp_src = os.path.join(here, 'menus', 'PCHandPreview.cpp')
-    if os.path.exists(hp_src):
-        shutil.copyfile(hp_src, os.path.join(root, 'menus', 'PCHandPreview.cpp'))
-        print('copied: menus/PCHandPreview.cpp')
-    else:
-        print('WARNING: mainui_patch/menus/PCHandPreview.cpp not found, the build will fail')
+    # the CSO hands tab was removed: delete its old preview file if an earlier run copied it
+    hp_old = os.path.join(root, 'menus', 'PCHandPreview.cpp')
+    if os.path.exists(hp_old):
+        os.remove(hp_old)
+        print('removed: menus/PCHandPreview.cpp')
 
     # a) button in the Configuration menu
     cfg_path = os.path.join(root, 'menus', 'Configuration.cpp')
@@ -972,3 +970,18 @@ bool UI_PCLoading_Update( void )
             else:
                 print('WARNING: CMenuServerBrowser::_VidInit not found')
 
+
+# ---- 6. [female-chars] class menu with the female characters (*_w)
+#         copies mainui_patch/menus/client/JoinClass.cpp over mainui_cpp/menus/client/JoinClass.cpp:
+#         4 classes + their 4 female versions per team ("joinclass 11".."14" for the
+#         female ones, the server needs regamedll_patch for them)
+FEM = '[female-chars]'
+jc_src = os.path.join(here, 'menus', 'client', 'JoinClass.cpp')
+jc_dst = os.path.join(root, 'menus', 'client', 'JoinClass.cpp')
+if not os.path.exists(jc_src):
+    print('NOTE: mainui_patch/menus/client/JoinClass.cpp not found, class menu not changed')
+elif not os.path.isdir(os.path.dirname(jc_dst)):
+    print('WARNING: menus/client/ not found in mainui_cpp, class menu not changed')
+else:
+    shutil.copyfile(jc_src, jc_dst)
+    print('copied (%s class menu): menus/client/JoinClass.cpp' % FEM)
