@@ -1,7 +1,9 @@
-# Builds libmenu_android_arm64.so (menu, with the mainui patches)
-# and libclient_android_arm64.so (client) for Android arm64.
-# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient arm64" -> Run workflow.
-name: Build libmenu + libclient arm64
+# Builds for Android arm64, with the patches:
+#   libmenu_android_arm64.so   (menu, mainui_patch)
+#   libclient_android_arm64.so (client)
+#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w)
+# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
+name: Build libmenu + libclient + libcs arm64
 on:
   push:
   workflow_dispatch:
@@ -12,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: libmenu + libclient arm64
+    name: libmenu + libclient + libcs arm64
     runs-on: ubuntu-latest
     steps:
       - name: Checkout sources
@@ -23,10 +25,12 @@ jobs:
 
       - name: Check submodules
         run: |
-          if [ ! -f 3rdparty/mainui_cpp/CMakeLists.txt ]; then
-            echo "::error::3rdparty/mainui_cpp is empty (submodule not checked out)"
-            exit 1
-          fi
+          for d in mainui_cpp ReGameDLL_CS yapb; do
+            if [ ! -f 3rdparty/$d/CMakeLists.txt ]; then
+              echo "::error::3rdparty/$d is empty (submodule not checked out)"
+              exit 1
+            fi
+          done
 
       - name: Setup compilation cache
         uses: actions/cache@v6
@@ -47,7 +51,16 @@ jobs:
             echo "No mainui_patch folder, building the menu without patches"
           fi
 
-      - name: Configure (client + menu)
+      - name: Apply ReGameDLL patches (female characters)
+        run: |
+          if [ -f regamedll_patch/patch_regamedll.py ]; then
+            python3 regamedll_patch/patch_regamedll.py 3rdparty/ReGameDLL_CS
+          else
+            echo "::error::regamedll_patch/patch_regamedll.py not found"
+            exit 1
+          fi
+
+      - name: Configure (client + menu + server)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
           if [ ! -d "$NDK" ]; then NDK=$ANDROID_NDK_LATEST_HOME; fi
@@ -61,23 +74,23 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DBUILD_CLIENT=ON \
             -DBUILD_MAINUI=ON \
-            -DBUILD_SERVER=OFF
+            -DBUILD_SERVER=ON
 
       - name: Build
-        run: cmake --build build-android --target client menu --parallel $(nproc)
+        run: cmake --build build-android --target client menu regamedll --parallel $(nproc)
 
       - name: Collect libraries
         run: |
           mkdir -p out
           find build-android -name 'libclient*.so' -exec cp {} out/ \;
           find build-android -name 'libmenu*.so' -exec cp {} out/ \;
+          find build-android -name 'libcs*.so' -exec cp {} out/ \;
           ls -l out
           # fail if one of them is missing
-          ls out/libclient*.so out/libmenu*.so > /dev/null
+          ls out/libclient*.so out/libmenu*.so out/libcs*.so > /dev/null
 
-      - name: Upload both libraries
+      - name: Upload libraries
         uses: actions/upload-artifact@v7
         with:
-          name: libmenu-libclient-android-arm64
+          name: libmenu-libclient-libcs-android-arm64
           path: out/*.so
-          
