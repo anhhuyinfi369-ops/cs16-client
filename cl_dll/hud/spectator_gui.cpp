@@ -47,10 +47,18 @@ version.
 #define INT_XPOS(x) int(XPOS(x) * ScreenWidth)
 #define INT_YPOS(y) int(YPOS(y) * ScreenHeight)
 
+// black bars at the top and bottom when dead / spectating:
+//   cl_spec_bars 2 = big bars as before (each 1/5 of the screen)
+//   cl_spec_bars 1 = thin bars, just tall enough for the text at the top (default)
+//   cl_spec_bars 0 = no bars, only the text
+static cvar_t *s_pCvarSpecBars = NULL;
+
 int CHudSpectatorGui::Init()
 {
 	if( !g_iXash )
 		return 1;
+
+	s_pCvarSpecBars = CVAR_CREATE( "cl_spec_bars", "1", FCVAR_ARCHIVE );
 
 	HOOK_MESSAGE( gHUD.m_SpectatorGui, SpecHealth );
 	HOOK_MESSAGE( gHUD.m_SpectatorGui, SpecHealth2 );
@@ -186,16 +194,31 @@ int CHudSpectatorGui::Draw( float flTime )
 		startpos = XRES(gHUD.m_Spectator.m_OverviewData.insetWindowWidth) + XRES(gHUD.m_Spectator.m_OverviewData.insetWindowX);
 		startpos *= ScreenWidth / TrueWidth; // hud_scale adjust
 	}
-	FillRGBABlend(startpos, 0, ScreenWidth - startpos, INT_YPOS(2), 0, 0, 0, 153);
-	FillRGBABlend(0, ScreenHeight - INT_YPOS(2), ScreenWidth, INT_YPOS(2), 0, 0, 0, 153);
+	// cl_spec_bars: height of the bars (textH = room for the 2 text lines at the top)
+	int textH = INT_YPOS(2);
+	int barH = textH;
+	const int specBars = s_pCvarSpecBars ? (int)s_pCvarSpecBars->value : 2;
+	if( specBars < 2 )
+	{
+		int thin = (int)( gHUD.GetCharHeight() * 4.5f );
+		if( thin < textH )
+			textH = thin;
+		barH = specBars <= 0 ? 0 : textH;
+	}
+
+	if( barH > 0 )
+	{
+		FillRGBABlend(startpos, 0, ScreenWidth - startpos, barH, 0, 0, 0, 153);
+		FillRGBABlend(0, ScreenHeight - barH, ScreenWidth, barH, 0, 0, 0, 153);
+	}
 
 	if ( gHUD.m_Spectator.m_drawstatus && gHUD.m_Spectator.m_drawstatus->value )
 	{
 		// divider
 		{
 			int divX = INT_XPOS(12.5);
-			int divTop = INT_YPOS(2) * 0.25;
-			int divBottom = INT_YPOS(2) * 0.5 + gHUD.GetCharHeight();
+			int divTop = textH * 0.25;
+			int divBottom = textH * 0.5 + gHUD.GetCharHeight();
 			int divH = divBottom - divTop;
 			if (divH < gHUD.GetCharHeight()) divH = gHUD.GetCharHeight();
 
@@ -211,7 +234,7 @@ int CHudSpectatorGui::Draw( float flTime )
 		}
 
 		{ // mapname. extradata
-			DrawUtils::DrawHudString( INT_XPOS(12.5) + 10, INT_YPOS(2) * 0.25, ScreenWidth, label.m_szMap, r, g, b );
+			DrawUtils::DrawHudString( INT_XPOS(12.5) + 10, textH * 0.25, ScreenWidth, label.m_szMap, r, g, b );
 
 			if( !m_bBombPlanted ) // timer remaining
 			{
@@ -223,7 +246,7 @@ int CHudSpectatorGui::Draw( float flTime )
 					gEngfuncs.pTriAPI->Color4f( 1.0f, 1.0f, 1.0f, 1.0f );
 
 					float quadX = INT_XPOS(12.5) + 10;
-					float quadY = INT_YPOS(2) * 0.5f;
+					float quadY = textH * 0.5f;
 					int uploadW = (int)gRenderAPI.RenderGetParm( PARM_TEX_WIDTH, m_hTimerTexture );
 					int uploadH = (int)gRenderAPI.RenderGetParm( PARM_TEX_HEIGHT, m_hTimerTexture );
 
@@ -234,7 +257,7 @@ int CHudSpectatorGui::Draw( float flTime )
 										(quadY + (float)uploadH) * gHUD.m_flScale );
 					// gEngfuncs.pTriAPI->End();
 				}
-				DrawUtils::DrawHudString( INT_XPOS(12.5) + gHUD.GetCharHeight() * 1.5 + gHUD.GetCharWidth('M') , INT_YPOS(2) * 0.5, ScreenWidth,
+				DrawUtils::DrawHudString( INT_XPOS(12.5) + gHUD.GetCharHeight() * 1.5 + gHUD.GetCharWidth('M') , textH * 0.5, ScreenWidth,
 										label.m_szTimer, r, g, b );
 			}
 		}
@@ -243,11 +266,11 @@ int CHudSpectatorGui::Draw( float flTime )
 		{ // draw team here
 			int iLen = DrawUtils::HudStringLen("Counter-Terrorists:" );
 
-			DrawUtils::DrawHudString( INT_XPOS(12.5) - iLen - 50 , INT_YPOS(2) * 0.25, INT_XPOS(12.5) - 50, "Counter-Terrorists:", r, g, b );
-			DrawUtils::DrawHudString( INT_XPOS(12.5) - iLen - 50, INT_YPOS(2) * 0.5, INT_XPOS(12.5) - 50, "Terrorists:", r, g, b );
+			DrawUtils::DrawHudString( INT_XPOS(12.5) - iLen - 50 , textH * 0.25, INT_XPOS(12.5) - 50, "Counter-Terrorists:", r, g, b );
+			DrawUtils::DrawHudString( INT_XPOS(12.5) - iLen - 50, textH * 0.5, INT_XPOS(12.5) - 50, "Terrorists:", r, g, b );
 			// count
-			DrawUtils::DrawHudNumberString( INT_XPOS(12.5) - 10, INT_YPOS(2) * 0.25, INT_XPOS(12.5) - 50, label.m_iCounterTerrorists, r, g, b );
-			DrawUtils::DrawHudNumberString( INT_XPOS(12.5) - 10, INT_YPOS(2) * 0.5,  INT_XPOS(12.5) - 50, label.m_iTerrorists,        r, g, b );
+			DrawUtils::DrawHudNumberString( INT_XPOS(12.5) - 10, textH * 0.25, INT_XPOS(12.5) - 50, label.m_iCounterTerrorists, r, g, b );
+			DrawUtils::DrawHudNumberString( INT_XPOS(12.5) - 10, textH * 0.5,  INT_XPOS(12.5) - 50, label.m_iTerrorists,        r, g, b );
 		}
 	}
 

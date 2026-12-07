@@ -155,6 +155,13 @@ int CHudMoney::Draw(float flTime)
 		iDigits++;
 	x -= ( iDigits - 5 ) * gHUD.m_iFontWidth;
 
+	{
+		// background box: dollar sign + digits
+		int padY = gHUD.m_iFontHeight / 4;
+		int w = iDollarWidth + iDigits * gHUD.m_iFontWidth;
+		DrawUtils::DrawHudBox( x - gHUD.m_iFontWidth / 2, y - padY, w + gHUD.m_iFontWidth, gHUD.m_iFontHeight + padY * 2 );
+	}
+
 	SPR_Set(m_hDollar.spr, r, g, b);
 	SPR_DrawAdditive(0, x, y, &m_hDollar.rect);
 
