@@ -184,6 +184,10 @@ public:
 		}
 	}
 
+	// translucent black box behind HUD items (cvar hud_box_alpha, 0 = off)
+	static bool HudBoxEnabled( void );
+	static void DrawHudBox( int x, int y, int wide, int tall );
+
 	static void Draw2DQuad( float x1, float y1, float x2, float y2 );
 	static void DrawStretchPic( float x, float y, float w, float h,
 								float s1 = 0, float t1 = 0, float s2 = 1, float t2 = 1);
