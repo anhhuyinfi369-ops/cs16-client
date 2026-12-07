@@ -219,11 +219,11 @@ int CHudTextMessage::MsgFunc_TextMsg( const char *pszName, int iSize, void *pbuf
 
 		ConvertCRtoNL( psz );
 
-		int len = DrawUtils::ConsoleStringLen( psz );
-
-		DrawUtils::DrawConsoleString( (ScreenWidth - len) / 2, ScreenHeight / 3, psz );
-
-		CenterPrint( psz );
+		// with hud_box_alpha the client draws the center text itself, inside a translucent box
+		if( DrawUtils::HudBoxEnabled() )
+			gHUD.m_Message.CenterPrintSet( psz );
+		else
+			CenterPrint( psz );
 		break;
 	}
 	case HUD_PRINTNOTIFY:

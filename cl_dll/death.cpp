@@ -117,8 +117,20 @@ int CHudDeathNotice :: Draw( float flTime )
 				x -= gHUD.GetSpriteRect(m_HUD_d_headshot).Width();
 
 			if ( !rgDeathNoticeList[i].bSuicide )
-			{
 				x -= (5 + DrawUtils::ConsoleStringLen( rgDeathNoticeList[i].szKiller ) );
+
+			if( DrawUtils::HudBoxEnabled() )
+			{
+				// keep a small margin from the screen edge and draw the background box
+				const int margin = 8, pad = 6;
+				x -= margin;
+				int tall = max( gHUD.GetSpriteRect(id).Height(), 16 ) + 2;
+				if( tall > 19 ) tall = 19; // rows are 20 px apart
+				DrawUtils::DrawHudBox( x - pad, y - 1, ScreenWidth - margin + pad - ( x - pad ), tall );
+			}
+
+			if ( !rgDeathNoticeList[i].bSuicide )
+			{
 
 				// Draw killers name
 				if ( rgDeathNoticeList[i].KillerColor )

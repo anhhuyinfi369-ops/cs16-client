@@ -70,6 +70,9 @@ void CHudMessage::Reset( void )
 	
 	m_gameTitleTime = 0;
 	m_pGameTitle = NULL;
+
+	m_szCenterPrint[0] = 0;
+	m_flCenterPrintEnd = 0;
 }
 
 
@@ -296,6 +299,15 @@ void CHudMessage::MessageDrawScan( client_textmessage_t *pMessage, float time )
 	m_parms.y = YPosition( pMessage->y, m_parms.totalHeight );
 	pText = pMessage->pMessage;
 
+	// background box around the whole message
+	if( m_parms.totalWidth < width )
+		m_parms.totalWidth = width; // last line is not counted by the loop above
+	if( m_parms.totalWidth > 0 && DrawUtils::HudBoxEnabled() )
+	{
+		int bx = XPosition( pMessage->x, m_parms.totalWidth, m_parms.totalWidth );
+		DrawUtils::DrawHudBox( bx - 8, m_parms.y - 4, m_parms.totalWidth + 16, m_parms.totalHeight + 8 );
+	}
+
 	m_parms.charTime = 0;
 
 	MessageScanStart();
@@ -346,6 +358,74 @@ void CHudMessage::MessageDrawScan( client_textmessage_t *pMessage, float time )
 }
 
 
+void CHudMessage::CenterPrintSet( const char *text )
+{
+	strncpy( m_szCenterPrint, text, sizeof( m_szCenterPrint ) - 1 );
+	m_szCenterPrint[sizeof( m_szCenterPrint ) - 1] = 0;
+
+	float holdTime = 2.0f;
+	cvar_t *scr_centertime = gEngfuncs.pfnGetCvarPointer( "scr_centertime" );
+	if( scr_centertime && scr_centertime->value > 0.0f )
+		holdTime = scr_centertime->value;
+
+	m_flCenterPrintEnd = gHUD.m_flTime + holdTime;
+	m_iFlags |= HUD_DRAW;
+}
+
+void CHudMessage::CenterPrintDraw( float fTime )
+{
+	if( !m_szCenterPrint[0] )
+		return;
+
+	if( fTime > m_flCenterPrintEnd || m_flCenterPrintEnd - fTime > 30.0f )
+	{
+		m_szCenterPrint[0] = 0;
+		return;
+	}
+
+	// split into lines
+	char lines[8][128];
+	int numLines = 0;
+	const char *p = m_szCenterPrint;
+	while( *p && numLines < 8 )
+	{
+		int n = 0;
+		while( *p && *p != '\n' )
+		{
+			if( n < (int)sizeof( lines[0] ) - 1 )
+				lines[numLines][n++] = *p;
+			p++;
+		}
+		lines[numLines][n] = 0;
+		numLines++;
+		if( *p == '\n' ) p++;
+	}
+
+	int lineW[8], maxW = 0, lineH = 0;
+	for( int i = 0; i < numLines; i++ )
+	{
+		int w = 0, h = 0;
+		DrawUtils::ConsoleStringSize( lines[i], &w, &h );
+		lineW[i] = w;
+		maxW = max( maxW, w );
+		lineH = max( lineH, h );
+	}
+	if( maxW <= 0 || lineH <= 0 )
+		return;
+
+	// same place as the engine center print (35% of the screen height)
+	int y = ScreenHeight * 0.35f - ( numLines * lineH ) / 2;
+
+	DrawUtils::DrawHudBox( ( ScreenWidth - maxW ) / 2 - 10, y - 5, maxW + 20, numLines * lineH + 10 );
+
+	for( int i = 0; i < numLines; i++ )
+	{
+		DrawUtils::SetConsoleTextColor( (unsigned char)255, (unsigned char)255, (unsigned char)255 );
+		DrawUtils::DrawConsoleString( ( ScreenWidth - lineW[i] ) / 2, y, lines[i] );
+		y += lineH;
+	}
+}
+
 int CHudMessage::Draw( float fTime )
 {
 	int i, drawn;
@@ -353,6 +433,10 @@ int CHudMessage::Draw( float fTime )
 	float endTime;
 
 	drawn = 0;
+
+	CenterPrintDraw( fTime );
+	if( m_szCenterPrint[0] )
+		drawn = 1;
 
 	if ( m_gameTitleTime > 0 )
 	{

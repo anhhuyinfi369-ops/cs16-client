@@ -152,6 +152,26 @@ int CHudSayText :: Draw( float flTime )
 		const char* text = g_szLineBuffer[i];
 		size_t length = strlen(text);
 
+		if( DrawUtils::HudBoxEnabled() )
+		{
+			// background box: measure the line without the color codes
+			char plain[256];
+			size_t n = 0;
+			for( size_t c = 0; c < length && n < sizeof( plain ) - 1; c++ )
+			{
+				if( text[c] == '\x01' || text[c] == '\x02' || text[c] == '\x03' || text[c] == '\x04' )
+					continue;
+				plain[n++] = text[c];
+			}
+			plain[n] = 0;
+
+			int w = 0, h = 0;
+			DrawUtils::ConsoleStringSize( plain, &w, &h );
+			if( h < line_height ) h = line_height;
+			if( w > 0 )
+				DrawUtils::DrawHudBox( LINE_START - 5, y, w + 10, h );
+		}
+
 		// default color if not set
 		DrawUtils::SetConsoleTextColor(g_ColorYellow[0], g_ColorYellow[1], g_ColorYellow[2]);
 

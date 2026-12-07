@@ -1115,6 +1115,9 @@ int CHudAmmo::Draw(float flTime)
 			// room for the number and the '|' and the current ammo
 			
 			x = ScreenWidth - (8 * AmmoWidth) - iIconWidth;
+			// background box: clip | ammo + icon
+			DrawUtils::DrawHudBox( x - AmmoWidth / 2, y - gHUD.m_iFontHeight / 4,
+				7 * AmmoWidth + AmmoWidth / 10 + iIconWidth + AmmoWidth, gHUD.m_iFontHeight + gHUD.m_iFontHeight / 2 );
 			x = DrawUtils::DrawHudNumber(x, y, iFlags | DHN_3DIGITS, pw->iClip, r, g, b);
 
 			int iBarWidth =  AmmoWidth/10;
@@ -1138,6 +1141,8 @@ int CHudAmmo::Draw(float flTime)
 		{
 			// SPR_Draw a bullets only line
 			x = ScreenWidth - 4 * AmmoWidth - iIconWidth;
+			DrawUtils::DrawHudBox( x - AmmoWidth / 2, y - gHUD.m_iFontHeight / 4,
+				3 * AmmoWidth + iIconWidth + AmmoWidth, gHUD.m_iFontHeight + gHUD.m_iFontHeight / 2 );
 			x = DrawUtils::DrawHudNumber(x, y, iFlags | DHN_3DIGITS, gWR.CountAmmo(pw->iAmmoType), r, g, b);
 		}
 
@@ -1157,6 +1162,8 @@ int CHudAmmo::Draw(float flTime)
 		{
 			y -= gHUD.m_iFontHeight + gHUD.m_iFontHeight/4;
 			x = ScreenWidth - 4 * AmmoWidth - iIconWidth;
+			DrawUtils::DrawHudBox( x - AmmoWidth / 2, y - gHUD.m_iFontHeight / 4,
+				3 * AmmoWidth + iIconWidth + AmmoWidth, gHUD.m_iFontHeight + gHUD.m_iFontHeight / 2 );
 			x = DrawUtils::DrawHudNumber(x, y, iFlags|DHN_3DIGITS, gWR.CountAmmo(pw->iAmmo2Type), r, g, b);
 
 			// Draw the ammo Icon

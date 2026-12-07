@@ -248,6 +248,10 @@ int CHudStatusBar :: Draw( float fTime )
 			y = (ScreenHeight / 2) + (TextHeight * hud_centerid->value );
 		}
 
+		// background box (skip lines that are only spaces)
+		if( TextWidth > 0 && strspn( m_szStatusBar[i], " " ) < strlen( m_szStatusBar[i] ))
+			DrawUtils::DrawHudBox( x - 5, y - 1, TextWidth + 10, TextHeight + 2 );
+
 		if ( m_pflNameColors[i] )
 			DrawUtils::SetConsoleTextColor( m_pflNameColors[i][0], m_pflNameColors[i][1], m_pflNameColors[i][2] );
 

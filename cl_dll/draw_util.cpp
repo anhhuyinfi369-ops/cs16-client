@@ -374,6 +374,22 @@ int DrawUtils::DrawHudNumber2( int x, int y, int iNumber, int r, int g, int b )
 	return ResX;
 }
 
+bool DrawUtils::HudBoxEnabled( void )
+{
+	return gHUD.hud_box_alpha && gHUD.hud_box_alpha->value > 0.0f;
+}
+
+void DrawUtils::DrawHudBox( int x, int y, int wide, int tall )
+{
+	if( !HudBoxEnabled() || wide <= 0 || tall <= 0 )
+		return;
+
+	int a = (int)gHUD.hud_box_alpha->value;
+	if( a > 255 ) a = 255;
+
+	FillRGBABlend( x, y, wide, tall, 0, 0, 0, a );
+}
+
 void DrawUtils::Draw2DQuad( float x1, float y1, float x2, float y2 )
 {
 	// REMOVE WHEN NANOGL BUG WILL BE FIXED
