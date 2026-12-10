@@ -147,6 +147,7 @@ int CHudScoreboard :: Init( void )
 	cl_showpacketloss = CVAR_CREATE( "cl_showpacketloss", "0", FCVAR_ARCHIVE );
 	cl_showplayerversion = CVAR_CREATE( "cl_showplayerversion", "0", 0 );
 	cl_show_scoreboard_on_death = CVAR_CREATE( "cl_show_scoreboard_on_death", "0", FCVAR_ARCHIVE );
+	cl_scoreboard_style = CVAR_CREATE( "cl_scoreboard_style", "1", FCVAR_ARCHIVE ); // 0 = classic list, 1 = side-by-side teams
 
 	return 1;
 }
@@ -242,6 +243,9 @@ int CHudScoreboard :: Draw( float flTime )
 		if( ystart < safe[1] ) ystart = safe[1];
 		if( yend > safe[1] + safe[3] ) yend = safe[1] + safe[3];
 	}
+
+	if( cl_scoreboard_style && cl_scoreboard_style->value && gHUD.m_Teamplay )
+		return DrawSplit( flTime );
 
 	return DrawScoreboard(flTime);
 }
@@ -611,6 +615,268 @@ int CHudScoreboard :: DrawPlayers( float list_slot, int nameoffset, const char *
 }
 
 
+//
+// Side-by-side scoreboard (cl_scoreboard_style 1)
+// CT on the left (blue), T on the right (red), big team scores in the middle,
+// map / server / time left on top, spectators and player count at the bottom.
+//
+static void SB_Outline( int x, int y, int w, int h, int r, int g, int b, int a )
+{
+	FillRGBA( x, y, w, 1, r, g, b, a );
+	FillRGBA( x, y + h - 1, w, 1, r, g, b, a );
+	FillRGBA( x, y + 1, 1, h - 2, r, g, b, a );
+	FillRGBA( x + w - 1, y + 1, 1, h - 2, r, g, b, a );
+}
+
+static bool SB_IsBot( int idx )
+{
+	const char *value = gEngfuncs.PlayerInfo_ValueForKey( idx, "*bot" );
+	return g_PlayerInfoList[idx].ping <= 5 && value && atoi( value ) > 0;
+}
+
+// players of one team, best first (frags desc, deaths asc)
+static int SB_CollectTeam( int teamnumber, int *list )
+{
+	int count = 0;
+
+	for( int i = 1; i < MAX_PLAYERS; i++ )
+	{
+		if( !g_PlayerInfoList[i].name || !g_PlayerInfoList[i].name[0] )
+			continue;
+
+		if( g_PlayerExtraInfo[i].teamnumber != teamnumber )
+			continue;
+
+		// insertion sort
+		int pos = count;
+		while( pos > 0 )
+		{
+			extra_player_info_t *a = &g_PlayerExtraInfo[list[pos - 1]];
+			extra_player_info_t *b = &g_PlayerExtraInfo[i];
+
+			if( a->frags > b->frags || ( a->frags == b->frags && a->deaths <= b->deaths ))
+				break;
+
+			list[pos] = list[pos - 1];
+			pos--;
+		}
+		list[pos] = i;
+		count++;
+	}
+
+	return count;
+}
+
+static int SB_TeamScore( int teamnumber, const int *list, int count )
+{
+	for( int j = 1; j <= MAX_TEAMS; j++ )
+	{
+		if( g_TeamInfo[j].teamnumber == teamnumber && g_TeamInfo[j].name[0] && g_TeamInfo[j].scores_overriden )
+			return g_TeamInfo[j].frags;
+	}
+
+	// no TeamScore message: sum of the frags
+	int frags = 0;
+	for( int i = 0; i < count; i++ )
+		frags += g_PlayerExtraInfo[list[i]].frags;
+	return frags;
+}
+
+static const char *SB_Localize( const char *token, const char *fallback )
+{
+	const char *s = Localize( token );
+	return ( !s || !s[0] || !strcmp( s, token )) ? fallback : s;
+}
+
+int CHudScoreboard :: DrawSplit( float fTime )
+{
+	GetAllPlayersInfo();
+
+	const int ch = max( gHUD.GetCharHeight(), 10 );
+	const int pad = 8;
+	const int width = xend - xstart;
+	const int height = yend - ystart;
+	char buf[128];
+
+	// --- frame
+	FillRGBABlend( xstart, ystart, width, height, 20, 18, 10, 150 );
+	SB_Outline( xstart, ystart, width, height, 200, 160, 60, 230 );
+	SB_Outline( xstart + 3, ystart + 3, width - 6, height - 6, 200, 160, 60, 110 );
+
+	// --- top line: map, server, time left
+	int y = ystart + pad;
+
+	char mapname[64] = "";
+	const char *level = gEngfuncs.pfnGetLevelName();
+	if( level && level[0] )
+	{
+		const char *slash = strrchr( level, '/' );
+		strncpy( mapname, slash ? slash + 1 : level, sizeof( mapname ) - 1 );
+		mapname[sizeof( mapname ) - 1] = 0;
+		char *dot = strrchr( mapname, '.' );
+		if( dot ) *dot = 0;
+	}
+
+	int x = DrawUtils::DrawHudString( xstart + pad * 2, y, xstart + width / 3, mapname, 235, 190, 70 );
+
+	if( gHUD.m_szServerName[0] )
+	{
+		snprintf( buf, sizeof( buf ), "Server : %s", gHUD.m_szServerName );
+		DrawUtils::DrawHudString( x + 30, y, xend - width / 4, buf, 235, 190, 70 );
+	}
+
+	int timeleft = (int)( gHUD.m_Timer.m_iTime + gHUD.m_Timer.m_fStartTime - gHUD.m_flTime );
+	if( timeleft < 0 ) timeleft = 0;
+	snprintf( buf, sizeof( buf ), "Time left : %d:%02d", timeleft / 60, timeleft % 60 );
+	DrawUtils::DrawHudStringReverse( xend - pad * 2, y, xend - width / 4, buf, 235, 190, 70 );
+
+	y += ch + pad;
+
+	// --- the two columns
+	const int gap = 6;
+	const int colW = ( width - pad * 2 - gap ) / 2;
+	const int colX[2] = { xstart + pad, xstart + pad + colW + gap };
+	const int teamNum[2] = { TEAM_CT, TEAM_TERRORIST };
+	const int bg[2][3] = { { 90, 140, 200 }, { 200, 80, 80 } };
+	const int line[2][3] = { { 150, 190, 230 }, { 230, 140, 140 } };
+	const int text[2][3] = { { 120, 215, 235 }, { 240, 110, 100 } };
+	const char *teamName[2] = {
+		SB_Localize( "#Cstrike_ScoreBoard_CT", "Counter-Terrorists" ),
+		SB_Localize( "#Cstrike_ScoreBoard_Ter", "Terrorists" ) };
+
+	const wrect_t &numRect = gHUD.GetSpriteRect( gHUD.m_HUD_number_0 );
+	const int numW = numRect.right - numRect.left;
+	const int numH = numRect.bottom - numRect.top;
+	const int headH = max( numH, ch * 2 ) + 10;
+	const int footerY = yend - pad - ch;
+	const int rowH = ch + 4;
+
+	int list[MAX_PLAYERS];
+
+	for( int side = 0; side < 2; side++ )
+	{
+		const int cx = colX[side];
+		const int tr = text[side][0], tg = text[side][1], tb = text[side][2];
+		const int count = SB_CollectTeam( teamNum[side], list );
+		const int score = SB_TeamScore( teamNum[side], list, count );
+
+		int alive = 0;
+		for( int i = 0; i < count; i++ )
+			if( !g_PlayerExtraInfo[list[i]].dead ) alive++;
+
+		// team header
+		FillRGBABlend( cx, y, colW, headH, bg[side][0], bg[side][1], bg[side][2], 110 );
+		SB_Outline( cx, y, colW, headH, line[side][0], line[side][1], line[side][2], 200 );
+
+		snprintf( buf, sizeof( buf ), "%d / %d  alive", alive, count );
+		const int digits = DrawUtils::GetNumWidth( score, DHN_DRAWZERO );
+		const int scoreY = y + ( headH - numH ) / 2;
+
+		if( side == 0 )
+		{
+			DrawUtils::DrawHudString( cx + pad, y + 5, cx + colW - digits * numW - pad * 2, teamName[side], 255, 255, 255 );
+			DrawUtils::DrawHudString( cx + pad * 3, y + 5 + ch + 2, cx + colW - digits * numW - pad * 2, buf, 230, 230, 230 );
+			DrawUtils::DrawHudNumber( cx + colW - pad - digits * numW, scoreY, DHN_DRAWZERO, score, 255, 255, 255 );
+		}
+		else
+		{
+			DrawUtils::DrawHudStringReverse( cx + colW - pad, y + 5, cx + digits * numW + pad * 2, teamName[side], 255, 255, 255 );
+			DrawUtils::DrawHudStringReverse( cx + colW - pad * 3, y + 5 + ch + 2, cx + digits * numW + pad * 2, buf, 230, 230, 230 );
+			DrawUtils::DrawHudNumber( cx + pad, scoreY, DHN_DRAWZERO, score, 255, 255, 255 );
+		}
+
+		// column titles
+		const int colName   = cx + pad + 28;
+		const int colPing   = cx + colW - pad;
+		const int colDeaths = cx + colW * 78 / 100;
+		const int colScore  = cx + colW * 65 / 100;
+		const int ty = y + headH + 4;
+
+		DrawUtils::DrawHudString( colName, ty, colScore - 60, "Player", tr, tg, tb );
+		DrawUtils::DrawHudStringReverse( colScore, ty, colScore - 60, SB_Localize( "#PlayerScore", "Score" ), tr, tg, tb );
+		DrawUtils::DrawHudStringReverse( colDeaths, ty, colScore + 4, SB_Localize( "#PlayerDeath", "Deaths" ), tr, tg, tb );
+		DrawUtils::DrawHudStringReverse( colPing, ty, colDeaths + 4, SB_Localize( "#PlayerPing", "Latency" ), tr, tg, tb );
+
+		// player list box
+		const int listY = ty + ch + 4;
+		const int listH = footerY - pad - listY;
+		if( listH <= rowH )
+			continue;
+
+		FillRGBABlend( cx, listY, colW, listH, bg[side][0] / 2, bg[side][1] / 2, bg[side][2] / 2, 70 );
+		SB_Outline( cx, listY, colW, listH, line[side][0], line[side][1], line[side][2], 200 );
+
+		int py = listY + 4;
+		for( int i = 0; i < count; i++ )
+		{
+			if( py + rowH > listY + listH )
+				break; // no more room
+
+			const int idx = list[i];
+			extra_player_info_t *ex = &g_PlayerExtraInfo[idx];
+			hud_player_info_t *pl = &g_PlayerInfoList[idx];
+
+			int r = tr, g = tg, b = tb;
+			if( ex->dead )
+			{
+				r = r / 2 + 40; g = g / 2 + 40; b = b / 2 + 40;
+			}
+
+			if( pl->thisplayer )
+				SB_Outline( cx + 3, py - 1, colW - 6, rowH + 1, 220, 180, 60, 255 );
+
+			// status mark in front of the name
+			if( ex->dead )
+				DrawUtils::DrawHudString( cx + pad, py, colName - 2, "x", 200, 80, 70 );
+			else if( ex->has_c4 )
+				DrawUtils::DrawHudString( cx + pad, py, colName - 2, "C4", 255, 176, 0 );
+			else if( ex->vip )
+				DrawUtils::DrawHudString( cx + pad, py, colName - 2, "VIP", 255, 176, 0 );
+			else if( ex->has_defuse_kit )
+				DrawUtils::DrawHudString( cx + pad, py, colName - 2, "K", 120, 200, 255 );
+
+			DrawUtils::DrawHudString( colName, py, colScore - 50, pl->name, r, g, b );
+			DrawUtils::DrawHudNumberString( colScore, py, colScore - 50, ex->frags, r, g, b );
+			DrawUtils::DrawHudNumberString( colDeaths, py, colScore + 4, ex->deaths, r, g, b );
+
+			if( SB_IsBot( idx ))
+				DrawUtils::DrawHudStringReverse( colPing, py, colDeaths + 4, "BOT", r, g, b );
+			else
+				DrawUtils::DrawHudNumberString( colPing, py, colDeaths + 4, pl->ping, r, g, b );
+
+			py += rowH;
+		}
+	}
+
+	// --- footer: spectators and player count
+	buf[0] = 0;
+	int spectators = 0, players = 0;
+	for( int i = 1; i < MAX_PLAYERS; i++ )
+	{
+		if( !g_PlayerInfoList[i].name || !g_PlayerInfoList[i].name[0] )
+			continue;
+		players++;
+
+		int team = g_PlayerExtraInfo[i].teamnumber;
+		if( team == TEAM_CT || team == TEAM_TERRORIST )
+			continue;
+
+		size_t len = strlen( buf );
+		if( len + 4 < sizeof( buf ))
+			snprintf( buf + len, sizeof( buf ) - len, "%s%s", spectators ? ", " : "Spectators: ", g_PlayerInfoList[i].name );
+		spectators++;
+	}
+	if( !spectators )
+		strncpy( buf, "No spectators", sizeof( buf ));
+
+	DrawUtils::DrawHudString( xstart + pad * 2, footerY, xstart + width * 2 / 3, buf, 240, 240, 240 );
+
+	snprintf( buf, sizeof( buf ), "Players: %d / %d", players, gEngfuncs.GetMaxClients() );
+	DrawUtils::DrawHudStringReverse( xend - pad * 2, footerY, xstart + width * 2 / 3, buf, 240, 240, 240 );
+
+	return 1;
+}
+
 void CHudScoreboard :: GetAllPlayersInfo( void )
 {
 	memset( &g_PlayerInfoList[0], 0, sizeof( g_PlayerInfoList[0] ));
@@ -765,7 +1031,7 @@ int CHudScoreboard :: MsgFunc_TeamScore( const char *pszName, int iSize, void *p
 	}
 
 	// find the team matching the name
-	for ( i = 0; i < m_iNumTeams; i++ )
+	for ( i = 1; i <= m_iNumTeams; i++ )
 	{
 		if ( !stricmp( TeamName, g_TeamInfo[i].name ) )
 			break;

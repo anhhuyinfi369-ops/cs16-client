@@ -101,6 +101,12 @@ int CHudTimer::Draw( float fTime )
 	int x = (ScreenWidth - totalWidth) / 2;
 	int y = ScreenHeight - 1.5 * gHUD.m_iFontHeight;
 
+	{
+		// background box
+		int padY = gHUD.m_iFontHeight / 4;
+		DrawUtils::DrawHudBox( x - iDigitWidth / 2, y - padY, totalWidth + iDigitWidth, gHUD.m_iFontHeight + padY * 2 );
+	}
+
 	SPR_Set(gHUD.GetSprite(m_HUD_timer), r, g, b);
 	SPR_DrawAdditive(0, x, y, &gHUD.GetSpriteRect(m_HUD_timer));
 	x += iWatchWidth;
