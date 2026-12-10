@@ -250,7 +250,8 @@ int CHudHealth::Draw(float flTime)
 {
 	if( !(gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) && !gEngfuncs.IsSpectateOnly() )
 	{
-		DrawHealthBar( flTime );
+		if( !gHUD.m_CFL.IsActive() ) // the CrossFire HUD draws its own HP panel
+			DrawHealthBar( flTime );
 		DrawDamage( flTime );
 		DrawPain( flTime );
 	}
@@ -276,22 +277,12 @@ void CHudHealth::DrawHealthBar( float flTime )
 		y = ScreenHeight - gHUD.m_iFontHeight - gHUD.m_iFontHeight / 2;
 		x = CrossWidth /2;
 
-		int idx = gEngfuncs.GetLocalPlayer()->index;
-
-		{
-			// background box: cross icon + 3 digits (more for big health values)
-			int digits = 3;
-			if( idx >= 1 && idx <= MAX_PLAYERS && g_PlayerExtraInfo[idx].sb_health > 255 )
-				for( int n = g_PlayerExtraInfo[idx].sb_health / 1000; n > 0; n /= 10 ) digits++;
-			int padY = gHUD.m_iFontHeight / 4;
-			int right = CrossWidth + HealthWidth / 2 + digits * HealthWidth;
-			DrawUtils::DrawHudBox( x - HealthWidth / 2, y - padY, right - x + HealthWidth, gHUD.m_iFontHeight + padY * 2 );
-		}
-
 		SPR_Set(gHUD.GetSprite(m_HUD_cross), r, g, b);
 		SPR_DrawAdditive(0, x, y, &gHUD.GetSpriteRect(m_HUD_cross));
 
 		x = CrossWidth + HealthWidth / 2;
+
+		int idx = gEngfuncs.GetLocalPlayer()->index;
 
 		if( idx >= 1 && idx <= MAX_PLAYERS && g_PlayerExtraInfo[idx].sb_health > 255 )
 			x = DrawUtils::DrawHudNumber2( x, y, g_PlayerExtraInfo[idx].sb_health, r, g, b );

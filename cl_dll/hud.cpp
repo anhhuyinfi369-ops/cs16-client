@@ -322,7 +322,6 @@ void CHud :: Init( void )
 	CVAR_CREATE( "numericalmenu", "1", FCVAR_ARCHIVE );
 	CVAR_CREATE( "numericalmenu_clientonly", "1", FCVAR_ARCHIVE );
 	CVAR_CREATE( "checkscoreboard", "1", FCVAR_ARCHIVE );
-	hud_box_alpha = CVAR_CREATE( "hud_box_alpha", "110", FCVAR_ARCHIVE ); // 0 = no boxes, 1..255 = box opacity
 	cscl_currentmap = CVAR_CREATE( "cscl_currentmap", "", 0 );
 	cscl_mapprefix = CVAR_CREATE( "cscl_mapprefix", "", 0 );
 	cscl_currentmoney = CVAR_CREATE( "cscl_currentmoney", "0", 0 );
@@ -404,6 +403,7 @@ void CHud :: Init( void )
 	m_StatusIcons.Init();
 	m_Radar.Init();
 	m_Scenario.Init();
+	m_CFL.Init();
 
 	// chat, death notice, status bars and other
 	m_SayText.Init();

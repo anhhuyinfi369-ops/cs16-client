@@ -370,7 +370,6 @@ public:
 	int DrawScoreboard( float flTime );
 	int DrawTeams( float listslot );
 	int DrawPlayers( float listslot, int nameoffset = 0, const char *team = NULL ); // returns the ypos where it finishes drawing
-	int DrawSplit( float flTime ); // side-by-side layout (cl_scoreboard_style 1)
 
 	void DeathMsg( int killer, int victim );
 	void SetScoreboardDefaults( void );
@@ -403,7 +402,6 @@ private:
 	cvar_t *cl_showpacketloss;
 	cvar_t *cl_showplayerversion;
 	cvar_t *cl_show_scoreboard_on_death;
-	cvar_t *cl_scoreboard_style;
 };
 
 //
@@ -583,6 +581,7 @@ private:
 //
 class CHudBattery: public CHudBase
 {
+	friend class CHudCFL;
 public:
 	int Init( void );
 	int VidInit( void );
@@ -699,10 +698,6 @@ public:
 	void MessageScanNextChar( void );
 	void Reset( void );
 
-	// center print drawn by the client (so it can have a background box)
-	void CenterPrintSet( const char *text );
-	void CenterPrintDraw( float fTime );
-
 	client_textmessage_t *AllocMessage( const char *text = NULL, client_textmessage_t *copyFrom = NULL );
 
 private:
@@ -714,9 +709,6 @@ private:
 
 	int m_HUD_title_life;
 	int m_HUD_title_half;
-
-	char  m_szCenterPrint[512];
-	float m_flCenterPrintEnd;
 };
 
 //
@@ -809,7 +801,7 @@ public:
 class CHudTimer: public CHudBase
 {
 	friend class CHudSpectatorGui;
-	friend class CHudScoreboard;
+	friend class CHudCFL;
 public:
 	int Init( void );
 	int VidInit( void );
@@ -971,6 +963,48 @@ private:
 //
 //-----------------------------------------------------
 //
+// CrossFire-style HUD: team scoreboard (top) + armor/health panel (bottom left)
+// toggled with the "hud_cfl" cvar or the "hud_cfl_toggle" command
+class CHudCFL : public CHudBase
+{
+public:
+	int Init( void );
+	int VidInit( void );
+	int Draw( float flTime );
+	void Reset( void );
+	void Shutdown( void );
+	CHudUserCmd(Toggle);
+
+	// true when the new HUD is drawn, so the stock health/armor/timer must hide
+	bool IsActive( void );
+
+	// round wins, filled by CHudScoreboard::MsgFunc_TeamScore
+	int m_iWinsCT;
+	int m_iWinsT;
+
+private:
+	bool LoadTextures( void );
+	void FreeTextures( void );
+	void DrawTex( int tex, float x, float y, float w, float h, int r = 255, int g = 255, int b = 255, int a = 255 );
+	float NumWidth( const char *str, float h );
+	void DrawNum( const char *str, float x, float y, float h, int align, int r, int g, int b, int a, float maxw = 0 );
+	void DrawScoreboard( void );
+	void DrawHealthPanel( void );
+
+	cvar_t *hud_cfl;
+	cvar_t *hud_cfl_scale;
+	cvar_t *hud_cfl_hp_x;
+	cvar_t *hud_cfl_hp_y;
+
+	int m_hBar, m_hTab, m_hPillCT, m_hPillT, m_hPillOff;
+	int m_hBadge, m_hPlateAC, m_hPlateHP, m_hNum;
+	bool m_bLoaded, m_bFailed;
+	float m_flNextPlayerUpdate;
+};
+
+//
+//-----------------------------------------------------
+//
 
 class CHud
 {
@@ -1051,7 +1085,6 @@ public:
 	int		m_iFOV;
 	int		m_Teamplay;
 	cvar_t *m_pCvarDraw;
-	cvar_t *hud_box_alpha; // translucent black box behind HUD items, 0 = off
 	cvar_t *fastsprites;
 	cvar_t *cl_nopred;
 	cvar_t *cl_weapon_wallpuff;
@@ -1103,6 +1136,7 @@ public:
 	CHudRadar       m_Radar;
 	CHudSpectatorGui m_SpectatorGui;
 	CHudScenario	m_Scenario;
+	CHudCFL         m_CFL;
 
 	// user messages
 	CHudMsgFunc(Damage);
@@ -1174,11 +1208,3 @@ extern int g_iTeamNumber;
 extern int g_iUser1;
 extern int g_iUser2;
 extern int g_iUser3;
-
-// female characters: model name ends with "_w" (female_chars.cpp)
-bool CL_ModelIsFemale( const char *model );
-bool CL_IsFemalePlayer( int index );
-int  CL_ViewPlayerIndex( void );
-bool CL_ViewPlayerIsFemale( void );
-bool CL_PlayFemaleRadio( const char *msg, int pitch );
-void CL_UpdateMenuFollowIndex( void );

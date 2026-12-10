@@ -74,6 +74,9 @@ int CHudBattery::Draw( float flTime )
 	if( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH )
 		return 1;
 
+	if( gHUD.m_CFL.IsActive() ) // the CrossFire HUD draws its own AC panel
+		return 1;
+
 	if (!(gHUD.m_iWeaponBits & (1<<(WEAPON_SUIT)) ))
 		return 1;
 
@@ -112,14 +115,6 @@ int CHudBattery::Draw( float flTime )
 	
 	y = ScreenHeight - gHUD.m_iFontHeight - gHUD.m_iFontHeight / 2;
 	x = ScreenWidth / 5;
-
-	{
-		// background box: armor icon + 3 digits
-		int digitW = gHUD.GetSpriteRect( gHUD.m_HUD_number_0 ).Width();
-		int padY = gHUD.m_iFontHeight / 4;
-		int w = m_hEmpty[m_enArmorType].rect.Width() + 3 * digitW;
-		DrawUtils::DrawHudBox( x - digitW / 2, y - padY, w + digitW, gHUD.m_iFontHeight + padY * 2 );
-	}
 
 	// make sure we have the right sprite handles
 	SPR_Set( m_hFull[m_enArmorType].spr, r, g, b );
