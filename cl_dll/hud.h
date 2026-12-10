@@ -370,6 +370,7 @@ public:
 	int DrawScoreboard( float flTime );
 	int DrawTeams( float listslot );
 	int DrawPlayers( float listslot, int nameoffset = 0, const char *team = NULL ); // returns the ypos where it finishes drawing
+	int DrawSplit( float flTime ); // side-by-side layout (cl_scoreboard_style 1)
 
 	void DeathMsg( int killer, int victim );
 	void SetScoreboardDefaults( void );
@@ -402,6 +403,7 @@ private:
 	cvar_t *cl_showpacketloss;
 	cvar_t *cl_showplayerversion;
 	cvar_t *cl_show_scoreboard_on_death;
+	cvar_t *cl_scoreboard_style;
 };
 
 //
@@ -698,6 +700,10 @@ public:
 	void MessageScanNextChar( void );
 	void Reset( void );
 
+	// center print drawn by the client (so it can have a background box)
+	void CenterPrintSet( const char *text );
+	void CenterPrintDraw( float fTime );
+
 	client_textmessage_t *AllocMessage( const char *text = NULL, client_textmessage_t *copyFrom = NULL );
 
 private:
@@ -709,6 +715,9 @@ private:
 
 	int m_HUD_title_life;
 	int m_HUD_title_half;
+
+	char  m_szCenterPrint[512];
+	float m_flCenterPrintEnd;
 };
 
 //
@@ -802,6 +811,7 @@ class CHudTimer: public CHudBase
 {
 	friend class CHudSpectatorGui;
 	friend class CHudCFL;
+	friend class CHudScoreboard;
 public:
 	int Init( void );
 	int VidInit( void );
@@ -1085,6 +1095,7 @@ public:
 	int		m_iFOV;
 	int		m_Teamplay;
 	cvar_t *m_pCvarDraw;
+	cvar_t *hud_box_alpha; // translucent black box behind HUD items, 0 = off
 	cvar_t *fastsprites;
 	cvar_t *cl_nopred;
 	cvar_t *cl_weapon_wallpuff;
@@ -1208,3 +1219,11 @@ extern int g_iTeamNumber;
 extern int g_iUser1;
 extern int g_iUser2;
 extern int g_iUser3;
+
+// female characters: model name ends with "_w" (female_chars.cpp)
+bool CL_ModelIsFemale( const char *model );
+bool CL_IsFemalePlayer( int index );
+int  CL_ViewPlayerIndex( void );
+bool CL_ViewPlayerIsFemale( void );
+bool CL_PlayFemaleRadio( const char *msg, int pitch );
+void CL_UpdateMenuFollowIndex( void );
