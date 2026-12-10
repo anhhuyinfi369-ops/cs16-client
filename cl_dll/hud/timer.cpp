@@ -59,6 +59,9 @@ int CHudTimer::Draw( float fTime )
 	if( gHUD.m_iHideHUDDisplay & ( HIDEHUD_TIMER | HIDEHUD_ALL ) )
 		return 1;
 
+	if( gHUD.m_CFL.IsActive() ) // the CrossFire HUD shows the time in its scoreboard
+		return 1;
+
 	if (!(gHUD.m_iWeaponBits & (1<<(WEAPON_SUIT)) ))
 		return 1;
 
@@ -97,12 +100,6 @@ int CHudTimer::Draw( float fTime )
 
 	int x = (ScreenWidth - totalWidth) / 2;
 	int y = ScreenHeight - 1.5 * gHUD.m_iFontHeight;
-
-	{
-		// background box
-		int padY = gHUD.m_iFontHeight / 4;
-		DrawUtils::DrawHudBox( x - iDigitWidth / 2, y - padY, totalWidth + iDigitWidth, gHUD.m_iFontHeight + padY * 2 );
-	}
 
 	SPR_Set(gHUD.GetSprite(m_HUD_timer), r, g, b);
 	SPR_DrawAdditive(0, x, y, &gHUD.GetSpriteRect(m_HUD_timer));
