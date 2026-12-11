@@ -342,9 +342,6 @@ void StudioPreloadExternalTextures( void )
 // e.g. "f_ak47_Male_hand_Low" and "f_p90_Female_hand_Low". The weapon code always sends
 // an even body value, so the first (male) one is drawn; cl_hand_female picks the hands.
 static cvar_t *s_pCvarHandFemale = NULL;
-// cl_hand_auto 1: the character picks the hands (female characters *_w -> female hands),
-// cl_hand_female is used only with cl_hand_auto 0
-static cvar_t *s_pCvarHandAuto = NULL;
 
 static bool StrHasNoCase( const char *s, const char *sub )
 {
@@ -363,20 +360,10 @@ static bool HandNameIsFemale( const char *name )
 // body value with the hand sub model chosen by cl_hand_female (-1 = leave as the game sets it)
 static int StudioHandBody( studiohdr_t *hdr, int body )
 {
-	if( !hdr )
+	if( !s_pCvarHandFemale || s_pCvarHandFemale->value < 0.0f || !hdr )
 		return body;
 
-	bool female;
-	if( s_pCvarHandAuto && s_pCvarHandAuto->value != 0.0f )
-	{
-		female = CL_ViewPlayerIsFemale();
-	}
-	else
-	{
-		if( !s_pCvarHandFemale || s_pCvarHandFemale->value < 0.0f )
-			return body;
-		female = s_pCvarHandFemale->value != 0.0f;
-	}
+	const bool female = s_pCvarHandFemale->value != 0.0f;
 	mstudiobodyparts_t *parts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
 
 	for( int i = 0; i < hdr->numbodyparts; i++ )
@@ -409,6 +396,283 @@ static int StudioHandBody( studiohdr_t *hdr, int body )
 	return body;
 }
 
+// ---- separate hands (cl_viewhand) over v_ models that already have their own hands ----
+// When a hand model of cl_viewhand is drawn over the weapon, the weapon's own hands are
+// hidden, so a v_ model with built-in hands can wear any hand model of models/hand/.
+// A mesh of the weapon is hidden when its texture name
+//   - has one of the words of cl_viewhand_hidetex (default "hand;arm;glove;finger;sleeve;view_skin"), or
+//   - is listed in models/hand/hide_textures.txt:   <v_ model name or *>  <texture name>
+// Bones of the hand model take the transform of the weapon bone with the same name, or
+// the one named for it in models/hand/bonemap.txt:  "<hand model bone>"  "<weapon bone>"
+// Commands: hand_texinfo (textures of the weapon, [hide] = hidden), viewhand_bones
+// (which hand bone follows which weapon bone), viewhand_reload (read the two files again).
+//   cl_viewhand_hide 1/0 - hide the weapon's own hands while cl_viewhand hands are drawn
+static cvar_t *s_pCvarViewHandHide = NULL;
+static cvar_t *s_pCvarViewHandHideTex = NULL;
+
+#define VH_BONEMAP_FILE  "models/hand/bonemap.txt"
+#define VH_HIDETEX_FILE  "models/hand/hide_textures.txt"
+#define VH_MAX_BONEMAP   256
+#define VH_MAX_HIDETEX   512
+#define VH_MAX_HIDDEN    512
+
+struct vhBoneMap_t { char hand[32]; char weapon[32]; };
+struct vhHideTex_t { char model[64]; char tex[64]; };
+struct vhHidden_t  { mstudiomesh_t *mesh; int triindex; };
+
+static vhBoneMap_t s_vhBoneMap[VH_MAX_BONEMAP];
+static int s_numVhBoneMap = 0;
+static vhHideTex_t s_vhHideTex[VH_MAX_HIDETEX];
+static int s_numVhHideTex = 0;
+static bool s_vhFilesLoaded = false;
+static vhHidden_t s_vhHidden[VH_MAX_HIDDEN];
+static int s_numVhHidden = 0;
+
+static void VH_Copy( char *dst, const char *src, size_t size )
+{
+	strncpy( dst, src, size - 1 );
+	dst[size - 1] = 0;
+}
+
+// file name without folder and extension: "models/v_ak47.mdl" -> "v_ak47"
+static void VH_BaseName( const char *in, char *out, size_t size )
+{
+	const char *s = in;
+	for( const char *p = in; *p; p++ )
+		if( *p == '/' || *p == '\\' )
+			s = p + 1;
+	VH_Copy( out, s, size );
+	char *dot = strrchr( out, '.' );
+	if( dot ) *dot = 0;
+}
+
+// texture names equal, ignoring case and the extension (.bmp)
+static bool VH_TexNameEq( const char *a, const char *b )
+{
+	char x[64], y[64];
+	VH_BaseName( a, x, sizeof( x ));
+	VH_BaseName( b, y, sizeof( y ));
+	return !stricmp( x, y );
+}
+
+static void VH_LoadFiles( void )
+{
+	char token[1024];
+	s_vhFilesLoaded = true;
+	s_numVhBoneMap = s_numVhHideTex = 0;
+
+	char *afile = (char *)gEngfuncs.COM_LoadFile( VH_BONEMAP_FILE, 5, NULL );
+	if( afile )
+	{
+		char *p = afile;
+		while( s_numVhBoneMap < VH_MAX_BONEMAP && ( p = gEngfuncs.COM_ParseFile( p, token )) && token[0] )
+		{
+			vhBoneMap_t *m = &s_vhBoneMap[s_numVhBoneMap];
+			VH_Copy( m->hand, token, sizeof( m->hand ));
+			if( !( p = gEngfuncs.COM_ParseFile( p, token )) || !token[0] )
+				break;
+			if( !strcmp( token, "=" ) && ( !( p = gEngfuncs.COM_ParseFile( p, token )) || !token[0] ))
+				break; // "a" = "b" is fine too
+			VH_Copy( m->weapon, token, sizeof( m->weapon ));
+			s_numVhBoneMap++;
+		}
+		gEngfuncs.COM_FreeFile( afile );
+	}
+
+	afile = (char *)gEngfuncs.COM_LoadFile( VH_HIDETEX_FILE, 5, NULL );
+	if( afile )
+	{
+		char *p = afile;
+		while( s_numVhHideTex < VH_MAX_HIDETEX && ( p = gEngfuncs.COM_ParseFile( p, token )) && token[0] )
+		{
+			vhHideTex_t *h = &s_vhHideTex[s_numVhHideTex];
+			VH_BaseName( token, h->model, sizeof( h->model ));
+			if( !strcmp( token, "*" )) VH_Copy( h->model, "*", sizeof( h->model ));
+			if( !( p = gEngfuncs.COM_ParseFile( p, token )) || !token[0] )
+				break;
+			VH_Copy( h->tex, token, sizeof( h->tex ));
+			s_numVhHideTex++;
+		}
+		gEngfuncs.COM_FreeFile( afile );
+	}
+
+	gEngfuncs.Con_DPrintf( "viewhand: %d bone names in " VH_BONEMAP_FILE ", %d textures in " VH_HIDETEX_FILE "\n",
+		s_numVhBoneMap, s_numVhHideTex );
+}
+
+// index of the weapon bone that a hand bone follows, or -1
+static int VH_FindWeaponBone( const char *handBone, int numBones, const char (*names)[32] )
+{
+	if( !s_vhFilesLoaded )
+		VH_LoadFiles();
+
+	for( int m = 0; m < s_numVhBoneMap; m++ )
+	{
+		if( stricmp( s_vhBoneMap[m].hand, handBone ))
+			continue;
+		for( int j = 0; j < numBones; j++ )
+			if( !stricmp( s_vhBoneMap[m].weapon, names[j] ))
+				return j;
+	}
+	for( int j = 0; j < numBones; j++ )
+		if( !stricmp( handBone, names[j] ))
+			return j;
+	return -1;
+}
+
+// a hand model is only drawn on weapons that have at least half of its bones
+static bool VH_HandFitsWeapon( studiohdr_t *hand, int numBones, const char (*names)[32], int *pMatched = NULL )
+{
+	mstudiobone_t *pbones = (mstudiobone_t *)((byte *)hand + hand->boneindex);
+	int matched = 0;
+	for( int i = 0; i < hand->numbones; i++ )
+		if( VH_FindWeaponBone( pbones[i].name, numBones, names ) >= 0 )
+			matched++;
+	if( pMatched ) *pMatched = matched;
+	return matched > 0 && matched * 2 >= hand->numbones;
+}
+
+static bool VH_TexIsHand( const char *mdlbase, const char *texname )
+{
+	for( int i = 0; i < s_numVhHideTex; i++ )
+	{
+		if( strcmp( s_vhHideTex[i].model, "*" ) && stricmp( s_vhHideTex[i].model, mdlbase ))
+			continue;
+		if( VH_TexNameEq( s_vhHideTex[i].tex, texname ))
+			return true;
+	}
+
+	const char *words = s_pCvarViewHandHideTex ? s_pCvarViewHandHideTex->string : "";
+	while( words && *words )
+	{
+		char word[64];
+		size_t n = 0;
+		while( *words && strchr( ";, ", *words )) words++;
+		while( *words && !strchr( ";, ", *words ))
+		{
+			if( n < sizeof( word ) - 1 ) word[n++] = *words;
+			words++;
+		}
+		word[n] = 0;
+		if( n && StrHasNoCase( texname, word ))
+			return true;
+	}
+	return false;
+}
+
+// texture name as the model has it (without the state kept at the end of the name)
+static void VH_TexName( const mstudiotexture_t *ptex, char *out )
+{
+	strncpy( out, ptex->name, EXTTEX_OFS_ORIG );
+	out[EXTTEX_OFS_ORIG] = 0;
+}
+
+// Hides the weapon's hand meshes until VH_ShowMeshes: their triangle list is pointed at
+// the end mark of the same list, so the mesh draws nothing (normals and the rest stay).
+static void VH_HideMeshes( model_t *mod, studiohdr_t *hdr, int skin )
+{
+	s_numVhHidden = 0;
+	if( !hdr || hdr->numtextures <= 0 || hdr->textureindex <= 0 || hdr->numskinref <= 0 )
+		return; // textures in a separate T.mdl: names unknown
+	if( !s_vhFilesLoaded )
+		VH_LoadFiles();
+
+	char mdlbase[64];
+	VH_BaseName( mod ? mod->name : hdr->name, mdlbase, sizeof( mdlbase ));
+
+	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
+	short *pskinref = (short *)((byte *)hdr + hdr->skinindex);
+	if( skin > 0 && skin < hdr->numskinfamilies )
+		pskinref += skin * hdr->numskinref;
+
+	mstudiobodyparts_t *parts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+	for( int b = 0; b < hdr->numbodyparts; b++ )
+	{
+		mstudiomodel_t *models = (mstudiomodel_t *)((byte *)hdr + parts[b].modelindex);
+		for( int m = 0; m < parts[b].nummodels; m++ )
+		{
+			mstudiomesh_t *meshes = (mstudiomesh_t *)((byte *)hdr + models[m].meshindex);
+			for( int k = 0; k < models[m].nummesh; k++ )
+			{
+				mstudiomesh_t *mesh = &meshes[k];
+				if( mesh->skinref < 0 || mesh->skinref >= hdr->numskinref )
+					continue;
+				const int t = pskinref[mesh->skinref];
+				if( t < 0 || t >= hdr->numtextures )
+					continue;
+
+				char tex[EXTTEX_OFS_ORIG + 1];
+				VH_TexName( &ptex[t], tex );
+				if( !VH_TexIsHand( mdlbase, tex ) || s_numVhHidden >= VH_MAX_HIDDEN )
+					continue;
+
+				// walk the triangle commands to the 0 that ends them
+				short *cmd = (short *)((byte *)hdr + mesh->triindex);
+				int n;
+				while(( n = *cmd++ ) != 0 )
+				{
+					if( n < 0 ) n = -n;
+					cmd += n * 4;
+				}
+				s_vhHidden[s_numVhHidden].mesh = mesh;
+				s_vhHidden[s_numVhHidden].triindex = mesh->triindex;
+				s_numVhHidden++;
+				mesh->triindex = (int)((byte *)( cmd - 1 ) - (byte *)hdr );
+			}
+		}
+	}
+}
+
+static void VH_ShowMeshes( void )
+{
+	for( int i = 0; i < s_numVhHidden; i++ )
+		s_vhHidden[i].mesh->triindex = s_vhHidden[i].triindex;
+	s_numVhHidden = 0;
+}
+
+static void Cmd_ViewHandReload( void )
+{
+	VH_LoadFiles();
+	gEngfuncs.Con_Printf( "viewhand: %d bone names, %d hidden textures read\n", s_numVhBoneMap, s_numVhHideTex );
+}
+
+// console: viewhand_bones -- which weapon bone every bone of the hand model follows
+static void Cmd_ViewHandBones( void )
+{
+	cl_entity_t *vm = gEngfuncs.GetViewModel();
+	model_t *wmod = vm ? vm->model : NULL;
+	studiohdr_t *whdr = wmod ? (studiohdr_t *)IEngineStudio.Mod_Extradata( wmod ) : NULL;
+	model_t *hmod = g_StudioRenderer.StudioGetViewHandModel();
+	studiohdr_t *hhdr = hmod ? (studiohdr_t *)IEngineStudio.Mod_Extradata( hmod ) : NULL;
+	if( !whdr || !hhdr )
+	{
+		gEngfuncs.Con_Printf( "viewhand_bones: %s\n", !whdr ? "no view model" : "no hand model (cl_viewhand)" );
+		return;
+	}
+
+	static char names[MAXSTUDIOBONES][32];
+	mstudiobone_t *wb = (mstudiobone_t *)((byte *)whdr + whdr->boneindex);
+	const int nw = whdr->numbones < MAXSTUDIOBONES ? whdr->numbones : MAXSTUDIOBONES;
+	for( int j = 0; j < nw; j++ )
+		VH_Copy( names[j], wb[j].name, sizeof( names[j] ));
+
+	gEngfuncs.Con_Printf( "hand %s (%d bones) on %s (%d bones):\n", hmod->name, hhdr->numbones, wmod->name, nw );
+	mstudiobone_t *hb = (mstudiobone_t *)((byte *)hhdr + hhdr->boneindex);
+	for( int i = 0; i < hhdr->numbones; i++ )
+	{
+		const int j = VH_FindWeaponBone( hb[i].name, nw, names );
+		gEngfuncs.Con_Printf( "  %-28s -> %s\n", hb[i].name, j >= 0 ? names[j] : "(not found: rest pose)" );
+	}
+	int matched = 0;
+	const bool fits = VH_HandFitsWeapon( hhdr, nw, names, &matched );
+	gEngfuncs.Con_Printf( "%d of %d bones found: %s\n", matched, hhdr->numbones,
+		fits ? "hands are drawn on this weapon" : "too few, hands are NOT drawn (add names to " VH_BONEMAP_FILE ")" );
+	gEngfuncs.Con_Printf( "weapon bones:" );
+	for( int j = 0; j < nw; j++ )
+		gEngfuncs.Con_Printf( "%s\"%s\"", j ? ", " : " ", names[j] );
+	gEngfuncs.Con_Printf( "\n" );
+}
+
 // console: hand_texinfo -- textures of the weapon in your hands and what was used for them
 static void Cmd_HandTexInfo( void )
 {
@@ -421,15 +685,21 @@ static void Cmd_HandTexInfo( void )
 		return;
 	}
 	gEngfuncs.Con_Printf( "%s: %d textures\n", mod->name, hdr->numtextures );
+	if( !s_vhFilesLoaded )
+		VH_LoadFiles();
+	char mdlbase[64];
+	VH_BaseName( mod->name, mdlbase, sizeof( mdlbase ));
 	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
 	for( int i = 0; i < hdr->numtextures; i++ )
 	{
 		char base[64];
 		strncpy( base, ptex[i].name, EXTTEX_OFS_ORIG );
 		base[EXTTEX_OFS_ORIG] = 0;
-		gEngfuncs.Con_Printf( "  %-36s %dx%d  %s\n", base, ptex[i].width, ptex[i].height,
-			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl" );
+		gEngfuncs.Con_Printf( "  %-36s %dx%d  %s%s\n", base, ptex[i].width, ptex[i].height,
+			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl",
+			VH_TexIsHand( mdlbase, base ) ? "  [hide]" : "" );
 	}
+	gEngfuncs.Con_Printf( "[hide] = hidden while cl_viewhand hands are drawn (cl_viewhand_hidetex, " VH_HIDETEX_FILE ")\n" );
 }
 
 void CStudioModelRenderer::Init(void)
@@ -442,7 +712,8 @@ void CStudioModelRenderer::Init(void)
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
-	s_pCvarHandAuto = CVAR_CREATE("cl_hand_auto", "1", FCVAR_ARCHIVE );      // 1 hands by character (*_w = female), 0 use cl_hand_female
+	s_pCvarViewHandHide = CVAR_CREATE("cl_viewhand_hide", "1", FCVAR_ARCHIVE ); // hide the weapon's own hands under cl_viewhand hands
+	s_pCvarViewHandHideTex = CVAR_CREATE("cl_viewhand_hidetex", "hand;arm;glove;finger;sleeve;view_skin", FCVAR_ARCHIVE ); // words of hand texture names
 	static bool bHandInfoCmd = false;
 	if( !bHandInfoCmd )
 	{
@@ -458,6 +729,8 @@ void CStudioModelRenderer::Init(void)
 		gEngfuncs.pfnAddCommand( "viewhand_next", Cmd_ViewHandNext );
 		gEngfuncs.pfnAddCommand( "viewhand_prev", Cmd_ViewHandPrev );
 		gEngfuncs.pfnAddCommand( "viewhand_list", Cmd_ViewHandList );
+		gEngfuncs.pfnAddCommand( "viewhand_bones", Cmd_ViewHandBones );
+		gEngfuncs.pfnAddCommand( "viewhand_reload", Cmd_ViewHandReload );
 	}
 #ifndef NDEBUG
 	m_pCvarDebug = CVAR_CREATE( "r_smr_debug", "0", 0 );
@@ -1371,6 +1644,7 @@ model_t *CStudioModelRenderer::StudioGetViewHandModel(void)
 		m_szHandLevel[sizeof( m_szHandLevel ) - 1] = 0;
 
 		m_pHandModel = (model_t *)IEngineStudio.Mod_ForName( name, 0 ); // 0 = don't crash if missing
+		s_vhFilesLoaded = false; // read bonemap.txt / hide_textures.txt again (new hand or map)
 
 		if( m_pHandModel && m_pHandModel->type != mod_studio )
 			m_pHandModel = NULL;
@@ -1458,20 +1732,15 @@ void CStudioModelRenderer::StudioMergeBonesFromWeapon(model_t *pHandModel)
 
 	for( int i = 0; i < m_pStudioHeader->numbones; i++ )
 	{
-		int j;
+		// same name as a weapon bone, or the weapon bone named for it in models/hand/bonemap.txt
+		const int j = VH_FindWeaponBone( pbones[i].name, m_nCachedBones, m_nCachedBoneNames );
 
-		for( j = 0; j < m_nCachedBones; j++ )
+		if( j >= 0 )
 		{
-			if( stricmp( pbones[i].name, m_nCachedBoneNames[j] ) == 0 )
-			{
-				MatrixCopy( m_rgCachedBoneTransform[j], (*m_pbonetransform)[i] );
-				MatrixCopy( m_rgCachedLightTransform[j], (*m_plighttransform)[i] );
-				break;
-			}
-		}
-
-		if( j < m_nCachedBones )
+			MatrixCopy( m_rgCachedBoneTransform[j], (*m_pbonetransform)[i] );
+			MatrixCopy( m_rgCachedLightTransform[j], (*m_plighttransform)[i] );
 			continue;
+		}
 
 		QuaternionMatrix( q[i], bonematrix );
 
@@ -1518,25 +1787,8 @@ void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
 	// Only draw hands on weapons that share the arm skeleton. Weapons that don't (for
 	// example the stock CS models, which already have their own arms) would get the
 	// hands posed at rest in the wrong place, so they are skipped.
-	{
-		mstudiobone_t *pHandBones = (mstudiobone_t *)((byte *)pHandHeader + pHandHeader->boneindex);
-		int matched = 0;
-
-		for( int i = 0; i < pHandHeader->numbones; i++ )
-		{
-			for( int j = 0; j < m_nCachedBones; j++ )
-			{
-				if( stricmp( pHandBones[i].name, m_nCachedBoneNames[j] ) == 0 )
-				{
-					matched++;
-					break;
-				}
-			}
-		}
-
-		if( matched * 2 < pHandHeader->numbones ) // less than half of the hand bones found in the weapon
-			return;
-	}
+	if( !VH_HandFitsWeapon( pHandHeader, m_nCachedBones, m_nCachedBoneNames ))
+		return; // less than half of the hand bones found in the weapon (see viewhand_bones)
 
 	model_t *pWeaponModel = m_pRenderModel;
 	studiohdr_t *pWeaponHeader = m_pStudioHeader;
@@ -1553,45 +1805,6 @@ void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
 	m_pStudioHeader = pWeaponHeader;
 	IEngineStudio.StudioSetHeader( pWeaponHeader );
 	IEngineStudio.SetRenderModel( pWeaponModel );
-}
-
-// models/v_knife.mdl -> models/v_knife_w.mdl when we look through the eyes of a female
-// character (model *_w). The male model is kept if v_knife_w.mdl is missing.
-static model_t *StudioFemaleViewModel( model_t *mod )
-{
-	static int s_iKnifeWExists = -1; // -1 not checked yet, 0 missing, 1 found
-
-	const char *name = mod->name;
-	const size_t len = strlen( name );
-	if( len < 11 || stricmp( name + len - 11, "v_knife.mdl" ))
-		return mod;
-
-	if( !CL_ViewPlayerIsFemale() )
-		return mod;
-
-	char path[128];
-	snprintf( path, sizeof( path ), "%.*sv_knife_w.mdl", (int)( len - 11 ), name );
-
-	if( s_iKnifeWExists < 0 )
-	{
-		byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
-		s_iKnifeWExists = file ? 1 : 0;
-		if( file )
-			gEngfuncs.COM_FreeFile( file );
-		else
-			gEngfuncs.Con_Printf( "female knife: %s not found, using %s\n", path, name );
-	}
-
-	if( !s_iKnifeWExists )
-		return mod;
-
-	// the engine keeps loaded models by name, so this is only a lookup after the first time
-	// (and loads it again after a map change freed it)
-	model_t *knifeW = IEngineStudio.Mod_ForName( path, 0 );
-	if( !knifeW || knifeW->type != mod_studio )
-		return mod;
-
-	return knifeW;
 }
 
 int CStudioModelRenderer::StudioDrawModel(int flags)
@@ -1635,11 +1848,6 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 	}
 
 	m_pRenderModel = m_pCurrentEntity->model;
-
-	// female characters (*_w) hold models/v_knife_w.mdl instead of models/v_knife.mdl
-	if( m_pRenderModel && m_pCurrentEntity == gEngfuncs.GetViewModel() )
-		m_pRenderModel = StudioFemaleViewModel( m_pRenderModel );
-
 	m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(m_pRenderModel);
 	StudioCheckExternalTextures(m_pRenderModel, m_pStudioHeader);
 
@@ -1723,8 +1931,19 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		if( bIsViewModel )
 			m_pCurrentEntity->curstate.body = StudioHandBody( m_pStudioHeader, iSaveBody );
 
+		// the weapon's own hands are hidden when cl_viewhand hands will be drawn over it
+		if( bIsViewModel && s_pCvarViewHandHide && s_pCvarViewHandHide->value != 0.0f )
+		{
+			model_t *pHand = StudioGetViewHandModel();
+			studiohdr_t *pHandHdr = pHand ? (studiohdr_t *)IEngineStudio.Mod_Extradata( pHand ) : NULL;
+			if( pHandHdr && pHandHdr->numbodyparts > 0 && pHandHdr->numseq > 0
+				&& VH_HandFitsWeapon( pHandHdr, m_nCachedBones, m_nCachedBoneNames ))
+				VH_HideMeshes( m_pRenderModel, m_pStudioHeader, m_pCurrentEntity->curstate.skin );
+		}
+
 		StudioRenderModel(dir);
 
+		VH_ShowMeshes();
 		m_pCurrentEntity->curstate.body = iSaveBody;
 
 		// hands go right after the weapon, while its bones are still cached
