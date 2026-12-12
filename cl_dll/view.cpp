@@ -34,6 +34,7 @@
 #include "kbutton.h"
 #include "input.h"
 #include "com_weapons.h"
+#include "parsemsg.h"
 
 #ifndef M_PI
 #define M_PI		3.14159265358979323846	// matches value in gcc v2 math.h
@@ -811,11 +812,17 @@ V_CalcRefdef
 // ============================================================================================
 // GIANT MODE: client side, makes player models bigger and lifts the first person eye
 // cl_giant 1, cl_giant_scale 2.5 ; commands: giant (toggle), giant_up, giant_down, khonglo
-// only visual: hitbox, collision and speed stay normal (they are decided by the server)
+// with the patched server (regamedll_patch/patch_giant.py): bigger hitboxes, faster, everybody sees it
 // ============================================================================================
 cvar_t *cl_giant, *cl_giant_scale, *cl_giant_others, *cl_giant_view, *cl_giant_time;
-static float g_flGiantCur = 1.0f;	// smoothed current scale
+static float g_flGiantCur = 1.0f;	// smoothed scale of the local player
 static float g_flGiantEyeOfs = 0.0f;	// extra eye height this frame
+
+// scale of every player sent by the server ("GiantScale", ReGameDLL patch_giant.py), 0 = unknown
+static float g_flGiantSrv[MAX_PLAYERS + 1];
+static float g_flGiantCurP[MAX_PLAYERS + 1];	// smoothed scale of the other players
+static float g_flGiantSent = 1.0f;		// last scale sent to the server ("giant_sv")
+static float g_flGiantLastTime = 0.0f;
 
 static float Giant_TargetScale( void )
 {
@@ -823,9 +830,26 @@ static float Giant_TargetScale( void )
 		return 1.0f;
 
 	float s = cl_giant_scale->value;
-	if( s < 0.2f ) s = 0.2f;
+	if( s < 0.1f ) s = 0.1f;
 	if( s > 8.0f ) s = 8.0f;
 	return s;
+}
+
+static int Giant_LocalIndex( void )
+{
+	cl_entity_t *pl = gEngfuncs.GetLocalPlayer();
+	return pl ? pl->index : 0;
+}
+
+static float Giant_OtherTarget( int i )
+{
+	if( i >= 1 && i <= MAX_PLAYERS && g_flGiantSrv[i] > 0.0f && g_flGiantSrv[i] != 1.0f )
+		return g_flGiantSrv[i];
+
+	if( cl_giant_others && cl_giant_others->value != 0.0f )
+		return Giant_TargetScale();
+
+	return 1.0f;
 }
 
 // scale used by the renderer for player 'entindex' (1..maxclients)
@@ -834,10 +858,10 @@ float Giant_PlayerScale( int entindex, bool local )
 	if( local )
 		return g_flGiantCur;
 
-	if( cl_giant_others && cl_giant_others->value != 0.0f )
-		return g_flGiantCur;
+	if( entindex < 1 || entindex > MAX_PLAYERS )
+		return 1.0f;
 
-	return 1.0f;
+	return g_flGiantCurP[entindex] > 0.0f ? g_flGiantCurP[entindex] : 1.0f;
 }
 
 // hull half height below the origin: 36 standing, 18 ducked
@@ -846,24 +870,97 @@ float Giant_FeetOffset( int ducked )
 	return ducked ? 18.0f : 36.0f;
 }
 
+// movement keys are multiplied by this (only when the server really made us a giant,
+// the server then also raises our max speed)
+float Giant_InputScale( void )
+{
+	int i = Giant_LocalIndex();
+
+	if( i >= 1 && i <= MAX_PLAYERS && g_flGiantSrv[i] > 1.0f )
+		return g_flGiantSrv[i];
+
+	return 1.0f;
+}
+
+// extra height of the gun for the shooting effects (ev_common.cpp EV_GetGunPosition),
+// same as the server's GetGunPosition
+float Giant_GunOffset( int entindex, float viewheight, int ducking )
+{
+	if( entindex == Giant_LocalIndex() )
+		return g_flGiantEyeOfs;
+
+	float s = Giant_PlayerScale( entindex, false );
+
+	if( fabs( s - 1.0f ) < 0.001f )
+		return 0.0f;
+
+	return ( viewheight + Giant_FeetOffset( ducking )) * ( s - 1.0f );
+}
+
+static int __MsgFunc_GiantScale( const char *pszName, int iSize, void *pbuf )
+{
+	BufferReader reader( pszName, pbuf, iSize );
+	int idx = reader.ReadByte();
+	float s = reader.ReadShort() / 100.0f;
+
+	if( idx >= 1 && idx <= MAX_PLAYERS )
+		g_flGiantSrv[idx] = s;
+
+	return 1;
+}
+
+static float Giant_Smooth( float cur, float target, float dt )
+{
+	float t = cl_giant_time ? cl_giant_time->value : 0.6f;
+
+	if( t <= 0.01f )
+		return target;
+
+	// grow / shrink smoothly, ~95% of the way in cl_giant_time seconds
+	cur += ( target - cur ) * ( 1.0f - expf( -3.0f * dt / t ));
+	if( fabs( target - cur ) < 0.002f )
+		cur = target;
+
+	return cur;
+}
+
 static void Giant_Update( struct ref_params_s *pparams )
 {
 	float target = Giant_TargetScale();
 	float dt = pparams->frametime;
-	float t = cl_giant_time ? cl_giant_time->value : 0.6f;
 
 	if( dt < 0.0f ) dt = 0.0f;
 	if( dt > 0.1f ) dt = 0.1f;
 
-	if( t <= 0.01f )
-		g_flGiantCur = target;
-	else
+	// new map / reconnect: the server forgot our scale, send it again
+	if( pparams->time < g_flGiantLastTime )
+		g_flGiantSent = 1.0f;
+	g_flGiantLastTime = pparams->time;
+
+	if( target != g_flGiantSent && !pparams->intermission )
 	{
-		// grow / shrink smoothly, ~95% of the way in cl_giant_time seconds
-		float k = 1.0f - expf( -3.0f * dt / t );
-		g_flGiantCur += ( target - g_flGiantCur ) * k;
-		if( fabs( target - g_flGiantCur ) < 0.002f )
-			g_flGiantCur = target;
+		char cmd[64];
+		snprintf( cmd, sizeof( cmd ), "giant_sv %.2f\n", target );
+		gEngfuncs.pfnServerCmd( cmd );
+		g_flGiantSent = target;
+	}
+
+	g_flGiantCur = Giant_Smooth( g_flGiantCur, target, dt );
+
+	int local = Giant_LocalIndex();
+
+	for( int i = 1; i <= MAX_PLAYERS; i++ )
+	{
+		if( i == local )
+		{
+			g_flGiantCurP[i] = g_flGiantCur;
+			continue;
+		}
+
+		if( g_flGiantCurP[i] <= 0.0f )
+			g_flGiantCurP[i] = 1.0f;
+
+		g_flGiantCurP[i] = Giant_Smooth( g_flGiantCurP[i], Giant_OtherTarget( i ), dt );
 	}
 
 	g_flGiantEyeOfs = 0.0f;
@@ -903,24 +1000,73 @@ static void Giant_Update( struct ref_params_s *pparams )
 
 static void Cmd_GiantToggle( void )
 {
+	// from tiny mode straight to giant
+	if( cl_giant->value != 0.0f && cl_giant_scale->value < 0.999f )
+	{
+		gEngfuncs.Cvar_SetValue( "cl_giant_scale", 2.5f );
+		gEngfuncs.pfnClientCmd( "touch_show _giant_*\n" );
+		gEngfuncs.Con_Printf( "Giant mode: ON (scale 2.50)\n" );
+		return;
+	}
+
+	if( cl_giant->value == 0.0f && cl_giant_scale->value < 0.999f )
+		gEngfuncs.Cvar_SetValue( "cl_giant_scale", 2.5f );
+
 	gEngfuncs.Cvar_SetValue( "cl_giant", cl_giant->value != 0.0f ? 0.0f : 1.0f );
 	// touch row +/- (touch/giant/giant.cfg), visible only while giant mode is on
 	gEngfuncs.pfnClientCmd( cl_giant->value != 0.0f ? "touch_show _giant_*\n" : "touch_hide _giant_*\n" );
 	gEngfuncs.Con_Printf( "Giant mode: %s (scale %.2f)\n", cl_giant->value != 0.0f ? "ON" : "OFF", cl_giant_scale->value );
 }
 
-static void Giant_Step( float d )
+// bigger / smaller: steps of 0.5 above 1, steps of 0.1 below 1 (tiny mode)
+static void Giant_Step( int dir )
 {
-	float s = cl_giant_scale->value + d;
-	if( s < 0.5f ) s = 0.5f;
+	float s = cl_giant->value != 0.0f ? cl_giant_scale->value : 1.0f;
+
+	if( dir > 0 )
+		s += ( s < 0.999f ) ? 0.1f : 0.5f;
+	else
+		s -= ( s <= 1.001f ) ? 0.1f : 0.5f;
+
+	s = floorf( s * 10.0f + 0.5f ) / 10.0f;
+	if( s < 0.1f ) s = 0.1f;
 	if( s > 8.0f ) s = 8.0f;
+
 	gEngfuncs.Cvar_SetValue( "cl_giant_scale", s );
 	gEngfuncs.Cvar_SetValue( "cl_giant", 1.0f );
-	gEngfuncs.Con_Printf( "Giant scale: %.2f\n", s );
+	gEngfuncs.pfnClientCmd( "touch_show _giant_*\n" );
+	gEngfuncs.Con_Printf( "Giant scale: %.1f\n", s );
 }
 
-static void Cmd_GiantUp( void ) { Giant_Step( 0.5f ); }
-static void Cmd_GiantDown( void ) { Giant_Step( -0.5f ); }
+static void Cmd_GiantUp( void ) { Giant_Step( 1 ); }
+static void Cmd_GiantDown( void ) { Giant_Step( -1 ); }
+
+// tiny mode: tiny / thunho [scale], default cl_tiny_scale 0.3; again = back to normal size
+static cvar_t *cl_tiny_scale;
+
+static void Cmd_Tiny( void )
+{
+	float s = cl_tiny_scale ? cl_tiny_scale->value : 0.3f;
+
+	if( gEngfuncs.Cmd_Argc() > 1 )
+		s = atof( gEngfuncs.Cmd_Argv( 1 ));
+	else if( cl_giant->value != 0.0f && cl_giant_scale->value < 0.999f )
+	{
+		// already tiny: back to normal
+		gEngfuncs.Cvar_SetValue( "cl_giant", 0.0f );
+		gEngfuncs.pfnClientCmd( "touch_hide _giant_*\n" );
+		gEngfuncs.Con_Printf( "Tiny mode: OFF\n" );
+		return;
+	}
+
+	if( s < 0.1f ) s = 0.1f;
+	if( s > 8.0f ) s = 8.0f;
+
+	gEngfuncs.Cvar_SetValue( "cl_giant_scale", s );
+	gEngfuncs.Cvar_SetValue( "cl_giant", 1.0f );
+	gEngfuncs.pfnClientCmd( "touch_show _giant_*\n" );
+	gEngfuncs.Con_Printf( "Tiny mode: ON (scale %.2f)\n", s );
+}
 
 static void Giant_Init( void )
 {
@@ -934,6 +1080,12 @@ static void Giant_Init( void )
 	gEngfuncs.pfnAddCommand( "khonglo", Cmd_GiantToggle );
 	gEngfuncs.pfnAddCommand( "giant_up", Cmd_GiantUp );
 	gEngfuncs.pfnAddCommand( "giant_down", Cmd_GiantDown );
+
+	cl_tiny_scale	= gEngfuncs.pfnRegisterVariable( "cl_tiny_scale", "0.3", FCVAR_ARCHIVE );
+	gEngfuncs.pfnAddCommand( "tiny", Cmd_Tiny );
+	gEngfuncs.pfnAddCommand( "thunho", Cmd_Tiny );
+
+	gEngfuncs.pfnHookUserMsg( "GiantScale", __MsgFunc_GiantScale );
 }
 
 void V_CalcNormalRefdef ( struct ref_params_s *pparams )

@@ -27,6 +27,8 @@
 #include "vgui_parser.h"
 #include "com_weapons.h"
 
+float Giant_InputScale( void ); // view.cpp
+
 extern int g_weaponselect;
 extern cl_enginefunc_t gEngfuncs;
 
@@ -692,6 +694,17 @@ void DLLEXPORT CL_CreateMove ( float frametime, struct usercmd_s *cmd, int activ
 
 		// Allow mice and other controllers to add their inputs
 		IN_Move ( frametime, cmd );
+
+		// GIANT (view.cpp): a giant walks faster, the patched server raised our max speed
+		{
+			float gs = Giant_InputScale();
+			if( gs > 1.0f )
+			{
+				cmd->forwardmove *= gs;
+				cmd->sidemove *= gs;
+				cmd->upmove *= gs;
+			}
+		}
 
 		// clip to maxspeed
 		spd = gEngfuncs.GetClientMaxspeed();

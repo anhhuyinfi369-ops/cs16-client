@@ -101,6 +101,8 @@ EV_GetGunPosition
 Figure out the height of the gun
 =================
 */
+float Giant_GunOffset( int entindex, float viewheight, int ducking ); // view.cpp
+
 void EV_GetGunPosition( event_args_t *args, Vector &pos, const Vector &origin )
 {
 	int idx;
@@ -121,6 +123,10 @@ void EV_GetGunPosition( event_args_t *args, Vector &pos, const Vector &origin )
 			view_ofs[2] = VEC_DUCK_VIEW;
 		}
 	}
+
+	// GIANT (view.cpp): the giant's gun is higher, like on the server
+	if ( EV_IsPlayer( idx ) )
+		view_ofs[2] += Giant_GunOffset( idx, view_ofs[2], args->ducking == 1 );
 
 	pos = origin + view_ofs;
 }
