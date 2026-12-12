@@ -350,6 +350,9 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 		}
 	}
 
+	// emote from the animation model (models/player/emotes.mdl)
+	StudioEmoteExternal(m_pCurrentEntity->index, pos, q);
+
 	for (i = 0; i < m_pStudioHeader->numbones; i++)
 	{
 		QuaternionMatrix(q[i], bonematrix);
@@ -379,6 +382,9 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 			ConcatTransforms((*m_plighttransform)[pbones[i].parent], bonematrix, (*m_plighttransform)[i]);
 		}
 	}
+
+	// built-in emote motion (kick / dance / slide) when there is no animation model
+	StudioEmoteProcedural(m_pCurrentEntity->index);
 }
 
 void CGameStudioModelRenderer::StudioEstimateGait(entity_state_t *pplayer)
@@ -1001,7 +1007,7 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 		StudioRenderModel(dir);
 		m_pPlayerInfo = NULL;
 
-		if (pplayer->weaponmodel)
+		if (pplayer->weaponmodel && !Emote_HideWeapon(pplayer->number))
 		{
 			studiohdr_t *saveheader = m_pStudioHeader;
 			cl_entity_t saveent = *m_pCurrentEntity;
@@ -1093,6 +1099,761 @@ void CGameStudioModelRenderer::StudioFxTransform(cl_entity_t *ent, float transfo
 		break;
 	}
 	}
+}
+
+// ============================================================================================
+// EMOTES: kick / dance / slide ... played on the player model, client side.
+//
+//   emote <name>     play an emote on yourself (same name again = stop)
+//   emote_stop       stop the current emote
+//   emote_list       list the emotes that can be played
+//   emote_kick, emote_dance, emote_slide   shortcuts (for touch buttons / binds)
+//
+// Where the motion comes from (first match wins):
+//   1. an animation model, cl_emote_model (default models/player/emotes.mdl): any player model
+//      with the CS 1.6 skeleton (Bip01 ...). A sequence named like the emote ("kick", "dance",
+//      "slide", or "emote_kick" ...) is played on the player, bones matched BY NAME, so the
+//      player .mdl files are not changed. Every other sequence in that file can be played too:
+//      "emote <sequence name>". A looping sequence loops until emote_stop.
+//   2. built-in procedural motion (no file needed): kick, dance, slide. It turns bones of the
+//      current pose in code, so it is rougher than a real animation.
+//
+//   cl_emote_camera     1 = third person camera while an emote plays (also in multiplayer)
+//   cl_emote_cam_yaw    camera angle around the player, 180 = in front (default 180)
+//   cl_emote_cam_dist   camera distance (default 90)
+//   cl_emote_hideweapon 0 never, 1 only for looping emotes such as dance (default), 2 always
+//   cl_emote_fade       blend in/out time in seconds (default 0.15)
+//
+// NOTE: client side only. Other players see it only if the server sends it to them, and a kick
+// does no damage / a slide does not move you faster: that needs server code (ReGameDLL).
+// ============================================================================================
+
+enum { EMO_KICK = 0, EMO_DANCE, EMO_SLIDE, EMO_BUILTIN_COUNT };
+
+struct emote_builtin_t
+{
+	const char *name;
+	const char *alias;	// Vietnamese name
+	float duration;		// seconds (one cycle for a looping emote)
+	bool loop;
+	bool hideWeapon;
+};
+
+static const emote_builtin_t s_emoBuiltin[EMO_BUILTIN_COUNT] =
+{
+	{ "kick",  "da",    0.9f, false, false },
+	{ "dance", "mua",   1.6f, true,  true  },
+	{ "slide", "truot", 1.1f, false, false },
+};
+
+struct emote_state_t
+{
+	bool active;
+	bool stopping;
+	int builtin;		// EMO_* or -1 = a sequence of the emote model
+	int extSeq;
+	bool loop;
+	bool hideWeapon;
+	float start;
+	float duration;
+	float stopTime;
+	char name[32];
+};
+
+static emote_state_t s_emo[MAX_CLIENTS + 1];
+
+static cvar_t *cl_emote_camera, *cl_emote_cam_yaw, *cl_emote_cam_dist;
+static cvar_t *cl_emote_hideweapon, *cl_emote_model, *cl_emote_fade;
+
+static char s_emoModelName[128];
+static int s_emoModelExists = -1; // -1 unknown, 0 missing, 1 exists
+static float s_emoLastTime;
+
+void CAM_EmoteCamera(int on, float yaw, float dist); // in_camera.cpp
+
+static bool Emote_NameEq(const char *a, const char *b)
+{
+	for (; *a && *b; a++, b++)
+	{
+		char ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+		char cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+
+		if (ca != cb)
+			return false;
+	}
+
+	return *a == *b;
+}
+
+static float Emote_Now(void)
+{
+	return gEngfuncs.GetClientTime();
+}
+
+// the animation model, or NULL when the file does not exist
+static studiohdr_t *Emote_Model(model_t **pmod)
+{
+	const char *name = cl_emote_model ? cl_emote_model->string : "models/player/emotes.mdl";
+
+	if (!name || !name[0])
+		return NULL;
+
+	if (strcmp(name, s_emoModelName))
+	{
+		strncpy(s_emoModelName, name, sizeof(s_emoModelName) - 1);
+		s_emoModelName[sizeof(s_emoModelName) - 1] = 0;
+		s_emoModelExists = -1;
+	}
+
+	if (s_emoModelExists < 0)
+	{
+		byte *file = (byte *)gEngfuncs.COM_LoadFile(s_emoModelName, 5, NULL);
+
+		s_emoModelExists = file ? 1 : 0;
+
+		if (file)
+			gEngfuncs.COM_FreeFile(file);
+	}
+
+	if (s_emoModelExists != 1)
+		return NULL;
+
+	model_t *mod = gEngfuncs.CL_LoadModel(s_emoModelName, NULL);
+
+	if (!mod)
+		return NULL;
+
+	studiohdr_t *hdr = (studiohdr_t *)IEngineStudio.Mod_Extradata(mod);
+
+	if (!hdr || hdr->numbones <= 0 || hdr->numbones > MAXSTUDIOBONES || hdr->numseq <= 0)
+		return NULL;
+
+	if (pmod)
+		*pmod = mod;
+
+	return hdr;
+}
+
+static int Emote_FindSeq(studiohdr_t *hdr, const char *name)
+{
+	char prefixed[64];
+	mstudioseqdesc_t *seq = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex);
+
+	snprintf(prefixed, sizeof(prefixed), "emote_%s", name);
+
+	for (int i = 0; i < hdr->numseq; i++)
+	{
+		if (Emote_NameEq(seq[i].label, name) || Emote_NameEq(seq[i].label, prefixed))
+			return i;
+	}
+
+	return -1;
+}
+
+static int Emote_FindBuiltin(const char *name)
+{
+	for (int i = 0; i < EMO_BUILTIN_COUNT; i++)
+	{
+		if (Emote_NameEq(name, s_emoBuiltin[i].name) || Emote_NameEq(name, s_emoBuiltin[i].alias))
+			return i;
+	}
+
+	return -1;
+}
+
+static void Emote_Stop(int player)
+{
+	if (player < 1 || player > MAX_CLIENTS)
+		return;
+
+	emote_state_t &e = s_emo[player];
+
+	if (e.active && !e.stopping)
+	{
+		e.stopping = true;
+		e.stopTime = Emote_Now();
+	}
+}
+
+static void Emote_Start(int player, const char *name)
+{
+	if (player < 1 || player > MAX_CLIENTS || !name || !name[0])
+		return;
+
+	emote_state_t &e = s_emo[player];
+
+	// the same emote again stops it (toggle for touch buttons)
+	if (e.active && !e.stopping && Emote_NameEq(e.name, name))
+	{
+		Emote_Stop(player);
+		return;
+	}
+
+	emote_state_t n;
+	memset(&n, 0, sizeof(n));
+
+	model_t *amod = NULL;
+	studiohdr_t *ahdr = Emote_Model(&amod);
+	int seq = -1;
+
+	// the Vietnamese names also find the English sequence names
+	if (ahdr)
+	{
+		seq = Emote_FindSeq(ahdr, name);
+
+		int b = Emote_FindBuiltin(name);
+
+		if (seq < 0 && b >= 0)
+			seq = Emote_FindSeq(ahdr, s_emoBuiltin[b].name);
+	}
+
+	if (seq >= 0)
+	{
+		mstudioseqdesc_t *sd = (mstudioseqdesc_t *)((byte *)ahdr + ahdr->seqindex) + seq;
+
+		n.builtin = -1;
+		n.extSeq = seq;
+		n.loop = (sd->flags & STUDIO_LOOPING) != 0;
+		n.duration = (sd->numframes > 1 && sd->fps > 0) ? (sd->numframes - 1) / sd->fps : 0.5f;
+		n.hideWeapon = n.loop;
+	}
+	else
+	{
+		int b = Emote_FindBuiltin(name);
+
+		if (b < 0)
+		{
+			gEngfuncs.Con_Printf("emote: \"%s\" not found (type emote_list)\n", name);
+			return;
+		}
+
+		n.builtin = b;
+		n.extSeq = -1;
+		n.loop = s_emoBuiltin[b].loop;
+		n.duration = s_emoBuiltin[b].duration;
+		n.hideWeapon = s_emoBuiltin[b].hideWeapon;
+	}
+
+	if (n.duration < 0.1f)
+		n.duration = 0.1f;
+
+	n.active = true;
+	n.start = Emote_Now();
+	strncpy(n.name, name, sizeof(n.name) - 1);
+	e = n;
+}
+
+// 0..1 how much of the emote is shown; *pT = seconds since it started
+static float Emote_Weight(const emote_state_t &e, float now, float *pT)
+{
+	float fade = cl_emote_fade ? cl_emote_fade->value : 0.15f;
+	float t = now - e.start;
+	float w;
+
+	if (fade < 0.05f)
+		fade = 0.05f;
+
+	if (pT)
+		*pT = t;
+
+	if (!e.active || t < 0)
+		return 0.0f;
+
+	w = t / fade;
+
+	if (!e.loop)
+		w = min(w, (e.duration - t) / fade);
+
+	if (e.stopping)
+		w = min(w, 1.0f - (now - e.stopTime) / fade);
+
+	if (w < 0.0f)
+		w = 0.0f;
+	else if (w > 1.0f)
+		w = 1.0f;
+
+	return w;
+}
+
+static int Emote_LocalIndex(void)
+{
+	cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
+
+	return lp ? lp->index : 0;
+}
+
+static void Cmd_Emote(void)
+{
+	if (gEngfuncs.Cmd_Argc() < 2)
+	{
+		gEngfuncs.Con_Printf("usage: emote <name>   (emote_list shows the names)\n");
+		return;
+	}
+
+	Emote_Start(Emote_LocalIndex(), gEngfuncs.Cmd_Argv(1));
+}
+
+static void Cmd_EmoteStop(void) { Emote_Stop(Emote_LocalIndex()); }
+static void Cmd_EmoteKick(void) { Emote_Start(Emote_LocalIndex(), "kick"); }
+static void Cmd_EmoteDance(void) { Emote_Start(Emote_LocalIndex(), "dance"); }
+static void Cmd_EmoteSlide(void) { Emote_Start(Emote_LocalIndex(), "slide"); }
+
+static void Cmd_EmoteList(void)
+{
+	studiohdr_t *ahdr = Emote_Model(NULL);
+
+	gEngfuncs.Con_Printf("built-in: kick (da), dance (mua), slide (truot)\n");
+
+	if (!ahdr)
+	{
+		gEngfuncs.Con_Printf("animation model %s: not found (built-in motion is used)\n", s_emoModelName);
+		return;
+	}
+
+	mstudioseqdesc_t *seq = (mstudioseqdesc_t *)((byte *)ahdr + ahdr->seqindex);
+
+	gEngfuncs.Con_Printf("%s: %d sequences\n", s_emoModelName, ahdr->numseq);
+
+	for (int i = 0; i < ahdr->numseq; i++)
+	{
+		gEngfuncs.Con_Printf("  %-24s %3d frames %5.1f fps%s\n", seq[i].label, seq[i].numframes, seq[i].fps,
+			(seq[i].flags & STUDIO_LOOPING) ? "  loop" : "");
+	}
+}
+
+static void Cmd_EmoteReload(void)
+{
+	s_emoModelExists = -1;
+	Cmd_EmoteList();
+}
+
+void Emote_Init(void)
+{
+	static bool done = false;
+
+	if (done)
+		return;
+
+	done = true;
+
+	cl_emote_camera = CVAR_CREATE("cl_emote_camera", "1", FCVAR_ARCHIVE);
+	cl_emote_cam_yaw = CVAR_CREATE("cl_emote_cam_yaw", "180", FCVAR_ARCHIVE);
+	cl_emote_cam_dist = CVAR_CREATE("cl_emote_cam_dist", "90", FCVAR_ARCHIVE);
+	cl_emote_hideweapon = CVAR_CREATE("cl_emote_hideweapon", "1", FCVAR_ARCHIVE);
+	cl_emote_model = CVAR_CREATE("cl_emote_model", "models/player/emotes.mdl", FCVAR_ARCHIVE);
+	cl_emote_fade = CVAR_CREATE("cl_emote_fade", "0.15", FCVAR_ARCHIVE);
+
+	gEngfuncs.pfnAddCommand("emote", Cmd_Emote);
+	gEngfuncs.pfnAddCommand("emote_stop", Cmd_EmoteStop);
+	gEngfuncs.pfnAddCommand("emote_list", Cmd_EmoteList);
+	gEngfuncs.pfnAddCommand("emote_reload", Cmd_EmoteReload);
+	gEngfuncs.pfnAddCommand("emote_kick", Cmd_EmoteKick);
+	gEngfuncs.pfnAddCommand("emote_dance", Cmd_EmoteDance);
+	gEngfuncs.pfnAddCommand("emote_slide", Cmd_EmoteSlide);
+}
+
+struct emote_bonemap_t
+{
+	studiohdr_t *player;
+	studiohdr_t *anim;
+	short map[MAXSTUDIOBONES];
+};
+
+static emote_bonemap_t s_emoMaps[8];
+static int s_emoMapNext;
+
+// called every frame (from CAM_Think): ends emotes, drives the camera
+void Emote_Frame(void)
+{
+	float now = Emote_Now();
+	int local = Emote_LocalIndex();
+
+	// map change / reconnect: the clock went back
+	if (now + 1.0f < s_emoLastTime)
+	{
+		memset(s_emo, 0, sizeof(s_emo));
+		memset(s_emoMaps, 0, sizeof(s_emoMaps));
+		s_emoModelExists = -1;
+	}
+
+	s_emoLastTime = now;
+
+	// a dead or spectating local player stops
+	if (local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && (gHUD.m_Health.m_iHealth <= 0 || g_iUser1))
+		Emote_Stop(local);
+
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		emote_state_t &e = s_emo[i];
+		float fade = cl_emote_fade ? max(0.05f, cl_emote_fade->value) : 0.15f;
+		float t = now - e.start;
+
+		if (!e.active)
+			continue;
+
+		if (t < 0 || (!e.loop && t >= e.duration) || (e.stopping && now - e.stopTime >= fade))
+			e.active = false;
+	}
+
+	bool camOn = local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && cl_emote_camera && cl_emote_camera->value > 0;
+
+	CAM_EmoteCamera(camOn ? 1 : 0, cl_emote_cam_yaw ? cl_emote_cam_yaw->value : 180.0f, cl_emote_cam_dist ? cl_emote_cam_dist->value : 90.0f);
+}
+
+bool Emote_HideWeapon(int player)
+{
+	if (player < 1 || player > MAX_CLIENTS || !cl_emote_hideweapon)
+		return false;
+
+	const emote_state_t &e = s_emo[player];
+
+	if (!e.active || cl_emote_hideweapon->value <= 0)
+		return false;
+
+	if (cl_emote_hideweapon->value >= 2)
+		return true;
+
+	return e.hideWeapon;
+}
+
+static const short *Emote_BoneMap(studiohdr_t *ph, studiohdr_t *ah)
+{
+	for (int i = 0; i < 8; i++)
+	{
+		if (s_emoMaps[i].player == ph && s_emoMaps[i].anim == ah)
+			return s_emoMaps[i].map;
+	}
+
+	emote_bonemap_t &m = s_emoMaps[s_emoMapNext];
+	s_emoMapNext = (s_emoMapNext + 1) & 7;
+
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)ph + ph->boneindex);
+	mstudiobone_t *ab = (mstudiobone_t *)((byte *)ah + ah->boneindex);
+
+	m.player = ph;
+	m.anim = ah;
+
+	for (int i = 0; i < ph->numbones && i < MAXSTUDIOBONES; i++)
+	{
+		m.map[i] = -1;
+
+		for (int j = 0; j < ah->numbones; j++)
+		{
+			if (Emote_NameEq(pb[i].name, ab[j].name))
+			{
+				m.map[i] = j;
+				break;
+			}
+		}
+	}
+
+	return m.map;
+}
+
+// emote from the animation model: replaces the local bone pose (pos/q) before the matrices
+bool CGameStudioModelRenderer::StudioEmoteExternal(int player, float pos[][3], vec4_t *q)
+{
+	if (player < 1 || player > MAX_CLIENTS)
+		return false;
+
+	emote_state_t &e = s_emo[player];
+
+	if (!e.active || e.builtin >= 0)
+		return false;
+
+	float t;
+	float w = Emote_Weight(e, m_clTime, &t);
+
+	if (w <= 0.0f)
+		return false;
+
+	model_t *amod = NULL;
+	studiohdr_t *ahdr = Emote_Model(&amod);
+
+	if (!ahdr || e.extSeq < 0 || e.extSeq >= ahdr->numseq)
+		return false;
+
+	mstudioseqdesc_t *sd = (mstudioseqdesc_t *)((byte *)ahdr + ahdr->seqindex) + e.extSeq;
+	float f = 0.0f;
+
+	if (sd->numframes > 1)
+	{
+		f = t * sd->fps;
+
+		if (e.loop)
+			f = fmod(f, (float)(sd->numframes - 1));
+		else if (f > sd->numframes - 1.001f)
+			f = sd->numframes - 1.001f;
+
+		if (f < 0.0f)
+			f = 0.0f;
+	}
+
+	static float apos[MAXSTUDIOBONES][3];
+	static vec4_t aq[MAXSTUDIOBONES];
+	static float epos[MAXSTUDIOBONES][3];
+	static vec4_t eq[MAXSTUDIOBONES];
+
+	studiohdr_t *playerHdr = m_pStudioHeader;
+	model_t *playerMod = m_pRenderModel;
+
+	// StudioCalcRotations / StudioGetAnim work on m_pStudioHeader / m_pRenderModel
+	m_pStudioHeader = ahdr;
+	m_pRenderModel = amod;
+	mstudioanim_t *panim = StudioGetAnim(amod, sd);
+	StudioCalcRotations(apos, aq, sd, panim, f);
+	m_pStudioHeader = playerHdr;
+	m_pRenderModel = playerMod;
+
+	const short *map = Emote_BoneMap(playerHdr, ahdr);
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)playerHdr + playerHdr->boneindex);
+
+	for (int i = 0; i < playerHdr->numbones; i++)
+	{
+		int j = map[i];
+
+		if (j < 0)
+		{
+			VectorCopy(pos[i], epos[i]);
+			memcpy(eq[i], q[i], sizeof(vec4_t));
+			continue;
+		}
+
+		memcpy(eq[i], aq[j], sizeof(vec4_t));
+
+		// root bone: take the animated position (crouch, slide down ...); other bones keep the
+		// player model's own lengths, so a different body size still fits
+		if (pb[i].parent == -1)
+		{
+			VectorCopy(apos[j], epos[i]);
+		}
+		else
+		{
+			VectorCopy(pos[i], epos[i]);
+		}
+	}
+
+	StudioSlerpBones(q, pos, eq, epos, w);
+	return true;
+}
+
+static int Emote_Bone(studiohdr_t *hdr, const char *name)
+{
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)hdr + hdr->boneindex);
+
+	for (int i = 0; i < hdr->numbones; i++)
+	{
+		if (Emote_NameEq(pb[i].name, name))
+			return i;
+	}
+
+	return -1;
+}
+
+// keyframes {time0, value0, time1, value1, ...}, smooth between them
+static float Emote_Key(float u, const float *k, int n)
+{
+	if (u <= k[0])
+		return k[1];
+
+	for (int i = 0; i < n - 1; i++)
+	{
+		float t0 = k[i * 2], t1 = k[i * 2 + 2];
+
+		if (u <= t1)
+		{
+			float s = (t1 > t0) ? (u - t0) / (t1 - t0) : 1.0f;
+
+			s = s * s * (3.0f - 2.0f * s);
+			return k[i * 2 + 1] + (k[i * 2 + 3] - k[i * 2 + 1]) * s;
+		}
+	}
+
+	return k[n * 2 - 1];
+}
+
+// turn a bone and everything below it, around an axis given in the player's own space
+// (x forward, y left, z up), about the bone's current position. Works on the final matrices.
+void CGameStudioModelRenderer::StudioEmoteRotate(int bone, const float *axis, float deg)
+{
+	static bool affected[MAXSTUDIOBONES];
+
+	if (bone < 0 || bone >= m_pStudioHeader->numbones || fabs(deg) < 0.01f)
+		return;
+
+	float a[3];
+
+	for (int r = 0; r < 3; r++)
+		a[r] = axis[0] * (*m_protationmatrix)[r][0] + axis[1] * (*m_protationmatrix)[r][1] + axis[2] * (*m_protationmatrix)[r][2];
+
+	float len = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+
+	if (len < 0.0001f)
+		return;
+
+	a[0] /= len; a[1] /= len; a[2] /= len;
+
+	float rad = deg * (M_PI / 180.0);
+	float c = cos(rad), s = sin(rad), C = 1.0f - c;
+	float R[3][3] =
+	{
+		{ a[0] * a[0] * C + c,        a[0] * a[1] * C - a[2] * s, a[0] * a[2] * C + a[1] * s },
+		{ a[1] * a[0] * C + a[2] * s, a[1] * a[1] * C + c,        a[1] * a[2] * C - a[0] * s },
+		{ a[2] * a[0] * C - a[1] * s, a[2] * a[1] * C + a[0] * s, a[2] * a[2] * C + c        },
+	};
+
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	float p[3] = { (*m_pbonetransform)[bone][0][3], (*m_pbonetransform)[bone][1][3], (*m_pbonetransform)[bone][2][3] };
+
+	for (int i = 0; i < m_pStudioHeader->numbones; i++)
+	{
+		if (i < bone)
+			affected[i] = false;
+		else if (i == bone)
+			affected[i] = true;
+		else
+			affected[i] = pb[i].parent >= 0 && affected[pb[i].parent];
+
+		if (!affected[i])
+			continue;
+
+		float (*m)[4] = (*m_pbonetransform)[i];
+		float out[3][4];
+
+		for (int r = 0; r < 3; r++)
+		{
+			for (int k = 0; k < 3; k++)
+				out[r][k] = R[r][0] * m[0][k] + R[r][1] * m[1][k] + R[r][2] * m[2][k];
+
+			out[r][3] = R[r][0] * (m[0][3] - p[0]) + R[r][1] * (m[1][3] - p[1]) + R[r][2] * (m[2][3] - p[2]) + p[r];
+		}
+
+		memcpy(m, out, sizeof(out));
+	}
+}
+
+// move the whole body, direction in the player's own space
+void CGameStudioModelRenderer::StudioEmoteMove(const float *dir, float dist)
+{
+	float d[3];
+
+	for (int r = 0; r < 3; r++)
+		d[r] = dist * (dir[0] * (*m_protationmatrix)[r][0] + dir[1] * (*m_protationmatrix)[r][1] + dir[2] * (*m_protationmatrix)[r][2]);
+
+	for (int i = 0; i < m_pStudioHeader->numbones; i++)
+	{
+		(*m_pbonetransform)[i][0][3] += d[0];
+		(*m_pbonetransform)[i][1][3] += d[1];
+		(*m_pbonetransform)[i][2][3] += d[2];
+	}
+}
+
+// built-in motion: applied to the final bone matrices
+void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
+{
+	static const float FWD[3] = { 1, 0, 0 };
+	static const float LEFT[3] = { 0, 1, 0 };
+	static const float UP[3] = { 0, 0, 1 };
+	// turning around RIGHT by +deg: a bone pointing up leans back, a bone pointing down swings forward
+	static const float RIGHT[3] = { 0, -1, 0 };
+
+	if (player < 1 || player > MAX_CLIENTS || !IEngineStudio.IsHardware())
+		return;
+
+	emote_state_t &e = s_emo[player];
+
+	if (!e.active || e.builtin < 0)
+		return;
+
+	float t;
+	float w = Emote_Weight(e, m_clTime, &t);
+
+	if (w <= 0.0f)
+		return;
+
+	float u = e.loop ? fmod(t, e.duration) / e.duration : t / e.duration;
+
+	if (u < 0.0f) u = 0.0f;
+	if (u > 1.0f) u = 1.0f;
+
+	studiohdr_t *h = m_pStudioHeader;
+	int root   = Emote_Bone(h, "Bip01");
+	int pelvis = Emote_Bone(h, "Bip01 Pelvis");
+	int spine  = Emote_Bone(h, "Bip01 Spine1");
+	int head   = Emote_Bone(h, "Bip01 Head");
+	int lthigh = Emote_Bone(h, "Bip01 L Thigh");
+	int lcalf  = Emote_Bone(h, "Bip01 L Calf");
+	int rthigh = Emote_Bone(h, "Bip01 R Thigh");
+	int rcalf  = Emote_Bone(h, "Bip01 R Calf");
+	int lupper = Emote_Bone(h, "Bip01 L UpperArm");
+	int rupper = Emote_Bone(h, "Bip01 R UpperArm");
+	int lfore  = Emote_Bone(h, "Bip01 L Forearm");
+	int rfore  = Emote_Bone(h, "Bip01 R Forearm");
+
+	if (spine < 0)
+		spine = Emote_Bone(h, "Bip01 Spine");
+
+	if (root < 0)
+		root = pelvis;
+
+	switch (e.builtin)
+	{
+	case EMO_KICK:
+	{
+		// wind up (leg back, knee bent), snap the right leg forward and up, come back
+		static const float kThigh[] = { 0.0f, 0, 0.22f, -25, 0.40f, 100, 0.55f, 95, 1.0f, 0 };
+		static const float kCalf[]  = { 0.0f, 0, 0.22f, -70, 0.40f, 0, 0.55f, -10, 0.80f, -35, 1.0f, 0 };
+		static const float kSpine[] = { 0.0f, 0, 0.22f, -8, 0.40f, 22, 0.55f, 20, 1.0f, 0 };
+
+		StudioEmoteRotate(spine, RIGHT, w * Emote_Key(u, kSpine, 5));
+		StudioEmoteRotate(rthigh, RIGHT, w * Emote_Key(u, kThigh, 5));
+		StudioEmoteRotate(rcalf, RIGHT, w * Emote_Key(u, kCalf, 6));
+		break;
+	}
+	case EMO_DANCE:
+	{
+		float ph = u * 2.0f * M_PI;
+		float s1 = sin(ph), s2 = sin(2.0f * ph);
+		float bend = (1.0f - cos(2.0f * ph)) * 0.5f; // 0..1, two bounces per loop
+
+		// knees bounce, hips sway
+		StudioEmoteRotate(lthigh, RIGHT, w * 25.0f * bend);
+		StudioEmoteRotate(lcalf, RIGHT, w * -50.0f * bend);
+		StudioEmoteRotate(rthigh, RIGHT, w * 25.0f * bend);
+		StudioEmoteRotate(rcalf, RIGHT, w * -50.0f * bend);
+		StudioEmoteMove(UP, w * -4.0f * bend);
+		StudioEmoteMove(LEFT, w * 3.0f * s1);
+
+		// upper body twists, arms up and waving
+		StudioEmoteRotate(spine, UP, w * 18.0f * s1);
+		StudioEmoteRotate(rupper, UP, w * -50.0f);
+		StudioEmoteRotate(rupper, FWD, w * -(70.0f + 30.0f * s2));
+		StudioEmoteRotate(lupper, UP, w * 50.0f);
+		StudioEmoteRotate(lupper, FWD, w * (70.0f - 30.0f * s2));
+		StudioEmoteRotate(rfore, FWD, w * -35.0f * s2);
+		StudioEmoteRotate(lfore, FWD, w * -35.0f * s2);
+		StudioEmoteRotate(head, RIGHT, w * -10.0f * s2);
+		break;
+	}
+	case EMO_SLIDE:
+	{
+		// drop down and lean back, legs forward, left knee tucked
+		static const float kA[] = { 0.0f, 0, 0.15f, 1, 0.75f, 1, 1.0f, 0 };
+		float a = w * Emote_Key(u, kA, 4);
+
+		StudioEmoteRotate(root, RIGHT, 55.0f * a);
+		StudioEmoteRotate(spine, RIGHT, -25.0f * a);
+		StudioEmoteRotate(head, RIGHT, -15.0f * a);
+		StudioEmoteRotate(lthigh, RIGHT, 30.0f * a);
+		StudioEmoteRotate(lcalf, RIGHT, -80.0f * a);
+		StudioEmoteMove(UP, -16.0f * a);
+		break;
+	}
+	}
+
+	// hardware: the light transforms are the same matrices
+	for (int i = 0; i < h->numbones; i++)
+		MatrixCopy((*m_pbonetransform)[i], (*m_plighttransform)[i]);
 }
 
 // ---- first person: shadow and lower body of the local player ----
@@ -1364,6 +2125,7 @@ void CGameStudioModelRenderer::StudioDrawLegs(entity_state_t *pplayer, cl_entity
 void R_StudioInit(void)
 {
 	g_StudioRenderer.Init();
+	Emote_Init();
 }
 
 int R_StudioDrawPlayer(int flags, entity_state_t *pplayer)

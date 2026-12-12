@@ -87,7 +87,18 @@ private:
 	bool m_bLocal;
 	cl_entity_t *m_pForcedEntity;
 	void StudioDrawLegs(entity_state_t *pplayer, cl_entity_t *lp);
+
+	// emotes (kick / dance / slide ...): see the "EMOTES" block in GameStudioModelRenderer.cpp
+	bool StudioEmoteExternal(int player, float pos[][3], vec4_t *q);
+	void StudioEmoteProcedural(int player);
+	void StudioEmoteRotate(int bone, const float *axis, float deg);
+	void StudioEmoteMove(const float *dir, float dist);
 };
+
+// emote API used by in_camera.cpp / commands
+void Emote_Init(void);
+void Emote_Frame(void);
+bool Emote_HideWeapon(int player);
 
 extern CGameStudioModelRenderer g_StudioRenderer;
 extern int g_rseq;

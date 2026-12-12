@@ -136,8 +136,151 @@ struct moveclip_t
 	qboolean	monsterclip;
 };
 
+void Emote_Frame( void ); // GameStudioModelRenderer.cpp
+
+// ---- free third person view (works in multiplayer too), to look at the player model ----
+//   cam_toggle          first person <-> third person
+//   cam_orbit_left/right turn the camera around the player (cl_cam_step degrees)
+//   cam_front           camera behind <-> in front of the player
+//   cam_zoom_in/out     camera closer / further (cl_cam_zoomstep units, 30..250)
+//   cl_cam_yaw, cl_cam_dist   saved camera angle / distance
+// The touch buttons named _cam_* are shown while third person is on.
+static cvar_t *cl_cam_yaw, *cl_cam_dist, *cl_cam_step, *cl_cam_zoomstep;
+
+static float CAM_WrapYaw( float yaw )
+{
+	while( yaw > 180.0f ) yaw -= 360.0f;
+	while( yaw < -180.0f ) yaw += 360.0f;
+	return yaw;
+}
+
+static void CAM_FreeApply( void )
+{
+	if( !cl_cam_yaw )
+		return;
+
+	float dist = cl_cam_dist->value;
+
+	if( dist < 30.0f ) dist = 30.0f;
+	if( dist > 250.0f ) dist = 250.0f;
+
+	gEngfuncs.Cvar_SetValue( "cl_cam_dist", dist );
+	gEngfuncs.Cvar_SetValue( "cl_cam_yaw", CAM_WrapYaw( cl_cam_yaw->value ));
+	gEngfuncs.Cvar_SetValue( "cam_idealyaw", cl_cam_yaw->value );
+	gEngfuncs.Cvar_SetValue( "cam_idealdist", dist );
+	gEngfuncs.Cvar_SetValue( "cam_idealpitch", 0 );
+}
+
+static void CAM_FreeOn( void )
+{
+	vec3_t viewangles;
+
+	CAM_FreeApply();
+	gEngfuncs.GetViewAngles( (float *)viewangles );
+
+	if( !cam_thirdperson )
+	{
+		cam_thirdperson = 1;
+		cam_ofs[ YAW ] = viewangles[ YAW ] + cl_cam_yaw->value;
+		cam_ofs[ PITCH ] = viewangles[ PITCH ];
+		cam_ofs[ 2 ] = cl_cam_dist->value;
+	}
+
+	gEngfuncs.Cvar_SetValue( "cam_command", 0 );
+	gEngfuncs.pfnClientCmd( "touch_show _cam_*" );
+}
+
+static void CAM_FreeOff( void )
+{
+	cam_thirdperson = 0;
+	gEngfuncs.Cvar_SetValue( "cam_command", 0 );
+	gEngfuncs.pfnClientCmd( "touch_hide _cam_*" );
+}
+
+static void CAM_Toggle_f( void )
+{
+	if( cam_thirdperson )
+		CAM_FreeOff();
+	else
+		CAM_FreeOn();
+}
+
+static void CAM_OrbitBy( float deg )
+{
+	gEngfuncs.Cvar_SetValue( "cl_cam_yaw", CAM_WrapYaw( cl_cam_yaw->value + deg ));
+
+	if( !cam_thirdperson )
+		CAM_FreeOn();
+	else
+		CAM_FreeApply();
+}
+
+static void CAM_OrbitLeft_f( void ) { CAM_OrbitBy( cl_cam_step->value ); }
+static void CAM_OrbitRight_f( void ) { CAM_OrbitBy( -cl_cam_step->value ); }
+static void CAM_Front_f( void ) { CAM_OrbitBy( fabs( cl_cam_yaw->value ) < 90.0f ? 180.0f - cl_cam_yaw->value : -cl_cam_yaw->value ); }
+
+static void CAM_ZoomBy( float d )
+{
+	gEngfuncs.Cvar_SetValue( "cl_cam_dist", cl_cam_dist->value + d );
+
+	if( !cam_thirdperson )
+		CAM_FreeOn();
+	else
+		CAM_FreeApply();
+}
+
+static void CAM_ZoomIn_f( void ) { CAM_ZoomBy( -cl_cam_zoomstep->value ); }
+static void CAM_ZoomOut_f( void ) { CAM_ZoomBy( cl_cam_zoomstep->value ); }
+
+// ---- emotes: third person camera while an emote plays (also in multiplayer) ----
+static int s_emoteCam, s_emoteHadThird;
+static float s_emoteSavedYaw, s_emoteSavedDist;
+
+void CAM_EmoteCamera( int on, float yaw, float dist )
+{
+	if( on )
+	{
+		if( s_emoteCam )
+			return;
+
+		s_emoteCam = 1;
+		s_emoteHadThird = cam_thirdperson;
+
+		// already in third person (cam_toggle): keep the angle the player chose
+		if( cam_thirdperson )
+			return;
+
+		s_emoteSavedYaw = cam_idealyaw->value;
+		s_emoteSavedDist = cam_idealdist->value;
+
+		gEngfuncs.Cvar_SetValue( "cam_idealyaw", yaw );
+		gEngfuncs.Cvar_SetValue( "cam_idealdist", dist );
+
+		vec3_t viewangles;
+
+		gEngfuncs.GetViewAngles( (float *)viewangles );
+		cam_thirdperson = 1;
+		cam_ofs[ YAW ] = viewangles[ YAW ] + yaw;
+		cam_ofs[ PITCH ] = viewangles[ PITCH ];
+		cam_ofs[ 2 ] = dist;
+	}
+	else if( s_emoteCam )
+	{
+		s_emoteCam = 0;
+
+		if( s_emoteHadThird )
+			return; // the player's own third person view stays as it is
+
+		gEngfuncs.Cvar_SetValue( "cam_idealyaw", s_emoteSavedYaw );
+		gEngfuncs.Cvar_SetValue( "cam_idealdist", s_emoteSavedDist );
+		cam_thirdperson = 0;
+	}
+}
+
 void DLLEXPORT CAM_Think( void )
 {
+	Emote_Frame();
+
 	vec3_t origin;
 	vec3_t ext, pnt, camForward, camRight, camUp;
 	moveclip_t	clip;
@@ -387,6 +530,7 @@ void CAM_ToThirdPerson(void)
 void CAM_ToFirstPerson(void) 
 { 
 	cam_thirdperson = 0;
+	gEngfuncs.pfnClientCmd( "touch_hide _cam_*" );
 	
 	gEngfuncs.Cvar_SetValue( "cam_command", 0 );
 }
@@ -418,6 +562,16 @@ void CAM_Init( void )
 	gEngfuncs.pfnAddCommand( "+camdistance", CAM_StartDistance );
 	gEngfuncs.pfnAddCommand( "-camdistance", CAM_EndDistance );
 	gEngfuncs.pfnAddCommand( "snapto", CAM_ToggleSnapto );
+	gEngfuncs.pfnAddCommand( "cam_toggle", CAM_Toggle_f );
+	gEngfuncs.pfnAddCommand( "cam_orbit_left", CAM_OrbitLeft_f );
+	gEngfuncs.pfnAddCommand( "cam_orbit_right", CAM_OrbitRight_f );
+	gEngfuncs.pfnAddCommand( "cam_front", CAM_Front_f );
+	gEngfuncs.pfnAddCommand( "cam_zoom_in", CAM_ZoomIn_f );
+	gEngfuncs.pfnAddCommand( "cam_zoom_out", CAM_ZoomOut_f );
+	cl_cam_yaw = gEngfuncs.pfnRegisterVariable( "cl_cam_yaw", "0", FCVAR_ARCHIVE );
+	cl_cam_dist = gEngfuncs.pfnRegisterVariable( "cl_cam_dist", "90", FCVAR_ARCHIVE );
+	cl_cam_step = gEngfuncs.pfnRegisterVariable( "cl_cam_step", "30", FCVAR_ARCHIVE );
+	cl_cam_zoomstep = gEngfuncs.pfnRegisterVariable( "cl_cam_zoomstep", "15", FCVAR_ARCHIVE );
 
 	cam_command				= gEngfuncs.pfnRegisterVariable ( "cam_command", "0", 0 );	 // tells camera to go to thirdperson
 	cam_snapto				= gEngfuncs.pfnRegisterVariable ( "cam_snapto", "0", 0 );	 // snap to thirdperson view
