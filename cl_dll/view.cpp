@@ -807,6 +807,135 @@ V_CalcRefdef
 
 ==================
 */
+
+// ============================================================================================
+// GIANT MODE: client side, makes player models bigger and lifts the first person eye
+// cl_giant 1, cl_giant_scale 2.5 ; commands: giant (toggle), giant_up, giant_down, khonglo
+// only visual: hitbox, collision and speed stay normal (they are decided by the server)
+// ============================================================================================
+cvar_t *cl_giant, *cl_giant_scale, *cl_giant_others, *cl_giant_view, *cl_giant_time;
+static float g_flGiantCur = 1.0f;	// smoothed current scale
+static float g_flGiantEyeOfs = 0.0f;	// extra eye height this frame
+
+static float Giant_TargetScale( void )
+{
+	if( !cl_giant || !cl_giant_scale || cl_giant->value == 0.0f )
+		return 1.0f;
+
+	float s = cl_giant_scale->value;
+	if( s < 0.2f ) s = 0.2f;
+	if( s > 8.0f ) s = 8.0f;
+	return s;
+}
+
+// scale used by the renderer for player 'entindex' (1..maxclients)
+float Giant_PlayerScale( int entindex, bool local )
+{
+	if( local )
+		return g_flGiantCur;
+
+	if( cl_giant_others && cl_giant_others->value != 0.0f )
+		return g_flGiantCur;
+
+	return 1.0f;
+}
+
+// hull half height below the origin: 36 standing, 18 ducked
+float Giant_FeetOffset( int ducked )
+{
+	return ducked ? 18.0f : 36.0f;
+}
+
+static void Giant_Update( struct ref_params_s *pparams )
+{
+	float target = Giant_TargetScale();
+	float dt = pparams->frametime;
+	float t = cl_giant_time ? cl_giant_time->value : 0.6f;
+
+	if( dt < 0.0f ) dt = 0.0f;
+	if( dt > 0.1f ) dt = 0.1f;
+
+	if( t <= 0.01f )
+		g_flGiantCur = target;
+	else
+	{
+		// grow / shrink smoothly, ~95% of the way in cl_giant_time seconds
+		float k = 1.0f - expf( -3.0f * dt / t );
+		g_flGiantCur += ( target - g_flGiantCur ) * k;
+		if( fabs( target - g_flGiantCur ) < 0.002f )
+			g_flGiantCur = target;
+	}
+
+	g_flGiantEyeOfs = 0.0f;
+
+	if( fabs( g_flGiantCur - 1.0f ) < 0.001f || pparams->intermission || g_iUser1 || pparams->health <= 0 )
+		return;
+
+	if( cl_giant_view && cl_giant_view->value == 0.0f )
+		return;
+
+	// eye height above the feet, scaled like the model
+	float eye = pparams->viewheight[2] + Giant_FeetOffset( g_iPlayerFlags & FL_DUCKING );
+	float ofs = eye * ( g_flGiantCur - 1.0f );
+
+	if( ofs > 0.0f )
+	{
+		// don't put the eye through the ceiling
+		vec3_t start, end;
+
+		VectorCopy( pparams->simorg, start );
+		VectorAdd( start, pparams->viewheight, start );
+		VectorCopy( start, end );
+		end[2] += ofs + 4.0f;
+
+		pmtrace_t *tr = gEngfuncs.PM_TraceLine( start, end, PM_TRACELINE_PHYSENTSONLY, 2, -1 );
+
+		if( tr && tr->fraction < 1.0f )
+		{
+			ofs = ( ofs + 4.0f ) * tr->fraction - 4.0f;
+			if( ofs < 0.0f )
+				ofs = 0.0f;
+		}
+	}
+
+	g_flGiantEyeOfs = ofs;
+}
+
+static void Cmd_GiantToggle( void )
+{
+	gEngfuncs.Cvar_SetValue( "cl_giant", cl_giant->value != 0.0f ? 0.0f : 1.0f );
+	// touch row +/- (touch/giant/giant.cfg), visible only while giant mode is on
+	gEngfuncs.pfnClientCmd( cl_giant->value != 0.0f ? "touch_show _giant_*\n" : "touch_hide _giant_*\n" );
+	gEngfuncs.Con_Printf( "Giant mode: %s (scale %.2f)\n", cl_giant->value != 0.0f ? "ON" : "OFF", cl_giant_scale->value );
+}
+
+static void Giant_Step( float d )
+{
+	float s = cl_giant_scale->value + d;
+	if( s < 0.5f ) s = 0.5f;
+	if( s > 8.0f ) s = 8.0f;
+	gEngfuncs.Cvar_SetValue( "cl_giant_scale", s );
+	gEngfuncs.Cvar_SetValue( "cl_giant", 1.0f );
+	gEngfuncs.Con_Printf( "Giant scale: %.2f\n", s );
+}
+
+static void Cmd_GiantUp( void ) { Giant_Step( 0.5f ); }
+static void Cmd_GiantDown( void ) { Giant_Step( -0.5f ); }
+
+static void Giant_Init( void )
+{
+	cl_giant		= gEngfuncs.pfnRegisterVariable( "cl_giant", "0", FCVAR_ARCHIVE );
+	cl_giant_scale	= gEngfuncs.pfnRegisterVariable( "cl_giant_scale", "2.5", FCVAR_ARCHIVE );
+	cl_giant_others	= gEngfuncs.pfnRegisterVariable( "cl_giant_others", "0", FCVAR_ARCHIVE );
+	cl_giant_view	= gEngfuncs.pfnRegisterVariable( "cl_giant_view", "1", FCVAR_ARCHIVE );
+	cl_giant_time	= gEngfuncs.pfnRegisterVariable( "cl_giant_time", "0.6", FCVAR_ARCHIVE );
+
+	gEngfuncs.pfnAddCommand( "giant", Cmd_GiantToggle );
+	gEngfuncs.pfnAddCommand( "khonglo", Cmd_GiantToggle );
+	gEngfuncs.pfnAddCommand( "giant_up", Cmd_GiantUp );
+	gEngfuncs.pfnAddCommand( "giant_down", Cmd_GiantDown );
+}
+
 void V_CalcNormalRefdef ( struct ref_params_s *pparams )
 {
 	cl_entity_t		*ent, *view;
@@ -842,6 +971,7 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
 	VectorCopy ( pparams->simorg, pparams->vieworg );
 	pparams->vieworg[2] += ( bob );
 	VectorAdd( pparams->vieworg, pparams->viewheight, pparams->vieworg );
+	pparams->vieworg[2] += g_flGiantEyeOfs; // GIANT
 
 	if( pparams->health <= 0 )
 	{
@@ -986,6 +1116,7 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
 	VectorCopy ( pparams->simorg, view->origin );
 	view->origin[2] += ( waterOffset );
 	VectorAdd( view->origin, pparams->viewheight, view->origin );
+	view->origin[2] += g_flGiantEyeOfs; // GIANT
 
 	// Let the viewmodel shake at about 10% of the amplitude
 	gEngfuncs.V_ApplyShake( view->origin, view->angles, 0.9 );
@@ -1895,6 +2026,7 @@ void V_CalcThirdPersonRefdef( ref_params_t *pparams )
 	pparams->vieworg = pparams->simorg;
 	pparams->vieworg = pparams->vieworg + pparams->viewheight;
 	pparams->viewangles = pparams->cl_viewangles + pparams->punchangle + ev_punchangle;
+	pparams->vieworg[2] += g_flGiantEyeOfs; // GIANT
 
 	v_angles = pparams->viewangles;
 	v_lastAngles = pparams->viewangles;
@@ -1949,7 +2081,7 @@ void V_CalcThirdPersonRefdef( ref_params_t *pparams )
 
 	VectorCopy( camAngles, pparams->viewangles);
 
-	V_GetChaseOrigin( pparams->viewangles, pparams->vieworg, cl_chasedist->value, pparams->vieworg );
+	V_GetChaseOrigin( pparams->viewangles, pparams->vieworg, cl_chasedist->value * g_flGiantCur, pparams->vieworg ); // GIANT: camera further back
 
 	float pitch = pparams->viewangles[PITCH];
 
@@ -1973,6 +2105,8 @@ void V_CalcThirdPersonRefdef( ref_params_t *pparams )
 
 void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 {
+	Giant_Update( pparams );
+
 	// intermission / finale rendering
 	if ( pparams->intermission )
 	{
@@ -2026,4 +2160,6 @@ void V_Init (void)
 	cl_vm_bob_scale		= gEngfuncs.pfnRegisterVariable( "cl_vm_bob_scale", "1", FCVAR_ARCHIVE );
 	cl_vm_sway			= gEngfuncs.pfnRegisterVariable( "cl_vm_sway", "1", FCVAR_ARCHIVE );
 	cl_vm_sway_scale	= gEngfuncs.pfnRegisterVariable( "cl_vm_sway_scale", "1", FCVAR_ARCHIVE );
+
+	Giant_Init();
 }

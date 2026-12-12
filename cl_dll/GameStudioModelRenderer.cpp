@@ -40,6 +40,7 @@
 #include "camera.h"
 #include "eventscripts.h"
 #include "ragdoll.h"
+extern int g_iPlayerFlags; // GIANT (cs_wpn/cs_weapons.cpp)
 
 #define ANIM_WALK_SEQUENCE 3
 #define ANIM_JUMP_SEQUENCE 6
@@ -955,7 +956,10 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 	if (StudioIsDeathSequence(pplayer->sequence) || Ragdoll_HasPlayer(m_pCurrentEntity, m_clTime))
 		StudioRagdoll(pplayer->number);
 	else
+	{
 		StudioRagdollRelease();
+		StudioGiantScale(pplayer); // GIANT: cl_giant / cl_giant_scale
+	}
 
 	StudioSaveBones();
 
@@ -1044,6 +1048,52 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 	return 1;
 }
 
+
+// ============================================================================================
+// GIANT MODE: scale the final bone matrices around the feet (see Giant_* in view.cpp).
+// Only m_pbonetransform is scaled, m_plighttransform stays a pure rotation so lighting is
+// unchanged. The weapon (p_ model) and the shadow follow through the cached bones.
+// ============================================================================================
+float Giant_PlayerScale(int entindex, bool local);
+float Giant_FeetOffset(int ducked);
+
+void CGameStudioModelRenderer::StudioGiantScale(entity_state_t *pplayer)
+{
+	cl_entity_t *localPlayer = gEngfuncs.GetLocalPlayer();
+	const bool local = localPlayer && localPlayer->index == pplayer->number;
+	const float s = Giant_PlayerScale(pplayer->number, local);
+
+	if (fabs(s - 1.0f) < 0.001f)
+		return;
+
+	int ducked;
+
+	if (local)
+		ducked = (g_iPlayerFlags & FL_DUCKING) ? 1 : 0;
+	else
+		ducked = (m_pCurrentEntity->curstate.usehull == 1) ? 1 : 0;
+
+	// pivot = point under the feet
+	float pivot[3] =
+	{
+		(*m_protationmatrix)[0][3],
+		(*m_protationmatrix)[1][3],
+		(*m_protationmatrix)[2][3] - Giant_FeetOffset(ducked)
+	};
+
+	for (int i = 0; i < m_pStudioHeader->numbones; i++)
+	{
+		float (*m)[4] = (*m_pbonetransform)[i];
+
+		for (int r = 0; r < 3; r++)
+		{
+			m[r][0] *= s;
+			m[r][1] *= s;
+			m[r][2] *= s;
+			m[r][3] = pivot[r] + (m[r][3] - pivot[r]) * s;
+		}
+	}
+}
 
 void CGameStudioModelRenderer::StudioFxTransform(cl_entity_t *ent, float transform[3][4])
 {
@@ -1315,7 +1365,8 @@ static void Emote_Start(int player, const char *name)
 		n.extSeq = seq;
 		n.loop = (sd->flags & STUDIO_LOOPING) != 0;
 		n.duration = (sd->numframes > 1 && sd->fps > 0) ? (sd->numframes - 1) / sd->fps : 0.5f;
-		n.hideWeapon = n.loop;
+		// a looping sequence hides the weapon only when it is a dance (a standing pose keeps the gun)
+		n.hideWeapon = n.loop && (strstr(sd->label, "dance") || strstr(sd->label, "Dance"));
 	}
 	else
 	{
