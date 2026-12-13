@@ -314,8 +314,12 @@ static void PCSV_RegisterCvars( void )
 	PCSV_RegisterKeep( "pcsv_map", "" );
 	PCSV_RegisterKeep( "pcsv_join_team", "1" );  // [nametags]
 	PCSV_RegisterKeep( "pcsv_join_class", "0" );
-	if( !EngFuncs::GetCvarString( "_ui_autojoin" )[0] )
-		EngFuncs::CvarRegister( "_ui_autojoin", "0", 0 ); // read by the client (nametags.cpp)
+	{
+		// the engine gives NULL for a cvar that does not exist yet
+		const char *aj = EngFuncs::GetCvarString( "_ui_autojoin" );
+		if( !aj || !aj[0] )
+			EngFuncs::CvarRegister( "_ui_autojoin", "0", 0 ); // read by the client (nametags.cpp)
+	}
 }
 
 void CMenuPCCreateServer::_Init( void )
@@ -1086,9 +1090,16 @@ static const char *s_classModelCT[4] = { "urban", "gsg9", "sas", "gign" };
 static const char *s_classNameT[4] = { "Phoenix", "L337 Krew", "Arctic", "Guerilla" };
 static const char *s_classNameCT[4] = { "SEAL Team 6", "GSG-9", "SAS", "GIGN" };
 
+static int PCSV_CvarInt( const char *name )
+{
+	const char *v = EngFuncs::GetCvarString( name );
+	return v ? atoi( v ) : 0;
+}
+
 static int PCSV_JoinTeamIndex( void )
 {
 	const char *v = EngFuncs::GetCvarString( "pcsv_join_team" );
+	if( !v ) return 0;
 	for( int i = 0; i < 4; i++ )
 		if( !strcmp( v, s_joinTeamValue[i] ))
 			return i;
@@ -1135,7 +1146,7 @@ void CMenuPCCreateServer::DrawPlayerTab( HFont f )
 {
 	const pcScheme_t &s = g_pcScheme;
 	const int team = PCSV_JoinTeamIndex();
-	const int cls = atoi( EngFuncs::GetCvarString( "pcsv_join_class" ));
+	const int cls = PCSV_CvarInt( "pcsv_join_class" );
 	const bool spec = team == 3;
 	const bool ct = team == 2;
 
@@ -1312,8 +1323,8 @@ void CMenuPCCreateServer::Start( void )
 	if( EngFuncs::GetCvarFloat( "pcsv_join" ) != 0.0f )
 	{
 		char aj[32];
-		snprintf( aj, sizeof( aj ), "%d %d", atoi( EngFuncs::GetCvarString( "pcsv_join_team" )),
-			atoi( EngFuncs::GetCvarString( "pcsv_join_class" )));
+		snprintf( aj, sizeof( aj ), "%d %d", PCSV_CvarInt( "pcsv_join_team" ),
+			PCSV_CvarInt( "pcsv_join_class" ));
 		EngFuncs::CvarSetString( "_ui_autojoin", aj );
 	}
 	else EngFuncs::CvarSetString( "_ui_autojoin", "0" );
