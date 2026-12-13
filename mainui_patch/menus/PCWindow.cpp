@@ -77,6 +77,7 @@ CPCWindow::CPCWindow( const char *name, const char *title, float dw, float dh ) 
 	m_szTitle = title;
 	m_dw = dw;
 	m_dh = dh;
+	m_fScaleRefH = 0.0f;
 	k = 1.0f;
 	wx = wy = ww = wh = 0;
 	m_iNumFields = 0;
@@ -124,7 +125,7 @@ void CPCWindow::Layout( void )
 {
 	float user = PCWin_Scale(); // ui_pc_scale * ui_pc_winscale
 
-	k = ScreenHeight / ( m_dh + 140.0f ) * user;
+	k = ScreenHeight / (( m_fScaleRefH > 0.0f ? m_fScaleRefH : m_dh ) + 140.0f ) * user;
 	float kw = ScreenWidth * 0.98f / m_dw;
 	float kh = ScreenHeight * 0.98f / m_dh;
 	if( k > kw ) k = kw;

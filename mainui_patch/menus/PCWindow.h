@@ -134,6 +134,7 @@ protected:
 
 	const char *m_szTitle;
 	float m_dw, m_dh;
+	float m_fScaleRefH; // [cs16-console] > 0: the scale comes from this height, not m_dh (window that can be resized)
 
 	// mouse state for the widgets
 	struct input_t
