@@ -27,6 +27,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 
+bool UI_PCConsole_Open( void ); // [cs16-console] PCConsole.cpp
+
 void UI_ClassicMain_Menu( void );   // the original menu (renamed in Main.cpp by the patch)
 void UI_AdvSettings_Menu( void );   // menus/AdvancedSettings.cpp
 
@@ -347,6 +349,8 @@ void CMenuPCMain::Execute( const pcMenuItem_t &it )
 	else if( !stricmp( c, "OpenSaveGameDialog" )) UI_SaveLoad_Menu();
 	else if( !stricmp( c, "OpenConsole" ) || !stricmp( c, "toggleconsole" ))
 	{
+		if( UI_PCConsole_Open( )) // [cs16-console] new console window (ui_console_native 1 = old console)
+			return;
 		UI_SetActiveMenu( false );
 		EngFuncs::KEY_SetDest( KEY_CONSOLE );
 	}
