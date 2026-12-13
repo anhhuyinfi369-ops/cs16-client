@@ -172,8 +172,9 @@ void NameTags_Draw( void )
 		for( char *c = name; *c; c++ )
 			if( *c == '^' && c[1] >= '0' && c[1] <= '9' ) c[0] = c[1] = ' ';
 
-		int wTag = DrawUtils::HudStringLen( tag, scale );
-		int wName = DrawUtils::HudStringLen( name, scale );
+		// (HudStringLen does not use the scale: multiply here)
+		int wTag = (int)( DrawUtils::HudStringLen( tag ) * scale );
+		int wName = (int)( DrawUtils::HudStringLen( name ) * scale );
 		int h = (int)( gHUD.GetCharHeight() * scale );
 		int x = sx - ( wTag + wName ) / 2;
 		int y = sy - h;
