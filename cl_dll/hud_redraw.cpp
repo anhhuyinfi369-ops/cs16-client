@@ -81,6 +81,9 @@ void CHud::Think(void)
 // Redraw
 // step through the local data,  placing the appropriate graphics & text as appropriate
 // returns 1 if they've changed, 0 otherwise
+void CL_UpdateMenuTeamInfo( void ); // [nametags]
+void NameTags_Draw( void );        // [nametags]
+
 int CHud :: Redraw( float flTime, int intermission )
 {
 	m_fOldTime = m_flTime;	// save time of previous redraw
@@ -89,6 +92,7 @@ int CHud :: Redraw( float flTime, int intermission )
 	static int m_flShotTime = 0;
 
 	CL_UpdateMenuFollowIndex(); // class menu: the rifle of the preview model needs it (female_chars.cpp)
+	CL_UpdateMenuTeamInfo(); // [nametags] team / buy menus: members, score, money (nametags.cpp)
 
 	// Clock was reset, reset delta
 	if ( m_flTimeDelta < 0 )
@@ -103,6 +107,10 @@ int CHud :: Redraw( float flTime, int intermission )
 	m_iIntermission = intermission;
 
 	UpdateDefaultHUDColor();
+
+	// [nametags] names above the players, under the HUD (nametags.cpp)
+	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+		NameTags_Draw();
 
 	if ( m_pCvarDraw->value && (intermission || !(m_iHideHUDDisplay & HIDEHUD_ALL) ) )
 	{

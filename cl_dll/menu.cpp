@@ -272,8 +272,14 @@ void CHudMenu::UserCmd_OldStyleMenuClose()
 // lol, no real VGUI here
 // it's really good only for touchscreen
 
+bool CL_AutoJoinMenu( int menuType ); // [nametags] nametags.cpp
+
 void CHudMenu::ShowVGUIMenu( int menuType )
 {
+	// [nametags] Create Server "Player" tab: join the chosen team / character without the menus
+	if( CL_AutoJoinMenu( menuType ))
+		return;
+
 	int team = g_PlayerExtraInfo[gHUD.m_Scoreboard.m_iPlayerNum].teamnumber;
 	int haveCancel = team != TEAM_UNASSIGNED ? 1 : 0;
 
