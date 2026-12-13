@@ -1,6 +1,7 @@
 /*
 JoinClass.cpp - Character class selection menu
 [female-chars] cs16client patch: female versions (*_w) of every class
+[nametags] classic look with a 2D picture: gfx/vgui/<model>.tga (ui_class_image 1)
 Copyright (C) 2018 a1batross
 Copyright (C) 2026 $_Vladislav
 
@@ -24,7 +25,9 @@ GNU General Public License for more details.
 //   ui_class_height 14   point of the model in the middle of the box (0 = hips, 25 = head)
 //   ui_class_yaw    25   turn in degrees (positive = looks to the left, negative = to the right)
 //   ui_class_weapon 1    CT holds m4a1, T ak47 (0 = no rifle)
-static cvar_t *s_pClassZoom, *s_pClassHeight, *s_pClassYaw, *s_pClassWeapon;
+//   ui_class_image  1    [nametags] show the picture gfx/vgui/<model>.tga (sas_w.tga...),
+//                        not the 3D model (0 = 3D model like before)
+static cvar_t *s_pClassZoom, *s_pClassHeight, *s_pClassYaw, *s_pClassWeapon, *s_pClassImage;
 
 static void ClassViewCvars( void )
 {
@@ -36,6 +39,7 @@ static void ClassViewCvars( void )
 	s_pClassHeight = EngFuncs::CvarRegister( "ui_class_height", "14", FCVAR_ARCHIVE );
 	s_pClassYaw = EngFuncs::CvarRegister( "ui_class_yaw", "25", FCVAR_ARCHIVE );
 	s_pClassWeapon = EngFuncs::CvarRegister( "ui_class_weapon", "1", FCVAR_ARCHIVE );
+	s_pClassImage = EngFuncs::CvarRegister( "ui_class_image", "1", FCVAR_ARCHIVE ); // [nametags]
 }
 
 // [female-chars] the preview model holds a rifle: CT models/p_m4a1.mdl, T models/p_ak47.mdl,
@@ -174,6 +178,16 @@ public:
 	bool hasCzero;
 	CClassModelView player;
 	CMenuAction text;
+	CMenuAction title;   // [nametags] name of the shown class above the picture
+	CMenuAction confirm; // [nametags] "Select this character"
+
+	void confirmPressedCb( void * )
+	{
+		// the shown class (first press, or the default one) is taken
+		PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		MarkSelected( NULL );
+		ConfirmSelection();
+	}
 
 	// [female-chars] first press shows the class (button lit), second press on it picks it
 	CMenuAction *classBtns[16];
@@ -337,6 +351,22 @@ private:
 			loctext = "";
 		text.SetText( loctext );
 
+		// [nametags] the name of the class above the picture: text of its button
+		title.SetText( "" );
+		for( int b = 0; b < numClassBtns; b++ )
+		{
+			if( classIds[b] && !strcmp( classIds[b], sz ))
+			{
+				const char *bn = classBtns[b]->szName;
+				if( bn && bn[0] && bn[1] == ' ' ) bn += 2; // "7 Arctic..." -> "Arctic..."
+				title.SetText( bn ? bn : "" );
+				break;
+			}
+		}
+
+		if( s_pClassImage && s_pClassImage->value ) // [nametags] picture, not the 3D model
+			showModel = false;
+
 		if( showModel && ui_showclassmodels && ui_showclassmodels->value ) // try to load model
 		{
 			player.ent = EngFuncs::GetPlayerModel();
@@ -417,7 +447,12 @@ void CClientJoinClass::_Init()
 {
 	ClassViewCvars();
 
-	player.SetRect( 400, 180, 400, 284 );
+	// [nametags] classic layout: list on the left, title + big picture + text on the right
+	const bool image = !s_pClassImage || s_pClassImage->value;
+	if( image )
+		player.SetRect( 400, 150, 480, 300 );
+	else
+		player.SetRect( 400, 180, 400, 284 );
 	player.backgroundColor = uiColorBlack;
 	player.colorStroke = uiPromptTextColor;
 	player.iStrokeWidth = 1;
@@ -426,7 +461,10 @@ void CClientJoinClass::_Init()
 	player.iFlags |= QMF_MOUSEONLY;
 	player.m_bCanCaptureFocus = false;
 
-	text.SetRect( 400, 500, 500, 200 );
+	if( image )
+		text.SetRect( 400, 462, 480, 110 );
+	else
+		text.SetRect( 400, 500, 500, 200 );
 	text.SetBackground( 0U );
 	text.iFlags |= QMF_INACTIVE;
 	text.SetCharSize( QM_TINYFONT );
@@ -434,6 +472,28 @@ void CClientJoinClass::_Init()
 	szName = L( "Cstrike_Join_Class" );
 	AddItem( player );
 	AddItem( text );
+
+	// [nametags] name of the shown class and a button to take it
+	title.SetRect( 400, 116, 480, 30 );
+	title.SetBackground( 0U );
+	title.iFlags |= QMF_INACTIVE;
+	title.SetCharSize( QM_SMALLERFONT );
+	title.colorBase = uiPromptTextColor;
+	title.eTextAlignment = QM_LEFT;
+	title.SetText( "" );
+	AddItem( title );
+
+	confirm.SetRect( 400, 580, 480, 40 );
+	confirm.SetText( L( "Select this character" ));
+	confirm.SetCharSize( QM_SMALLERFONT );
+	confirm.SetBackground( PackRGBA( 255, 140, 0, 150 ), PackRGBA( 255, 140, 0, 200 ));
+	confirm.bDrawStroke = true;
+	confirm.colorStroke = uiInputTextColor;
+	confirm.iStrokeWidth = 2;
+	confirm.eTextAlignment = QM_CENTER;
+	confirm.eFocusAnimation = QM_HIGHLIGHTIFFOCUS;
+	confirm.onPressed = MenuCb( &CClientJoinClass::confirmPressedCb );
+	AddItem( confirm );
 }
 
 void CClientJoinClass::Reload()
@@ -441,6 +501,7 @@ void CClientJoinClass::Reload()
 	keys[0].Reset();
 
 	text.SetText( "" );
+	title.SetText( "" );
 	player.eOverrideMode = CMenuPlayerModelView::PMV_SHOWIMAGE;
 	player.hPlayerImage = 0;
 	player.ent = EngFuncs::GetPlayerModel();
