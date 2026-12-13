@@ -260,7 +260,9 @@ void CClientJoinGame::Draw()
 	// title: "Join Team   de_dust2   T 3 : 5 CT"
 	const char *mapname = g_pClient->GetLevelName();
 	int winsT = 0, winsCT = 0;
-	sscanf( EngFuncs::GetCvarString( "_cl_score" ), "%d %d", &winsT, &winsCT );
+	const char *score = EngFuncs::GetCvarString( "_cl_score" ); // NULL when the client has not made it
+	if( score )
+		sscanf( score, "%d %d", &winsT, &winsCT );
 	snprintf( m_szTitle, sizeof( m_szTitle ), "%s    %s    T %d : %d CT", L( "Cstrike_Join_Team" ),
 		mapname && mapname[0] ? mapname : "", winsT, winsCT );
 	szName = m_szTitle;

@@ -557,17 +557,22 @@ void CClientBuyMenu::DrawDetails( void )
 	#undef BM_S
 }
 
-static CClientBuyMenu s_buyMenu;
+// made the first time it is opened (like the old menus), not when the library is loaded
+static CClientBuyMenu &BM_Menu( void )
+{
+	static CClientBuyMenu menu;
+	return menu;
+}
 
 static int BM_Team( int param2 )
 {
 	return param2 == 2 ? 2 : 1; // TEAM_CT = 2, everything else: T
 }
 
-void UI_BuyMenu_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), -1 ); }
-void UI_BuyMenu_Pistol_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_PISTOLS ); }
-void UI_BuyMenu_Shotgun_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_SHOTGUNS ); }
-void UI_BuyMenu_Submachine_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_SMG ); }
-void UI_BuyMenu_Rifle_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_RIFLES ); }
-void UI_BuyMenu_Machinegun_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_MG ); }
-void UI_BuyMenu_Item_Show( int param1, int param2 ) { s_buyMenu.Open( BM_Team( param2 ), BM_EQUIPMENT ); }
+void UI_BuyMenu_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), -1 ); }
+void UI_BuyMenu_Pistol_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_PISTOLS ); }
+void UI_BuyMenu_Shotgun_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_SHOTGUNS ); }
+void UI_BuyMenu_Submachine_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_SMG ); }
+void UI_BuyMenu_Rifle_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_RIFLES ); }
+void UI_BuyMenu_Machinegun_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_MG ); }
+void UI_BuyMenu_Item_Show( int param1, int param2 ) { BM_Menu().Open( BM_Team( param2 ), BM_EQUIPMENT ); }
