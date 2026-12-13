@@ -985,3 +985,19 @@ elif not os.path.isdir(os.path.dirname(jc_dst)):
 else:
     shutil.copyfile(jc_src, jc_dst)
     print('copied (%s class menu): menus/client/JoinClass.cpp' % FEM)
+
+
+# ---- 7. [nametags] classic team menu (team picture + members) and buy menu (one window:
+#         categories, weapons with prices, picture, stats, buy button)
+#         copies mainui_patch/menus/client/JoinGame.cpp and BuyMenu.cpp over mainui_cpp/menus/client/
+NT = '[nametags]'
+for fname in ('JoinGame.cpp', 'BuyMenu.cpp'):
+    src = os.path.join(here, 'menus', 'client', fname)
+    dst = os.path.join(root, 'menus', 'client', fname)
+    if not os.path.exists(src):
+        print('NOTE: mainui_patch/menus/client/%s not found, not changed' % fname)
+    elif not os.path.isdir(os.path.dirname(dst)):
+        print('WARNING: menus/client/ not found in mainui_cpp, %s not changed' % fname)
+    else:
+        shutil.copyfile(src, dst)
+        print('copied (%s): menus/client/%s' % (NT, fname))
