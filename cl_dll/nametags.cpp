@@ -68,6 +68,40 @@ static void NameTags_Cvars( void )
 	s_pTagsHeight = CVAR_CREATE( "cl_nametags_height", "44", FCVAR_ARCHIVE );
 }
 
+// ---------------------------------------------------------------------------
+// scaled text. DrawUtils::DrawHudString divides the advance of a scaled
+// character by the HUD scale, so with a HUD scale above 1 the letters of the
+// scaled font (cls.creditsFont, the same font as the touch buttons) were drawn
+// on top of each other. Here the engine's own advance is used as it is.
+// ---------------------------------------------------------------------------
+static int NT_Spacing( float scale )
+{
+	int sp = (int)( scale + 0.5f ); // a little air between the condensed letters
+	return sp < 1 ? 1 : sp;
+}
+
+static int NT_StringWidth( const char *s, float scale )
+{
+	if( !g_iMobileAPIVersion )
+		return (int)( DrawUtils::HudStringLen( s ) * scale );
+
+	// measure by drawing far outside the screen
+	int w = 0;
+	for( ; *s; s++ )
+		w += gMobileAPI.pfnDrawScaledCharacter( -8192, 0, (unsigned char)*s, 0, 0, 0, scale ) + NT_Spacing( scale );
+	return w;
+}
+
+static int NT_DrawString( int x, int y, const char *s, int r, int g, int b, float scale )
+{
+	if( !g_iMobileAPIVersion )
+		return DrawUtils::DrawHudString( x, y, ScreenWidth * 2, s, r, g, b, 0.0f );
+
+	for( ; *s; s++ )
+		x += gMobileAPI.pfnDrawScaledCharacter( x, y, (unsigned char)*s, r, g, b, scale ) + NT_Spacing( scale );
+	return x;
+}
+
 bool CL_PlayerIsBot( int idx )
 {
 	const char *value = gEngfuncs.PlayerInfo_ValueForKey( idx, "*bot" );
@@ -182,9 +216,8 @@ void NameTags_Draw( void )
 		for( char *c = name; *c; c++ )
 			if( *c == '^' && c[1] >= '0' && c[1] <= '9' ) c[0] = c[1] = ' ';
 
-		// (HudStringLen does not use the scale: multiply here)
-		int wTag = (int)( DrawUtils::HudStringLen( tag ) * scale );
-		int wName = (int)( DrawUtils::HudStringLen( name ) * scale );
+		int wTag = NT_StringWidth( tag, scale );
+		int wName = NT_StringWidth( name, scale );
 		int h = (int)( gHUD.GetCharHeight() * scale );
 		int x = sx - ( wTag + wName ) / 2;
 		int y = sy - h;
@@ -195,14 +228,14 @@ void NameTags_Draw( void )
 			FillRGBABlend( x - pad, y - pad / 2, wTag + wName + pad * 2, h + pad, 0, 0, 0, bgAlpha );
 
 		if( bot )
-			DrawUtils::DrawHudString( x, y, ScreenWidth * 2, tag, 255, 210, 60, scale );
+			NT_DrawString( x, y, tag, 255, 210, 60, scale );
 		else
-			DrawUtils::DrawHudString( x, y, ScreenWidth * 2, tag, 110, 255, 140, scale );
+			NT_DrawString( x, y, tag, 110, 255, 140, scale );
 
 		if( info.teamnumber == TEAM_TERRORIST )
-			DrawUtils::DrawHudString( x + wTag, y, ScreenWidth * 2, name, 255, 90, 70, scale );
+			NT_DrawString( x + wTag, y, name, 255, 90, 70, scale );
 		else
-			DrawUtils::DrawHudString( x + wTag, y, ScreenWidth * 2, name, 90, 170, 255, scale );
+			NT_DrawString( x + wTag, y, name, 90, 170, 255, scale );
 	}
 }
 
