@@ -634,6 +634,18 @@ static const advOpt_t s_optMap[] = {
 	OPT_SLIDER( "cl_map_brightness", "1", "Độ sáng map", "Map brightness", 0, 4, 0.05f, 2 ),
 };
 
+// ---- name tags above the heads (cl_dll/nametags.cpp)
+static const advOpt_t s_optNameTags[] = {
+	OPT_TOGGLE( "cl_nametags", "1", "Hiện tên trên đầu", "Show names above heads" ),
+	OPT_SLIDER( "cl_nametags_size", "1.6", "Cỡ chữ", "Text size", 0.5f, 3.0f, 0.1f, 1 ),
+	OPT_SLIDERZ( "cl_nametags_dist", "0", "Khoảng cách tối đa", "Max distance", 0, 4096, 64, 0, "Không giới hạn", "No limit" ),
+	OPT_TOGGLE( "cl_nametags_wall", "1", "Nhìn xuyên tường", "Show through walls" ),
+	OPT_TOGGLE( "cl_nametags_enemy", "1", "Hiện tên đối phương", "Show enemy names" ),
+	OPT_SLIDERZ( "cl_nametags_bg", "110", "Độ đậm nền chữ", "Box opacity", 0, 255, 5, 0, "Không nền", "No box" ),
+	OPT_SLIDER( "cl_nametags_height", "44", "Độ cao trên đầu", "Height above head", 20, 80, 1, 0 ),
+};
+#define ADV_NAMETAGS_RIGHT 6 // options from this index go to the right column (PC window)
+
 // ---- menu
 static const advOpt_t s_optMenu[] = {
 	OPT_TOGGLE( "ui_text_buttons", "1", "Nút menu dạng chữ", "Text menu buttons" ),
@@ -669,6 +681,11 @@ static const advTab_t s_tabs[] = {
 	  "0 = tối đen, 1 = bình thường, 2 - 3 = chói. Đèn pin và lửa súng vẫn sáng khi map tối.",
 	  "0 = pitch black, 1 = normal, 2 - 3 = very bright. Flashlight still works in the dark.",
 	  s_optMap, ADV_COUNT( s_optMap ) },
+	{ "Tên trên đầu", "Name tags", "Tên [BOT] / [PLAYER] hiện trên đầu nhân vật, có thể nhìn xuyên tường",
+	  "[BOT] / [PLAYER] names above the heads, also behind walls",
+	  "Chữ tự nhỏ dần khi nhân vật ở xa. Lệnh console: cl_nametags_size 2",
+	  "Text gets smaller far away. Console command: cl_nametags_size 2",
+	  s_optNameTags, ADV_COUNT( s_optNameTags ) },
 };
 
 #define ADV_NUM_TABS ADV_COUNT( s_tabs )
@@ -1881,6 +1898,10 @@ private:
 	}
 	float OptHeight( const advOpt_t *o ) const { return o->type == CT_TOGGLE ? 28.0f : 52.0f; }
 	void DrawOpt( int id, const advOpt_t *o, float x, float y, float w );
+	void DrawNameTagPreview( float x, float y, float w, float h );
+	void DrawTag( int slot, int cx, int cy, float size, bool bot, bool t, const char *name, int bgAlpha );
+
+	pcFont_t m_fTags[5];
 
 	int m_iTab;
 	const char *m_szLabels[PCADV_MAX_SLOTS][PCADV_MAX_CHOICES];
@@ -2036,6 +2057,64 @@ void CMenuPCAdvSettings::DrawOpt( int id, const advOpt_t *o, float x, float y, f
 	}
 }
 
+// one name tag like cl_dll/nametags.cpp draws it, centred on cx, cy
+void CMenuPCAdvSettings::DrawTag( int slot, int cx, int cy, float size, bool bot, bool t, const char *name, int bgAlpha )
+{
+	// one cached font per tag of the preview (rebuilt only when the size changes)
+	int px = U( 7.0f * size );
+	px &= ~1;
+	if( px < 8 ) px = 8;
+	HFont f = m_fTags[slot % 5].GetPx( g_pcScheme.font, px, true );
+
+	const char *tag = bot ? "[BOT] " : "[PLAYER] ";
+	int wTag = PC_TextW( f, tag ), wName = PC_TextW( f, name );
+	int th = PC_FontH( f );
+	int x = cx - ( wTag + wName ) / 2, y = cy - th / 2;
+	int pad = U( 2 ) + 1;
+	if( bgAlpha > 0 )
+		UI_FillRect( x - pad * 2, y - pad / 2, wTag + wName + pad * 4, th + pad, PackRGBA( 0, 0, 0, bgAlpha ));
+	PC_Text( f, x, y, wTag + U( 4 ), th, tag, bot ? PackRGBA( 255, 210, 60, 255 ) : PackRGBA( 110, 255, 140, 255 ), QM_LEFT );
+	PC_Text( f, x + wTag, y, wName + U( 4 ), th, name, t ? PackRGBA( 255, 90, 70, 255 ) : PackRGBA( 90, 170, 255, 255 ), QM_LEFT );
+}
+
+// preview box of the name tag tab: current size + 1.0 / 1.6 / 2.2 for comparison
+void CMenuPCAdvSettings::DrawNameTagPreview( float x, float y, float w, float h )
+{
+	const pcScheme_t &s = g_pcScheme;
+	if( h < 80 )
+		return;
+
+	float size = EngFuncs::GetCvarFloat( "cl_nametags_size" );
+	if( size < 0.5f ) size = 0.5f;
+	if( size > 3.0f ) size = 3.0f;
+	int bg = (int)EngFuncs::GetCvarFloat( "cl_nametags_bg" );
+	if( bg < 0 ) bg = 0;
+	if( bg > 255 ) bg = 255;
+
+	Label( x, y, T( "Xem trước", "Preview" ));
+	float by = y + 20, bh = h - 20 - 46;
+	PC_Box( X( x ), Y( by ), U( w ), U( bh ), PackRGBA( 58, 52, 42, 255 ), true );
+	// a simple "scene": sky + ground
+	UI_FillRect( X( x ) + 2, Y( by ) + 2, U( w ) - 4, U( bh * 0.55f ), PackRGBA( 96, 112, 128, 255 ));
+	UI_FillRect( X( x ) + 2, Y( by + bh * 0.55f ), U( w ) - 4, U( bh * 0.45f ) - 2, PackRGBA( 120, 98, 66, 255 ));
+	if( EngFuncs::GetCvarFloat( "cl_nametags" ) != 0.0f )
+	{
+		DrawTag( 0, X( x + w * 0.38f ), Y( by + bh * 0.32f ), size, true, true, "Kenny", bg );
+		DrawTag( 1, X( x + w * 0.74f ), Y( by + bh * 0.62f ), size * 0.8f, false, false, "Huy", bg );
+	}
+
+	// comparison line
+	static const float sizes[3] = { 1.0f, 1.6f, 2.2f };
+	static const char *names[3] = { "1.0", "1.6", "2.2" };
+	float ly = by + bh + 6;
+	for( int i = 0; i < 3; i++ )
+	{
+		float cx = x + w * ( 0.17f + 0.33f * i );
+		PC_Text( Font(), X( cx - 40 ), Y( ly ), U( 80 ), U( 14 ), names[i], s.textDim, QM_CENTER );
+		DrawTag( 2 + i, X( cx ), Y( ly + 28 ), sizes[i], true, false, "Huy", bg );
+	}
+}
+
 void CMenuPCAdvSettings::DrawContents( void )
 {
 	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
@@ -2059,6 +2138,11 @@ void CMenuPCAdvSettings::DrawContents( void )
 	for( int i = 0; i < n; i++ )
 	{
 		float h = OptHeight( &opts[i] );
+		if( col == 0 && opts == s_optNameTags && i == ADV_NAMETAGS_RIGHT )
+		{
+			col = 1;
+			y = top;
+		}
 		if( y + h > bottom && col == 0 )
 		{
 			col = 1;
@@ -2067,6 +2151,9 @@ void CMenuPCAdvSettings::DrawContents( void )
 		DrawOpt( 100 + m_iTab * 50 + i, &opts[i], colX[col], y, colW );
 		y += h;
 	}
+
+	if( opts == s_optNameTags )
+		DrawNameTagPreview( colX[1], y + 6, colW, bottom - y - 6 );
 
 	// hint at the bottom of the page
 	PC_Box( X( 20 ), Y( 396 ), U( 700 ), U( 48 ), g_pcScheme.bgDark, true );
