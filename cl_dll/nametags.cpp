@@ -12,7 +12,9 @@ nametags.cpp -- [nametags] cs16client patch
      cl_nametags_wall   1    1 = also behind walls, 0 = only players you can see
      cl_nametags_enemy  1    1 = enemies too, 0 = only teammates
      cl_nametags_dist   0    longest distance in units (0 = no limit)
-     cl_nametags_size   1    size of the text (0.5 .. 2)
+     cl_nametags_size   1.6  size of the text (0.5 .. 3)
+     cl_nametags_bg     110  opacity of the black box behind the text (0 = no box)
+     cl_nametags_height 44   height above the player origin (20 .. 80)
 
    A normal server sends only the players that are near you: players far away behind
    many walls are not sent, so their names cannot be drawn. regamedll_patch/patch_nametags.py
@@ -51,7 +53,7 @@ the Free Software Foundation, either version 3 of the License, or
 extern vec3_t v_origin;
 float Giant_PlayerScale( int entindex, bool local ); // view.cpp
 
-static cvar_t *s_pTags, *s_pTagsWall, *s_pTagsEnemy, *s_pTagsDist, *s_pTagsSize;
+static cvar_t *s_pTags, *s_pTagsWall, *s_pTagsEnemy, *s_pTagsDist, *s_pTagsSize, *s_pTagsBg, *s_pTagsHeight;
 
 static void NameTags_Cvars( void )
 {
@@ -61,7 +63,9 @@ static void NameTags_Cvars( void )
 	s_pTagsWall  = CVAR_CREATE( "cl_nametags_wall", "1", FCVAR_ARCHIVE );
 	s_pTagsEnemy = CVAR_CREATE( "cl_nametags_enemy", "1", FCVAR_ARCHIVE );
 	s_pTagsDist  = CVAR_CREATE( "cl_nametags_dist", "0", FCVAR_ARCHIVE );
-	s_pTagsSize  = CVAR_CREATE( "cl_nametags_size", "1", FCVAR_ARCHIVE );
+	s_pTagsSize  = CVAR_CREATE( "cl_nametags_size", "1.6", FCVAR_ARCHIVE );
+	s_pTagsBg     = CVAR_CREATE( "cl_nametags_bg", "110", FCVAR_ARCHIVE );
+	s_pTagsHeight = CVAR_CREATE( "cl_nametags_height", "44", FCVAR_ARCHIVE );
 }
 
 bool CL_PlayerIsBot( int idx )
@@ -90,7 +94,13 @@ void NameTags_Draw( void )
 	const float maxDist = s_pTagsDist->value;
 	float size = s_pTagsSize->value;
 	if( size < 0.5f ) size = 0.5f;
-	if( size > 2.0f ) size = 2.0f;
+	if( size > 3.0f ) size = 3.0f;
+	int bgAlpha = (int)s_pTagsBg->value;
+	if( bgAlpha < 0 ) bgAlpha = 0;
+	if( bgAlpha > 255 ) bgAlpha = 255;
+	float height = s_pTagsHeight->value;
+	if( height < 20.0f ) height = 20.0f;
+	if( height > 80.0f ) height = 80.0f;
 
 	for( int i = 1; i <= gEngfuncs.GetMaxClients() && i <= MAX_PLAYERS; i++ )
 	{
@@ -130,7 +140,7 @@ void NameTags_Draw( void )
 
 		// above the head (bigger players of the giant mode: higher)
 		float gs = Giant_PlayerScale( i, false );
-		Vector top = org + Vector( 0.0f, 0.0f, 44.0f * ( gs > 0.0f ? gs : 1.0f ));
+		Vector top = org + Vector( 0.0f, 0.0f, height * ( gs > 0.0f ? gs : 1.0f ));
 
 		if( !s_pTagsWall->value )
 		{
@@ -181,7 +191,8 @@ void NameTags_Draw( void )
 
 		// darker box behind the text, so it can be read on bright walls
 		int pad = (int)( 3 * scale ) + 1;
-		FillRGBABlend( x - pad, y - pad / 2, wTag + wName + pad * 2, h + pad, 0, 0, 0, 110 );
+		if( bgAlpha > 0 )
+			FillRGBABlend( x - pad, y - pad / 2, wTag + wName + pad * 2, h + pad, 0, 0, 0, bgAlpha );
 
 		if( bot )
 			DrawUtils::DrawHudString( x, y, ScreenWidth * 2, tag, 255, 210, 60, scale );
