@@ -304,7 +304,8 @@ else:
 #         - Main.cpp: the original menu becomes UI_ClassicMain_Menu (ui_pcmenu 0)
 #         - fonts: "pc_<name>" means gfx/fonts/<name>.ttf
 PCM = '[cs16-pcmenu]'
-pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp', 'PCWindow.h', 'PCWindow.cpp']
+pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp', 'PCWindow.h', 'PCWindow.cpp',
+             'PCConsole.cpp']  # [cs16-console] console window (ui_console)
 pcm_ok = all(os.path.exists(os.path.join(here, 'menus', f)) for f in pcm_files)
 
 main_path = os.path.join(root, 'menus', 'Main.cpp')
