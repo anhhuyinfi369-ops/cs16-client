@@ -841,11 +841,20 @@ static int Giant_LocalIndex( void )
 	return pl ? pl->index : 0;
 }
 
+static bool g_bGiantServer = false;	// the server has the giant patch (sent a "GiantScale")
+
+// size of another player on screen
 static float Giant_OtherTarget( int i )
 {
-	if( i >= 1 && i <= MAX_PLAYERS && g_flGiantSrv[i] > 0.0f && g_flGiantSrv[i] != 1.0f )
-		return g_flGiantSrv[i];
+	if( i < 1 || i > MAX_PLAYERS )
+		return 1.0f;
 
+	// patched server: show EXACTLY the size the server uses for the hitboxes,
+	// cl_giant_others is ignored (else the model would not match the hitboxes)
+	if( g_bGiantServer )
+		return g_flGiantSrv[i] > 0.0f ? g_flGiantSrv[i] : 1.0f;
+
+	// server without the patch: only a visual effect
 	if( cl_giant_others && cl_giant_others->value != 0.0f )
 		return Giant_TargetScale();
 
@@ -905,6 +914,8 @@ static int __MsgFunc_GiantScale( const char *pszName, int iSize, void *pbuf )
 
 	if( idx >= 1 && idx <= MAX_PLAYERS )
 		g_flGiantSrv[idx] = s;
+
+	g_bGiantServer = true;
 
 	return 1;
 }
@@ -1068,6 +1079,26 @@ static void Cmd_Tiny( void )
 	gEngfuncs.Con_Printf( "Tiny mode: ON (scale %.2f)\n", s );
 }
 
+// giant_status: sizes known for every player (to check the server)
+static void Cmd_GiantStatus( void )
+{
+	gEngfuncs.Con_Printf( "Giant: server patch %s, my size %.2f (wanted %.2f)\n",
+		g_bGiantServer ? "YES" : "NO (only visual)", g_flGiantCur, Giant_TargetScale());
+
+	for( int i = 1; i <= MAX_PLAYERS; i++ )
+	{
+		hud_player_info_t info;
+		memset( &info, 0, sizeof( info ));
+		gEngfuncs.pfnGetPlayerInfo( i, &info );
+
+		if( !info.name || !info.name[0] )
+			continue;
+
+		gEngfuncs.Con_Printf( "  %2d %-24s server %.2f  drawn %.2f\n", i, info.name,
+			g_flGiantSrv[i] > 0.0f ? g_flGiantSrv[i] : 1.0f, g_flGiantCurP[i] > 0.0f ? g_flGiantCurP[i] : 1.0f );
+	}
+}
+
 static void Giant_Init( void )
 {
 	cl_giant		= gEngfuncs.pfnRegisterVariable( "cl_giant", "0", FCVAR_ARCHIVE );
@@ -1086,6 +1117,7 @@ static void Giant_Init( void )
 	gEngfuncs.pfnAddCommand( "thunho", Cmd_Tiny );
 
 	gEngfuncs.pfnHookUserMsg( "GiantScale", __MsgFunc_GiantScale );
+	gEngfuncs.pfnAddCommand( "giant_status", Cmd_GiantStatus );
 }
 
 void V_CalcNormalRefdef ( struct ref_params_s *pparams )
