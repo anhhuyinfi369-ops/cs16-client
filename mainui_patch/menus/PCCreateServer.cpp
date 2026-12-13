@@ -4,6 +4,10 @@ PCCreateServer.cpp -- [cs16-pcmenu] "Create Server" window in the style of CS 1.
 Tabs: Server (map list, name, max players, password, bots, rules)
       Game   (time limit, round time, money... server rules)
       Bots   (difficulty, team, quota mode, chatter, weapons)
+      Player [nametags] team and character of the player: when the game starts the client
+             joins them at once (no team / class menu). Cvars pcsv_join (on/off),
+             pcsv_join_team (1 T, 2 CT, 5 auto, 6 spectator), pcsv_join_class (0 random,
+             1..4, 5..8 female versions), given to the client in _ui_autojoin.
 
 Used instead of the old Create Game page while ui_pcmenu is 1.
 The values are kept in archived cvars "pcsv_*" and given to the server
@@ -124,6 +128,11 @@ static pcsvOpt_t s_optBots[] = {
 	CHECK( "pcsv_bot_defer", "bot_defer_to_human", "0", "Bots let humans do objectives" ),
 };
 
+// [nametags] Player tab
+static pcsvOpt_t s_optPlayer[] = {
+	CHECK( "pcsv_join", NULL, "1", "Auto-join this team and character when the game starts" ),
+};
+
 struct pcsvMap_t
 {
 	char name[64];
@@ -237,7 +246,13 @@ public:
 	void OptRect( const pcsvOpt_t *o, int x, int y, int w, int r[4] ) const;
 
 	void ButtonRects( int r[3][4] ) const; // start, cancel, advanced
-	void TabRects( int r[3][4] ) const;
+	void TabRects( int r[4][4] ) const;
+
+	// [nametags] Player tab: team buttons and character tiles
+	void PlayerTeamRect( int i, int r[4] ) const;
+	void PlayerTileRect( int i, int r[4] ) const; // 0..4 first row (4 + random), 5..8 female
+	void DrawPlayerTab( HFont f );
+	bool PlayerTabClick( void );
 	void CloseRect( int r[4] ) const;
 
 	// option positions for the active tab
@@ -291,12 +306,16 @@ static void PCSV_RegisterKeep( const char *name, const char *def )
 
 static void PCSV_RegisterCvars( void )
 {
-	pcsvOpt_t *lists[3] = { s_optServer, s_optGame, s_optBots };
-	int counts[3] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ) };
-	for( int l = 0; l < 3; l++ )
+	pcsvOpt_t *lists[4] = { s_optServer, s_optGame, s_optBots, s_optPlayer };
+	int counts[4] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ), PCSV_COUNT( s_optPlayer ) };
+	for( int l = 0; l < 4; l++ )
 		for( int i = 0; i < counts[l]; i++ )
 			PCSV_RegisterKeep( lists[l][i].cvar, lists[l][i].def );
 	PCSV_RegisterKeep( "pcsv_map", "" );
+	PCSV_RegisterKeep( "pcsv_join_team", "1" );  // [nametags]
+	PCSV_RegisterKeep( "pcsv_join_class", "0" );
+	if( !EngFuncs::GetCvarString( "_ui_autojoin" )[0] )
+		EngFuncs::CvarRegister( "_ui_autojoin", "0", 0 ); // read by the client (nametags.cpp)
 }
 
 void CMenuPCCreateServer::_Init( void )
@@ -491,13 +510,13 @@ void CMenuPCCreateServer::ButtonRects( int r[3][4] ) const
 	r[2][0] = X( 10 ); r[2][1] = by; r[2][2] = U( 130 ); r[2][3] = bh;        // advanced (game tab)
 }
 
-void CMenuPCCreateServer::TabRects( int r[3][4] ) const
+void CMenuPCCreateServer::TabRects( int r[4][4] ) const
 {
-	static const char *names[3] = { "Server", "Game", "Bots" };
+	static const char *names[4] = { "Server", "Game", "Bots", "Player" };
 	int x = X( 12 );
-	for( int i = 0; i < 3; i++ )
+	for( int i = 0; i < 4; i++ )
 	{
-		int tw = PC_TextW( const_cast<pcFont_t &>( fTab ).GetPx( g_pcScheme.font, U( 12.5f )), names[i] ) + U( 26 );
+		int tw = PC_TextW( const_cast<pcFont_t &>( fTab ).GetPx( g_pcScheme.font, U( 12.5f )), L( names[i] )) + U( 26 );
 		r[i][0] = x; r[i][1] = Y( 32 ); r[i][2] = tw; r[i][3] = U( 25 );
 		x += tw + U( 2 );
 	}
@@ -519,6 +538,12 @@ void CMenuPCCreateServer::PlaceOptions( void )
 		m_placed[m_iNumPlaced++] = { &s_optServer[SO_FF], X( 272 ), Y( 300 ), 0 };
 		m_placed[m_iNumPlaced++] = { &s_optServer[SO_LAN], X( 272 ), Y( 322 ), 0 };
 		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BALANCE], X( 272 ), Y( 344 ), 0 };
+		return;
+	}
+
+	if( m_iTab == 3 ) // [nametags]
+	{
+		m_placed[m_iNumPlaced++] = { &s_optPlayer[0], X( 28 ), Y( 420 ), 0 };
 		return;
 	}
 
@@ -559,7 +584,7 @@ void CMenuPCCreateServer::OptRect( const pcsvOpt_t *o, int x, int y, int w, int 
 	else
 	{
 		// box + label, whole line is clickable
-		r[0] = x - U( 4 ); r[1] = y - U( 4 ); r[2] = U( 260 ); r[3] = U( 22 );
+		r[0] = x - U( 4 ); r[1] = y - U( 4 ); r[2] = U( o == &s_optPlayer[0] ? 560 : 260 ); r[3] = U( 22 );
 	}
 }
 
@@ -632,7 +657,7 @@ void CMenuPCCreateServer::DrawCheck( const pcsvOpt_t *o, int x, int y )
 		for( int i = 0; i <= box / 2; i++ )
 			UI_FillRect( x + box / 5 + box / 4 + i, y + box / 2 + box / 4 - i - t / 2, t, t, s.accent );
 	}
-	PC_Text( f, x + box + U( 7 ), y - U( 2 ), U( 250 ), box + U( 4 ), o->label, s.text, QM_LEFT );
+	PC_Text( f, x + box + U( 7 ), y - U( 2 ), U( o == &s_optPlayer[0] ? 550 : 250 ), box + U( 4 ), o->label, s.text, QM_LEFT );
 }
 
 void CMenuPCCreateServer::DrawPanel( void )
@@ -666,10 +691,10 @@ void CMenuPCCreateServer::DrawPanel( void )
 	PC_Bevel( px, py, pw, ph, false );
 
 	// tabs (drawn over the page border)
-	static const char *names[3] = { "Server", "Game", "Bots" };
-	int tr[3][4];
+	static const char *names[4] = { "Server", "Game", "Bots", "Player" };
+	int tr[4][4];
 	TabRects( tr );
-	for( int i = 0; i < 3; i++ )
+	for( int i = 0; i < 4; i++ )
 	{
 		bool on = ( i == m_iTab );
 		int x = tr[i][0], y = tr[i][1], w = tr[i][2], h = tr[i][3];
@@ -733,9 +758,13 @@ void CMenuPCCreateServer::DrawPanel( void )
 	{
 		PC_Text( f, X( 28 ), Y( 68 ), U( 580 ), U( 16 ), "Rules for the next game. The server reads them when the map starts.", s.textDim, QM_LEFT );
 	}
-	else
+	else if( m_iTab == 2 )
 	{
 		PC_Text( f, X( 28 ), Y( 68 ), U( 580 ), U( 16 ), "Settings of the built-in bots (bot_* cvars).", s.textDim, QM_LEFT );
+	}
+	else
+	{
+		DrawPlayerTab( f ); // [nametags]
 	}
 
 	for( int i = 0; i < m_iNumPlaced; i++ )
@@ -883,9 +912,9 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 	}
 
 	// tabs
-	int tr[3][4];
+	int tr[4][4];
 	TabRects( tr );
-	for( int i = 0; i < 3; i++ )
+	for( int i = 0; i < 4; i++ )
 	{
 		if( PCSV_In( tr[i][0], tr[i][1], tr[i][2], tr[i][3] ))
 		{
@@ -908,6 +937,10 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 			continue;
 		if( PCSV_In( br[i][0], br[i][1], br[i][2], br[i][3] )) { m_iPressed = i; return true; }
 	}
+
+	// [nametags] team buttons and character tiles
+	if( m_iTab == 3 && PlayerTabClick( ))
+		return true;
 
 	// map list
 	if( m_iTab == 0 )
@@ -1044,6 +1077,175 @@ bool CMenuPCCreateServer::PanelKeyUp( int key )
 }
 
 // ---------------------------------------------------------------------------
+// [nametags] Player tab
+// ---------------------------------------------------------------------------
+static const char *s_joinTeamValue[4] = { "5", "1", "2", "6" };
+static const char *s_joinTeamName[4] = { "Auto-select", "Terrorist", "Counter-Terrorist", "Spectator" };
+static const char *s_classModelT[4] = { "terror", "leet", "arctic", "guerilla" };
+static const char *s_classModelCT[4] = { "urban", "gsg9", "sas", "gign" };
+static const char *s_classNameT[4] = { "Phoenix", "L337 Krew", "Arctic", "Guerilla" };
+static const char *s_classNameCT[4] = { "SEAL Team 6", "GSG-9", "SAS", "GIGN" };
+
+static int PCSV_JoinTeamIndex( void )
+{
+	const char *v = EngFuncs::GetCvarString( "pcsv_join_team" );
+	for( int i = 0; i < 4; i++ )
+		if( !strcmp( v, s_joinTeamValue[i] ))
+			return i;
+	return 0;
+}
+
+void CMenuPCCreateServer::PlayerTeamRect( int i, int r[4] ) const
+{
+	r[0] = X( 28 + i * 148 ); r[1] = Y( 100 ); r[2] = U( 140 ); r[3] = U( 26 );
+}
+
+void CMenuPCCreateServer::PlayerTileRect( int i, int r[4] ) const
+{
+	int col = i < 5 ? i : i - 5;
+	int row = i < 5 ? 0 : 1;
+	r[0] = X( 28 + col * 117 ); r[1] = Y( 160 + row * 124 ); r[2] = U( 109 ); r[3] = U( 118 );
+}
+
+// picture of the character, the aspect is kept (female picture missing: the male one)
+static void PCSV_DrawClassPic( const char *model, const char *male, int x, int y, int w, int h, bool dim )
+{
+	char path[64];
+	snprintf( path, sizeof( path ), "gfx/vgui/%s.tga", model );
+	HIMAGE img = EngFuncs::PIC_Load( path );
+	if( !img && male )
+	{
+		snprintf( path, sizeof( path ), "gfx/vgui/%s.tga", male );
+		img = EngFuncs::PIC_Load( path );
+	}
+	if( !img )
+		return;
+	int iw = EngFuncs::PIC_Width( img ), ih = EngFuncs::PIC_Height( img );
+	if( iw <= 0 || ih <= 0 )
+		return;
+	float k = (float)w / iw;
+	if( ih * k > h ) k = (float)h / ih;
+	int dw = (int)( iw * k ), dh = (int)( ih * k );
+	int c = dim ? 90 : 255;
+	EngFuncs::PIC_Set( img, c, c, c, 255 );
+	EngFuncs::PIC_DrawTrans( x + ( w - dw ) / 2, y + ( h - dh ) / 2, dw, dh );
+}
+
+void CMenuPCCreateServer::DrawPlayerTab( HFont f )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int team = PCSV_JoinTeamIndex();
+	const int cls = atoi( EngFuncs::GetCvarString( "pcsv_join_class" ));
+	const bool spec = team == 3;
+	const bool ct = team == 2;
+
+	PC_Text( f, X( 28 ), Y( 68 ), U( 580 ), U( 16 ), "Your team and character when the game starts.", s.textDim, QM_LEFT );
+
+	// team
+	PC_Text( f, X( 28 ), Y( 84 ), U( 200 ), U( 16 ), "Team", s.text, QM_LEFT );
+	for( int i = 0; i < 4; i++ )
+	{
+		int r[4];
+		PlayerTeamRect( i, r );
+		const bool on = i == team;
+		PC_Box( r[0], r[1], r[2], r[3], on ? s.selBg : s.bg, on );
+		PC_Text( f, r[0], r[1], r[2], r[3], s_joinTeamName[i], on ? s.selText : s.text, QM_CENTER );
+	}
+
+	// characters
+	char head[160];
+	if( spec )
+		snprintf( head, sizeof( head ), "%s", L( "Character (not used by spectators)" ));
+	else if( team == 0 )
+		snprintf( head, sizeof( head ), "%s", L( "Character (auto team: the same place in the list of CT)" ));
+	else
+		snprintf( head, sizeof( head ), "%s  (%s)", L( "Character" ), L( s_joinTeamName[team] ));
+	PC_Text( f, X( 28 ), Y( 142 ), U( 580 ), U( 16 ), head, s.text, QM_LEFT );
+
+	HFont fs = fTab.GetPx( s.font, U( 11.0f ));
+	for( int i = 0; i < 9; i++ )
+	{
+		int r[4];
+		PlayerTileRect( i, r );
+
+		int value;          // pcsv_join_class
+		const char *model, *male = NULL;
+		char name[64];
+		if( i < 4 )
+		{
+			value = i + 1;
+			model = ct ? s_classModelCT[i] : s_classModelT[i];
+			Q_strncpy( name, ct ? s_classNameCT[i] : s_classNameT[i], sizeof( name ));
+		}
+		else if( i == 4 )
+		{
+			value = 0;
+			model = NULL;
+			Q_strncpy( name, L( "Random" ), sizeof( name ));
+		}
+		else
+		{
+			const int k = i - 5;
+			value = k + 5;
+			static char fm[16][32];
+			snprintf( fm[k], sizeof( fm[k] ), "%s_w", ct ? s_classModelCT[k] : s_classModelT[k] );
+			model = fm[k];
+			male = ct ? s_classModelCT[k] : s_classModelT[k];
+			snprintf( name, sizeof( name ), "%s (%s)", ct ? s_classNameCT[k] : s_classNameT[k], L( "Female" ));
+		}
+
+		const bool on = !spec && value == cls;
+		PC_Box( r[0], r[1], r[2], r[3], s.bgDark, true );
+		int labelH = U( 20 );
+		if( model )
+			PCSV_DrawClassPic( model, male, r[0] + U( 3 ), r[1] + U( 3 ), r[2] - U( 6 ), r[3] - labelH - U( 6 ), spec );
+		else
+			PC_Text( fTitle.GetPx( s.titleFont, U( 40 )), r[0], r[1], r[2], r[3] - labelH, "?", spec ? s.textDim : s.text, QM_CENTER );
+
+		UI_FillRect( r[0] + 1, r[1] + r[3] - labelH, r[2] - 2, labelH - 1, on ? s.selBg : PackRGBA( 0, 0, 0, 150 ));
+		PC_Text( fs, r[0] + U( 3 ), r[1] + r[3] - labelH, r[2] - U( 6 ), labelH, name, on ? s.selText : ( spec ? s.textDim : s.text ), QM_CENTER );
+		if( on )
+		{
+			UI_DrawRectangleExt( r[0], r[1], r[2], r[3], s.accent, U( 2 ) > 1 ? U( 2 ) : 1 );
+		}
+	}
+}
+
+bool CMenuPCCreateServer::PlayerTabClick( void )
+{
+	for( int i = 0; i < 4; i++ )
+	{
+		int r[4];
+		PlayerTeamRect( i, r );
+		if( PCSV_In( r[0], r[1], r[2], r[3] ))
+		{
+			EngFuncs::CvarSetString( "pcsv_join_team", s_joinTeamValue[i] );
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+			return true;
+		}
+	}
+
+	if( PCSV_JoinTeamIndex() == 3 )
+		return false; // spectator: no character
+
+	for( int i = 0; i < 9; i++ )
+	{
+		int r[4];
+		PlayerTileRect( i, r );
+		if( PCSV_In( r[0], r[1], r[2], r[3] ))
+		{
+			int value = i < 4 ? i + 1 : ( i == 4 ? 0 : i );
+			char b[8];
+			snprintf( b, sizeof( b ), "%d", value );
+			EngFuncs::CvarSetString( "pcsv_join_class", b );
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+			return true;
+		}
+	}
+	return false;
+}
+
+// ---------------------------------------------------------------------------
 // start the server (same steps as the old Create Game page)
 // ---------------------------------------------------------------------------
 void CMenuPCCreateServer::Start( void )
@@ -1105,6 +1307,16 @@ void CMenuPCCreateServer::Start( void )
 		}
 	}
 	EngFuncs::COM_SaveFile( "pcmenu_server.cfg", cfg, len );
+
+	// [nametags] the client joins the chosen team / character at once (nametags.cpp)
+	if( EngFuncs::GetCvarFloat( "pcsv_join" ) != 0.0f )
+	{
+		char aj[32];
+		snprintf( aj, sizeof( aj ), "%d %d", atoi( EngFuncs::GetCvarString( "pcsv_join_team" )),
+			atoi( EngFuncs::GetCvarString( "pcsv_join_class" )));
+		EngFuncs::CvarSetString( "_ui_autojoin", aj );
+	}
+	else EngFuncs::CvarSetString( "_ui_autojoin", "0" );
 
 	EngFuncs::PlayBackgroundTrack( NULL, NULL );
 

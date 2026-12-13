@@ -584,6 +584,27 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Waiting for the server", "Đang chờ máy chủ" },
 	{ "Yellow", "Vàng" },
 	{ "Language (restart the game to apply)", "Ngôn ngữ (khởi động lại game để áp dụng)" },
+	{ "Player", "Người chơi" }, // [nametags]
+	{ "Auto-join this team and character when the game starts", "Tự vào đội và nhân vật này khi bắt đầu game" }, // [nametags]
+	{ "Your team and character when the game starts.", "Đội và nhân vật của bạn khi bắt đầu game." }, // [nametags]
+	{ "Team", "Đội" }, // [nametags]
+	{ "Auto-select", "Tự chọn" }, // [nametags]
+	{ "Terrorist", "Khủng bố" }, // [nametags]
+	{ "Counter-Terrorist", "Chống khủng bố" }, // [nametags]
+	{ "Spectator", "Người xem" }, // [nametags]
+	{ "Character", "Nhân vật" }, // [nametags]
+	{ "Character (not used by spectators)", "Nhân vật (người xem không cần)" }, // [nametags]
+	{ "Character (auto team: the same place in the list of CT)", "Nhân vật (đội tự chọn: nếu vào CT thì lấy nhân vật cùng vị trí)" }, // [nametags]
+	{ "Random", "Ngẫu nhiên" }, // [nametags]
+	{ "Select this character", "Chọn nhân vật này" }, // [nametags]
+	{ "Join this team", "Vào đội này" }, // [nametags]
+	{ "Members", "Thành viên" }, // [nametags]
+	{ "Buy", "Mua" }, // [nametags]
+	{ "Choose a category", "Chọn một loại vũ khí bên trái" }, // [nametags]
+	{ "Damage", "Sát thương" }, // [nametags]
+	{ "Fire rate", "Tốc độ bắn" }, // [nametags]
+	{ "Accuracy", "Độ chính xác" }, // [nametags]
+	{ "Mobility", "Di chuyển" }, // [nametags]
 };
 
 void PCLang_InsertBuiltin( void (*insert)( const char *key, const char *value ))
