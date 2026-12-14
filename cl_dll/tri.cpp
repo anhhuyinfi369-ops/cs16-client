@@ -58,6 +58,8 @@ void DLLEXPORT HUD_DrawNormalTriangles( void )
 {
 	gHUD.m_Spectator.DrawOverview();
 
+	WallDent_DrawNormal();
+
 	g_StudioRenderer.StudioDrawLocalBody();
 	Ragdoll_FrameEnd();
 }
@@ -79,6 +81,5 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 		g_Environment.Update();
 	}
 
-	WallDent_DrawTransparent();
 	HL2Flashlight_DrawTransparent();
 }
