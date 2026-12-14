@@ -1,7 +1,7 @@
 # Builds for Android arm64, with the patches:
 #   libmenu_android_arm64.so   (menu, mainui_patch)
 #   libclient_android_arm64.so (client)
-#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w)
+#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide)
 # Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
 name: Build libmenu + libclient + libcs arm64
 on:
@@ -60,6 +60,30 @@ jobs:
             exit 1
           fi
 
+      - name: Apply ReGameDLL patches (giant mode)
+        run: |
+          if [ -f regamedll_patch/patch_giant.py ]; then
+            python3 regamedll_patch/patch_giant.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_giant.py, server without giant mode"
+          fi
+
+      - name: Apply ReGameDLL patches (name tags through walls)
+        run: |
+          if [ -f regamedll_patch/patch_nametags.py ]; then
+            python3 regamedll_patch/patch_nametags.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_nametags.py, server sends only near players"
+          fi
+
+      - name: Apply ReGameDLL patches (run + duck = slide)
+        run: |
+          if [ -f regamedll_patch/patch_slide.py ]; then
+            python3 regamedll_patch/patch_slide.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_slide.py, server without slide"
+          fi
+
       - name: Configure (client + menu + server)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
@@ -94,3 +118,4 @@ jobs:
         with:
           name: libmenu-libclient-libcs-android-arm64
           path: out/*.so
+          
