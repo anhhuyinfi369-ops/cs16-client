@@ -19,6 +19,7 @@
 #include "GameStudioModelRenderer.h"
 #include "ragdoll.h"
 #include "hl2flashlight.h"
+#include "wall_dent.h"
 
 extern int g_iWaterLevel;
 
@@ -78,5 +79,6 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 		g_Environment.Update();
 	}
 
+	WallDent_DrawTransparent();
 	HL2Flashlight_DrawTransparent();
 }

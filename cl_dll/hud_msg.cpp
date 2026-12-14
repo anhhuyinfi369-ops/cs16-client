@@ -17,6 +17,7 @@
 //
 
 #include "hud.h"
+#include "wall_dent.h"
 #include "cl_util.h"
 #include "parsemsg.h"
 #include "r_efx.h"
@@ -138,6 +139,7 @@ int CHud :: MsgFunc_InitHUD( const char *pszName, int iSize, void *pbuf )
 
 	// reset round time
 	g_flRoundTime   = 0.0f;
+	WallDent_Reset();
 
 	return 1;
 }
