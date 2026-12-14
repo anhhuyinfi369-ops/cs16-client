@@ -92,6 +92,7 @@ private:
 	bool StudioEmoteExternal(int player, float pos[][3], vec4_t *q);
 	void StudioEmoteProcedural(int player);
 	void StudioGiantScale(entity_state_t *pplayer); // GIANT
+	void StudioSlidePose(int player, float pos[][3], vec4_t *q); // SLIDE: run + duck = slide
 	void StudioEmoteRotate(int bone, const float *axis, float deg);
 	void StudioEmoteMove(const float *dir, float dist);
 };

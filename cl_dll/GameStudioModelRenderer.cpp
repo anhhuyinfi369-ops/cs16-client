@@ -349,6 +349,9 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 				memcpy(q[i], q2[i], sizeof(q[i]));
 			}
 		}
+
+		// SLIDE: run + duck = slide, the legs / hips take the slide pose
+		StudioSlidePose(m_pCurrentEntity->index, pos, q);
 	}
 
 	// emote from the animation model (models/player/emotes.mdl)
@@ -1513,6 +1516,8 @@ struct emote_bonemap_t
 static emote_bonemap_t s_emoMaps[8];
 static int s_emoMapNext;
 
+static void Slide_Frame(float now); // SLIDE (below)
+
 // called every frame (from CAM_Think): ends emotes, drives the camera
 void Emote_Frame(void)
 {
@@ -1528,6 +1533,8 @@ void Emote_Frame(void)
 	}
 
 	s_emoLastTime = now;
+
+	Slide_Frame(now); // SLIDE
 
 	// a dead or spectating local player stops
 	if (local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && (gHUD.m_Health.m_iHealth <= 0 || g_iUser1))
@@ -1905,6 +1912,194 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 	// hardware: the light transforms are the same matrices
 	for (int i = 0; i < h->numbones; i++)
 		MatrixCopy((*m_pbonetransform)[i], (*m_plighttransform)[i]);
+}
+
+// ---- SLIDE: run + duck = slide (movement in pm_shared.cpp, server ReGameDLL patch_slide.py) ----
+// The player model shows the slide pose (hips on the floor, right leg straight forward, left leg
+// folded under, body leaning back) while the player slides. The arms keep the weapon animation.
+//   local player : the predicted movement state (pmove fuser1, from HUD_PostRunCmd)
+//   other players: ducked (usehull 1) and moving faster than a ducked player can walk
+// Cvar: cl_slide_anim 1/0 (default 1)
+// The pose was made on urban.mdl (crouch hull, floor at z = -18); every CS player model uses the
+// same "Bip01" skeleton, bones are found by name, so other models (also *_w) work too.
+
+#define SLIDE_ACTIVE_ABOVE	50.0f	// pm_shared.cpp: fuser1 > SLIDE_COOLDOWN = sliding
+#define SLIDE_FADE_IN		0.12f
+#define SLIDE_FADE_OUT		0.22f
+#define SLIDE_SPEED_ON		140.0f	// other players: ducked + faster than this = sliding
+#define SLIDE_SPEED_OFF		100.0f
+
+struct slide_bone_t
+{
+	const char *name;
+	float pos[3];	// only used for the root bone (Bip01)
+	float q[4];	// local rotation x, y, z, w
+};
+
+static const slide_bone_t s_slideBones[] =
+{
+	{ "Bip01", { -7.126f, 1.127f, -6.367f }, { 0.14623f, -0.18684f, -0.35348f, 0.90485f } },
+	{ "Bip01 Pelvis", { -2.277f, 0.000f, -1.238f }, { -0.50008f, -0.49992f, -0.49991f, 0.50009f } },
+	{ "Bip01 L Thigh", { -0.000f, 0.000f, 3.619f }, { 0.15333f, 0.73559f, 0.59123f, -0.29298f } },
+	{ "Bip01 L Calf", { 16.574f, -0.000f, -0.000f }, { 0.25011f, 0.15169f, 0.92795f, -0.23094f } },
+	{ "Bip01 L Foot", { 15.128f, 0.000f, 0.000f }, { 0.02643f, -0.00008f, -0.39310f, 0.91911f } },
+	{ "Bip01 L Toe0", { 5.759f, 4.245f, -0.000f }, { -0.00000f, -0.00000f, 0.85035f, 0.52622f } },
+	{ "Bip01 R Thigh", { 0.000f, -0.000f, -3.619f }, { 0.49634f, 0.81611f, 0.08093f, -0.28471f } },
+	{ "Bip01 R Calf", { 16.574f, -0.000f, -0.000f }, { -0.12515f, -0.12244f, -0.23491f, 0.95612f } },
+	{ "Bip01 R Foot", { 15.128f, 0.000f, -0.000f }, { 0.12438f, -0.01200f, 0.33828f, 0.93271f } },
+	{ "Bip01 R Toe0", { 5.759f, 4.245f, 0.000f }, { 0.00000f, 0.00000f, 0.67560f, 0.73727f } },
+};
+
+// extra rotation of "Bip01 Spine" (in the pelvis frame): the chest comes back up, so the weapon
+// points forward and not at the sky
+static const float s_slideSpineCorr[4] = { -0.02647f, -0.13842f, 0.14102f, 0.97992f };
+
+static float s_slideW[MAX_CLIENTS + 1];		// 0..1 how much of the pose is shown
+static bool s_slideOn[MAX_CLIENTS + 1];
+static float s_slideSpeed[MAX_CLIENTS + 1];	// estimated ground speed (other players)
+static vec3_t s_slideLastOrg[MAX_CLIENTS + 1];
+static float s_slideLastT[MAX_CLIENTS + 1];
+static float s_slideFrameT;
+static cvar_t *cl_slide_anim;
+
+float g_flSlidePredTimer;			// pmove fuser1 of the newest prediction, written by HUD_PostRunCmd (cs_weapons.cpp)
+float g_flSlidePredClock = -100.0f;	// client time when it was written
+
+static void Slide_Reset(void)
+{
+	memset(s_slideW, 0, sizeof(s_slideW));
+	memset(s_slideOn, 0, sizeof(s_slideOn));
+	memset(s_slideSpeed, 0, sizeof(s_slideSpeed));
+	memset(s_slideLastOrg, 0, sizeof(s_slideLastOrg));
+	memset(s_slideLastT, 0, sizeof(s_slideLastT));
+	g_flSlidePredTimer = 0.0f;
+	g_flSlidePredClock = -100.0f;
+}
+
+// called every frame from Emote_Frame
+static void Slide_Frame(float now)
+{
+	if (!cl_slide_anim)
+		cl_slide_anim = CVAR_CREATE("cl_slide_anim", "1", FCVAR_ARCHIVE);
+
+	float dt = now - s_slideFrameT;
+
+	// map change / reconnect: the clock went back
+	if (dt < -0.5f)
+		Slide_Reset();
+
+	s_slideFrameT = now;
+	dt = max(0.0f, min(dt, 0.1f));
+
+	cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
+	int local = lp ? lp->index : 0;
+	bool on = cl_slide_anim->value > 0.0f;
+
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		cl_entity_t *e = gEngfuncs.GetEntityByIndex(i);
+		bool want = false;
+
+		if (on && e && e->player && e->model && lp && e->curstate.messagenum == lp->curstate.messagenum)
+		{
+			// ground speed from the drawn position (velocity of other players is not sent)
+			float since = now - s_slideLastT[i];
+
+			if (since < 0.0f || since > 0.5f)
+			{
+				VectorCopy(e->origin, s_slideLastOrg[i]);
+				s_slideLastT[i] = now;
+				s_slideSpeed[i] = 0.0f;
+			}
+			else if (since >= 0.05f)
+			{
+				float dx = e->origin[0] - s_slideLastOrg[i][0];
+				float dy = e->origin[1] - s_slideLastOrg[i][1];
+				float spd = sqrt(dx * dx + dy * dy) / since;
+
+				s_slideSpeed[i] = (spd > 1500.0f) ? 0.0f : spd; // teleport / respawn
+				VectorCopy(e->origin, s_slideLastOrg[i]);
+				s_slideLastT[i] = now;
+			}
+
+			if (i == local && now - g_flSlidePredClock < 0.25f && now >= g_flSlidePredClock)
+			{
+				// own player: the predicted movement knows exactly when the slide starts / ends
+				want = g_flSlidePredTimer > SLIDE_ACTIVE_ABOVE && gHUD.m_Health.m_iHealth > 0 && !g_iUser1;
+			}
+			else
+			{
+				bool ducked = e->curstate.usehull == 1;
+				want = ducked && s_slideSpeed[i] > (s_slideOn[i] ? SLIDE_SPEED_OFF : SLIDE_SPEED_ON);
+			}
+		}
+		else
+		{
+			s_slideLastT[i] = -100.0f;
+		}
+
+		s_slideOn[i] = want;
+
+		if (want)
+			s_slideW[i] = min(1.0f, s_slideW[i] + dt / SLIDE_FADE_IN);
+		else
+			s_slideW[i] = max(0.0f, s_slideW[i] - dt / SLIDE_FADE_OUT);
+	}
+}
+
+static void Slide_QuatMul(const float *a, const float *b, float *out)
+{
+	out[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+	out[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+	out[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+	out[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+
+// the slide pose on the legs / hips (after the gait animation, before the bone matrices)
+void CGameStudioModelRenderer::StudioSlidePose(int player, float pos[][3], vec4_t *q)
+{
+	if (player < 1 || player > MAX_CLIENTS)
+		return;
+
+	float w = s_slideW[player];
+
+	if (w <= 0.001f)
+		return;
+
+	w = w * w * (3.0f - 2.0f * w); // smooth in / out
+
+	studiohdr_t *h = m_pStudioHeader;
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)h + h->boneindex);
+
+	for (size_t k = 0; k < sizeof(s_slideBones) / sizeof(s_slideBones[0]); k++)
+	{
+		int b = Emote_Bone(h, s_slideBones[k].name);
+
+		if (b < 0)
+			continue;
+
+		vec4_t target, out;
+		memcpy(target, s_slideBones[k].q, sizeof(vec4_t));
+		QuaternionSlerp(q[b], target, w, out);
+		memcpy(q[b], out, sizeof(vec4_t));
+
+		if (pb[b].parent == -1)
+		{
+			for (int j = 0; j < 3; j++)
+				pos[b][j] += (s_slideBones[k].pos[j] - pos[b][j]) * w;
+		}
+	}
+
+	int spine = Emote_Bone(h, "Bip01 Spine");
+
+	if (spine >= 0)
+	{
+		vec4_t corr, out;
+
+		Slide_QuatMul(s_slideSpineCorr, q[spine], corr);
+		QuaternionSlerp(q[spine], corr, w, out);
+		memcpy(q[spine], out, sizeof(vec4_t));
+	}
 }
 
 // ---- first person: shadow and lower body of the local player ----
