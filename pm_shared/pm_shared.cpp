@@ -1095,6 +1095,97 @@ usedown:
 }
 
 // Handles both ground friction and water friction
+
+// [slide] ---- run + duck = slide -------------------------------------------------------------
+// state in pmove->fuser1, 1/100 s: (slide time + cooldown) counting down, > SLIDE_COOLDOWN = sliding
+#define SLIDE_TIME          75.0f   // 0.75 s of sliding
+#define SLIDE_COOLDOWN      50.0f   // 0.5 s before the next slide
+#define SLIDE_START_RATIO   0.75f   // must run at >= 75% of the max speed ...
+#define SLIDE_START_MIN     140.0f  // ... and at least this fast
+#define SLIDE_END_RATIO     0.36f   // stops when slower than this part of the max speed
+#define SLIDE_BOOST         1.25f   // speed x1.25 when the slide starts
+#define SLIDE_BOOST_MAX     1.35f   // but at most 1.35 x max speed
+#define SLIDE_FRICTION      0.22f   // ground friction x0.22 while sliding
+
+int PM_SlideAllowed()
+{
+	const char *v = pmove->PM_Info_ValueForKey(pmove->physinfo, "sld");
+	return (v && v[0] == '1') ? 1 : 0;
+}
+
+int PM_SlideActive()
+{
+	return (pmove->fuser1 > SLIDE_COOLDOWN) ? 1 : 0;
+}
+
+static void PM_SlideStop()
+{
+	if (pmove->fuser1 > SLIDE_COOLDOWN)
+		pmove->fuser1 = SLIDE_COOLDOWN;
+}
+
+// called from PM_Duck before the duck code; duckpressed = the duck key went down this frame
+void PM_SlideCheck(int duckpressed)
+{
+	if (!PM_SlideAllowed())
+	{
+		pmove->fuser1 = 0;
+		return;
+	}
+
+	float speed = sqrt(float(pmove->velocity[0] * pmove->velocity[0] + pmove->velocity[1] * pmove->velocity[1]));
+	float maxspeed = (pmove->maxspeed > 1.0f) ? float(pmove->maxspeed) : 250.0f;
+
+	if (PM_SlideActive())
+	{
+		if (!(pmove->cmd.buttons & IN_DUCK) || pmove->onground == -1 || pmove->waterlevel >= 2
+			|| pmove->dead || g_onladder || pmove->movetype != MOVETYPE_WALK || speed < maxspeed * SLIDE_END_RATIO)
+		{
+			PM_SlideStop();
+		}
+
+		return;
+	}
+
+	if (!duckpressed || pmove->fuser1 > 0.0f)
+		return;
+
+	if (pmove->onground == -1 || pmove->waterlevel >= 2 || pmove->dead || g_onladder
+		|| pmove->movetype != MOVETYPE_WALK || (pmove->flags & FL_DUCKING) || pmove->bInDuck)
+		return;
+
+	if (speed < maxspeed * SLIDE_START_RATIO || speed < SLIDE_START_MIN)
+		return;
+
+	float newspeed = speed * SLIDE_BOOST;
+
+	if (newspeed > maxspeed * SLIDE_BOOST_MAX)
+		newspeed = maxspeed * SLIDE_BOOST_MAX;
+
+	if (newspeed > speed)
+	{
+		pmove->velocity[0] *= newspeed / speed;
+		pmove->velocity[1] *= newspeed / speed;
+	}
+
+	pmove->fuser1 = SLIDE_TIME + SLIDE_COOLDOWN;
+
+	// scrape sound of the floor material (only once, not again when the client re-predicts)
+	PM_PlayStepSound(PM_MapTextureTypeStepType(pmove->chtexturetype), 1.0f);
+}
+
+static void PM_SlideReduceTimer()
+{
+	if (pmove->fuser1 > 0.0f)
+	{
+		pmove->fuser1 -= pmove->cmd.msec * 0.1f;
+
+		if (pmove->fuser1 < 0.0f)
+			pmove->fuser1 = 0.0f;
+	}
+}
+// [slide] ---------------------------------------------------------------------------------------
+
 void PM_Friction()
 {
 	float *vel;
@@ -1144,6 +1235,10 @@ void PM_Friction()
 
 		// player friction?
 		friction *= pmove->friction;
+
+		// [slide] almost no friction while sliding
+		if (PM_SlideActive())
+			friction *= SLIDE_FRICTION;
 
 		// Bleed off some speed, but if we have less than the bleed
 		// threshhold, bleed the theshold amount.
@@ -1925,6 +2020,9 @@ void PM_Duck()
 	}
 #endif
 
+	// [slide] run + duck = slide
+	PM_SlideCheck(duckpressed);
+
 	if (pmove->dead || (!(pmove->cmd.buttons & IN_DUCK) && !pmove->bInDuck && !(pmove->flags & FL_DUCKING)))
 	{
 		return;
@@ -1946,7 +2044,7 @@ void PM_Duck()
 		if (pmove->bInDuck)
 		{
 			// Finish ducking immediately if duck time is over or not on ground
-			if (((pmove->flDuckTime / 1000.0) <= (1.0 - TIME_TO_DUCK)) || pmove->onground == -1)
+			if (((pmove->flDuckTime / 1000.0) <= (1.0 - TIME_TO_DUCK)) || pmove->onground == -1 || PM_SlideActive() /* [slide] */)
 			{
 				pmove->usehull = 1;
 				pmove->view_ofs[2] = PM_VEC_DUCK_VIEW;
@@ -2771,6 +2869,8 @@ void PM_CheckParameters()
 
 void PM_ReduceTimers()
 {
+	PM_SlideReduceTimer(); // [slide]
+
 	if (pmove->flTimeStepSound > 0)
 	{
 		pmove->flTimeStepSound -= pmove->cmd.msec;
