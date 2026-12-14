@@ -28,6 +28,7 @@
 #include <math.h>
 #include "events.h"
 #include "cl_dll.h"
+#include "wall_dent.h"
 
 // HACKHACK: This is very unreliable way to get round time
 float g_flRoundTime = 0.0f;
@@ -37,6 +38,7 @@ extern TEMPENTITY *g_DeadPlayerModels[64];
 void EV_DecalReset(event_args_s *args)
 {
 	gRenderAPI.R_ClearAllDecals( false );
+	WallDent_Reset();
 
 	g_flRoundTime = gEngfuncs.GetClientTime();
 	

@@ -42,6 +42,7 @@
 #include "com_weapons.h"
 #include "draw_util.h"
 #include "ragdoll.h"
+#include "wall_dent.h"
 
 extern float g_flRoundTime;
 
@@ -462,6 +463,9 @@ void EV_HLDM_DecalGunshot(pmtrace_t *pTrace, int iBulletType, float scale, int r
 	if ( pe && pe->solid == SOLID_BSP )
 	{
 		EV_HLDM_GunshotDecalTrace( pTrace, EV_HLDM_DamageDecal( pe ), cTextureType );
+
+		// wall dents that grow and break through (players / weapons are never SOLID_BSP)
+		WallDent_AddHit( pTrace, iBulletType );
 
 		// create sparks
 		if( gHUD.cl_weapon_sparks->value && bCreateSparks )
