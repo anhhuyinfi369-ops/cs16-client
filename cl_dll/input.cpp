@@ -110,6 +110,7 @@ kbutton_t	in_down;
 kbutton_t	in_duck;
 kbutton_t	in_reload;
 kbutton_t	in_alt1;
+kbutton_t	in_slide;	// SLIDE: +slide / +truot (pm_shared.cpp IN_SLIDE = IN_ALT1)
 kbutton_t	in_score;
 kbutton_t	in_break;
 kbutton_t	in_graph;  // Display the netgraph
@@ -481,6 +482,9 @@ void IN_ReloadDown(void) {KeyDown(&in_reload);}
 void IN_ReloadUp(void) {KeyUp(&in_reload);}
 void IN_Alt1Down(void) {KeyDown(&in_alt1);}
 void IN_Alt1Up(void) {KeyUp(&in_alt1);}
+// SLIDE: slide at once (any speed), the server needs regamedll_patch/patch_slide.py (mp_slide 1)
+void IN_SlideDown(void) {KeyDown(&in_slide);}
+void IN_SlideUp(void) {KeyUp(&in_slide);}
 void IN_GraphDown(void) {KeyDown(&in_graph);}
 void IN_GraphUp(void) {KeyUp(&in_graph);}
 
@@ -862,6 +866,12 @@ int CL_ButtonBits( int bResetState )
 		bits |= IN_ALT1;
 	}
 
+	// SLIDE: the slide key = IN_ALT1 (IN_SLIDE in pm_shared.cpp) + duck
+	if (in_slide.state & 3)
+	{
+		bits |= IN_ALT1 | IN_DUCK;
+	}
+
 	if ( in_score.state & 3 )
 	{
 		bits |= IN_SCORE;
@@ -877,6 +887,7 @@ int CL_ButtonBits( int bResetState )
 	{
 		in_attack.state &= ~2;
 		in_duck.state &= ~2;
+		in_slide.state &= ~2; // SLIDE
 		in_jump.state &= ~2;
 		in_forward.state &= ~2;
 		in_back.state &= ~2;
@@ -972,6 +983,10 @@ void InitInput (void)
 	gEngfuncs.pfnAddCommand ("-reload", IN_ReloadUp);
 	gEngfuncs.pfnAddCommand ("+alt1", IN_Alt1Down);
 	gEngfuncs.pfnAddCommand ("-alt1", IN_Alt1Up);
+	gEngfuncs.pfnAddCommand ("+slide", IN_SlideDown);	// SLIDE
+	gEngfuncs.pfnAddCommand ("-slide", IN_SlideUp);
+	gEngfuncs.pfnAddCommand ("+truot", IN_SlideDown);
+	gEngfuncs.pfnAddCommand ("-truot", IN_SlideUp);
 	gEngfuncs.pfnAddCommand ("+score", IN_ScoreDown);
 	gEngfuncs.pfnAddCommand ("-score", IN_ScoreUp);
 	gEngfuncs.pfnAddCommand ("+graph", IN_GraphDown);
