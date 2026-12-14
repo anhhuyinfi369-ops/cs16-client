@@ -19,7 +19,6 @@
 #include "GameStudioModelRenderer.h"
 #include "ragdoll.h"
 #include "hl2flashlight.h"
-#include "wall_dent.h"
 
 extern int g_iWaterLevel;
 
@@ -57,8 +56,6 @@ Non-transparent triangles-- add them here
 void DLLEXPORT HUD_DrawNormalTriangles( void )
 {
 	gHUD.m_Spectator.DrawOverview();
-
-	WallDent_DrawNormal();
 
 	g_StudioRenderer.StudioDrawLocalBody();
 	Ragdoll_FrameEnd();
