@@ -10,7 +10,10 @@
 #               duck key just pressed, not ducked yet, no slide in the last 0.5 s
 #   - effect  : speed x1.25 (at most 1.35 x max speed), duck right away,
 #               almost no friction for 0.75 s, then normal duck speed
-#   - stops   : duck key released, leaving the ground, water, too slow
+#   - slide key: client commands +slide / +truot send IN_ALT1 + IN_DUCK: slides at once at any
+#               speed > 1 u/s, speed raised to at least the max speed (at most 1.35 x)
+#   - stays ducked for the whole slide (also when the key is only tapped)
+#   - stops   : leaving the ground, water, too slow
 #   - state   : pmove->fuser1 (sent to the owner's client in clientdata, so prediction works):
 #               1/100 s left of slide + cooldown, > 50 = sliding
 #   - on/off  : physinfo key "sld" = 1 (server cvar mp_slide 1/0, applied on spawn); a client
@@ -37,6 +40,8 @@ PM_BLOCK = r'''
 #define SLIDE_BOOST         1.25f   // speed x1.25 when the slide starts
 #define SLIDE_BOOST_MAX     1.35f   // but at most 1.35 x max speed
 #define SLIDE_FRICTION      0.22f   // ground friction x0.22 while sliding
+#define SLIDE_KEY_MIN       1.0f    // slide key: slides when moving faster than this
+#define IN_SLIDE            IN_ALT1 // slide key bit (client: +slide / +truot)
 
 int PM_SlideAllowed()
 {
@@ -56,6 +61,10 @@ static void PM_SlideStop()
 }
 
 // called from PM_Duck before the duck code; duckpressed = the duck key went down this frame
+// Two ways to slide:
+//   1. running fast + duck key pressed
+//   2. the slide key (client commands +slide / +truot send IN_SLIDE + IN_DUCK): slides at once
+//      at any speed above 1 u/s, the slide always reaches at least the max speed
 void PM_SlideCheck(int duckpressed)
 {
 	if (!PM_SlideAllowed())
@@ -69,26 +78,51 @@ void PM_SlideCheck(int duckpressed)
 
 	if (PM_SlideActive())
 	{
-		if (!(pmove->cmd.buttons & IN_DUCK) || pmove->onground == -1 || pmove->waterlevel >= 2
-			|| pmove->dead || g_onladder || pmove->movetype != MOVETYPE_WALK || speed < maxspeed * SLIDE_END_RATIO)
+		if (pmove->onground == -1 || pmove->waterlevel >= 2 || pmove->dead || g_onladder
+			|| pmove->movetype != MOVETYPE_WALK || speed < maxspeed * SLIDE_END_RATIO)
 		{
 			PM_SlideStop();
+			return;
 		}
 
+		// stay ducked for the whole slide, also when the key was only tapped
+		pmove->cmd.buttons |= IN_DUCK;
 		return;
 	}
 
-	if (!duckpressed || pmove->fuser1 > 0.0f)
+	if (pmove->fuser1 > 0.0f)
 		return;
 
-	if (pmove->onground == -1 || pmove->waterlevel >= 2 || pmove->dead || g_onladder
-		|| pmove->movetype != MOVETYPE_WALK || (pmove->flags & FL_DUCKING) || pmove->bInDuck)
+	int slidekey = ((pmove->cmd.buttons & IN_SLIDE) && !(pmove->oldbuttons & IN_SLIDE)) ? 1 : 0;
+
+	if (!duckpressed && !slidekey)
 		return;
 
-	if (speed < maxspeed * SLIDE_START_RATIO || speed < SLIDE_START_MIN)
+	if (pmove->onground == -1 || pmove->waterlevel >= 2 || pmove->dead || g_onladder || pmove->movetype != MOVETYPE_WALK)
 		return;
 
-	float newspeed = speed * SLIDE_BOOST;
+	float newspeed;
+
+	if (slidekey)
+	{
+		if (speed <= SLIDE_KEY_MIN)
+			return;
+
+		newspeed = speed * SLIDE_BOOST;
+
+		if (newspeed < maxspeed)
+			newspeed = maxspeed;
+	}
+	else
+	{
+		if ((pmove->flags & FL_DUCKING) || pmove->bInDuck)
+			return;
+
+		if (speed < maxspeed * SLIDE_START_RATIO || speed < SLIDE_START_MIN)
+			return;
+
+		newspeed = speed * SLIDE_BOOST;
+	}
 
 	if (newspeed > maxspeed * SLIDE_BOOST_MAX)
 		newspeed = maxspeed * SLIDE_BOOST_MAX;
@@ -100,6 +134,7 @@ void PM_SlideCheck(int duckpressed)
 	}
 
 	pmove->fuser1 = SLIDE_TIME + SLIDE_COOLDOWN;
+	pmove->cmd.buttons |= IN_DUCK;
 
 	// scrape sound of the floor material (only once, not again when the client re-predicts)
 	PM_PlayStepSound(PM_MapTextureTypeStepType(pmove->chtexturetype), 1.0f);
