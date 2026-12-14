@@ -1465,12 +1465,19 @@ runfuncs is 1 if this is the first time we've predicted this command.  If so, so
 be ignored
 =====================
 */
+extern float g_flSlidePredTimer, g_flSlidePredClock; // SLIDE (GameStudioModelRenderer.cpp)
+
 void DLLEXPORT HUD_PostRunCmd( local_state_t *from, local_state_t *to, struct usercmd_s *cmd, int runfuncs, double time, unsigned int random_seed )
 {
 	g_runfuncs = runfuncs;
 
 	HUD_WeaponsPostThink( from, to, cmd, time, random_seed );
 	to->client.fov = g_lastFOV;
+
+	// SLIDE: newest predicted slide state for the slide pose of the own player model
+	// (GameStudioModelRenderer.cpp); pmove keeps it in fuser1 (pm_shared.cpp)
+	g_flSlidePredTimer = to->client.fuser1;
+	g_flSlidePredClock = gEngfuncs.GetClientTime();
 
 	if ( g_runfuncs )
 	{
