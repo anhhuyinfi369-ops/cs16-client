@@ -1600,8 +1600,14 @@ static void Cmd_EmoteReload(void)
 	Cmd_EmoteList();
 }
 
+void Portal_Init(void); // PORTAL (portal_skill.cpp)
+void Portal_Frame(void);
+void Portal_ViewModelAlpha(cl_entity_t *e);
+
 void Emote_Init(void)
 {
+	Portal_Init(); // PORTAL
+
 	static bool done = false;
 
 	if (done)
@@ -1646,6 +1652,8 @@ static void Slide_Frame(float now); // SLIDE (below)
 // called every frame (from CAM_Think): ends emotes, drives the camera
 void Emote_Frame(void)
 {
+	Portal_Frame(); // PORTAL
+
 	float now = Emote_Now();
 	int local = Emote_LocalIndex();
 
@@ -2677,6 +2685,8 @@ int R_StudioDrawModel(int flags)
 	// SHOVE: the weapon in first person swings out
 	cl_entity_t *e = IEngineStudio.GetCurrentEntity();
 	float sf, sr, su, sa[3];
+
+	Portal_ViewModelAlpha(e); // PORTAL: weapon in the hands see-through while the skill is active
 
 	if (e && e == gEngfuncs.GetViewModel() && Shove_ViewOffset(&sf, &sr, &su, sa))
 	{
