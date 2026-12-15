@@ -1195,7 +1195,7 @@ struct emote_builtin_t
 
 static const emote_builtin_t s_emoBuiltin[EMO_BUILTIN_COUNT] =
 {
-	{ "kick",  "da",    1.0f, false, false },
+	{ "kick",  "da",    0.9f, false, false },
 	{ "dance", "mua",   1.6f, true,  true  },
 	{ "slide", "truot", 1.1f, false, false },
 };
@@ -1890,28 +1890,28 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 	{
 	case EMO_KICK:
 	{
-		// martial arts roundhouse kick (1.0 s, hit at 0.35 s = server mp_kick_delay):
-		// knee up to the right side, the leg swings from the right across the front at head
-		// height, the upper body leans away, left arm out for balance, then the leg comes back
-		static const float kCalf[]  = { 0.0f, 0, 0.22f, -110, 0.35f, -8, 0.50f, -15, 0.75f, -70, 1.0f, 0 };
-		static const float kLift[]  = { 0.0f, 0, 0.22f, -95, 0.35f, -128, 0.50f, -120, 0.75f, -50, 1.0f, 0 };
-		static const float kSweep[] = { 0.0f, 0, 0.22f, -20, 0.35f, 80, 0.50f, 120, 0.75f, 60, 1.0f, 0 };
-		static const float kLean[]  = { 0.0f, 0, 0.22f, -22, 0.35f, -40, 0.50f, -36, 0.75f, -14, 1.0f, 0 };
-		static const float kBack[]  = { 0.0f, 0, 0.22f, 4, 0.35f, 10, 0.50f, 8, 1.0f, 0 };
-		static const float kTwist[] = { 0.0f, 0, 0.22f, 10, 0.35f, -20, 0.50f, -30, 0.75f, -10, 1.0f, 0 };
-		static const float kLArm[]  = { 0.0f, 0, 0.22f, 20, 0.35f, 35, 0.50f, 35, 1.0f, 0 };
+		// straight high front kick (0.9 s, hit at u 0.35 = 0.32 s = server mp_kick_delay):
+		// knee up in front, the lower leg snaps out to head height a little to the right of the
+		// arms, the body stays upright (only leans back a bit), then the leg folds back down
+		static const float kThigh[] = { 0.0f, 0, 0.20f, 100, 0.35f, 142, 0.50f, 136, 0.75f, 60, 1.0f, 0 };
+		static const float kCalf[]  = { 0.0f, 0, 0.20f, -115, 0.35f, -4, 0.50f, -10, 0.75f, -80, 1.0f, 0 };
+		static const float kOut[]   = { 0.0f, 0, 0.20f, -10, 0.35f, -16, 0.50f, -16, 0.75f, -8, 1.0f, 0 };
+		static const float kBack[]  = { 0.0f, 0, 0.20f, 6, 0.35f, 18, 0.50f, 17, 0.75f, 6, 1.0f, 0 };
+		static const float kHead[]  = { 0.0f, 0, 0.20f, -5, 0.35f, -16, 0.50f, -15, 1.0f, 0 };
+		static const float kLKnee[] = { 0.0f, 0, 0.20f, 8, 0.35f, 10, 0.50f, 10, 1.0f, 0 };
+		static const float kLCalf[] = { 0.0f, 0, 0.20f, -12, 0.35f, -15, 0.50f, -15, 1.0f, 0 };
 		int spine0 = Emote_Bone(h, "Bip01 Spine");
 
 		if (spine0 < 0)
 			spine0 = spine;
 
-		StudioEmoteRotate(spine, UP, w * Emote_Key(u, kTwist, 6));
-		StudioEmoteRotate(spine0, FWD, w * Emote_Key(u, kLean, 6));
-		StudioEmoteRotate(spine0, RIGHT, w * Emote_Key(u, kBack, 5));
-		StudioEmoteRotate(lupper, FWD, w * Emote_Key(u, kLArm, 5));
+		StudioEmoteRotate(spine0, RIGHT, w * Emote_Key(u, kBack, 6));
+		StudioEmoteRotate(head, RIGHT, w * Emote_Key(u, kHead, 5));
+		StudioEmoteRotate(lthigh, RIGHT, w * Emote_Key(u, kLKnee, 5));
+		StudioEmoteRotate(lcalf, RIGHT, w * Emote_Key(u, kLCalf, 5));
 		StudioEmoteRotate(rcalf, RIGHT, w * Emote_Key(u, kCalf, 6));
-		StudioEmoteRotate(rthigh, FWD, w * Emote_Key(u, kLift, 6));
-		StudioEmoteRotate(rthigh, UP, w * Emote_Key(u, kSweep, 6));
+		StudioEmoteRotate(rthigh, RIGHT, w * Emote_Key(u, kThigh, 6));
+		StudioEmoteRotate(rthigh, UP, w * Emote_Key(u, kOut, 6));
 		break;
 	}
 	case EMO_DANCE:
