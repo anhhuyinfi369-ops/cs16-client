@@ -1487,20 +1487,32 @@ static bool Shove_ViewOffset(float *fwd, float *right, float *up, float *ang)
 
 	float u = t / SHOVE_VIEW_TIME;
 
-	// pulled back to the right, then swung hard to the left / forward butt first, then back
-	static const float kFwd[]   = { 0.0f, 0, 0.18f, -3, 0.36f, 7, 0.52f, 6, 1.0f, 0 };
-	static const float kRight[] = { 0.0f, 0, 0.18f, 3, 0.36f, -8, 0.52f, -7, 1.0f, 0 };
-	static const float kUp[]    = { 0.0f, 0, 0.18f, -1, 0.36f, -3, 0.52f, -3, 1.0f, 0 };
-	static const float kPitch[] = { 0.0f, 0, 0.18f, 4, 0.36f, -8, 0.52f, -7, 1.0f, 0 };
-	static const float kYaw[]   = { 0.0f, 0, 0.18f, -12, 0.36f, 45, 0.52f, 40, 1.0f, 0 };
-	static const float kRoll[]  = { 0.0f, 0, 0.18f, 8, 0.36f, -35, 0.52f, -30, 1.0f, 0 };
+	// a SHORT sweep from right to left (turned and tilted left, a little down): v_ models only
+	// have hands / forearms, a big swing would show where the arms are cut off.
+	// cl_shove_view scales the swing (0 = no weapon motion, 1 = default)
+	static const float kFwd[]   = { 0.0f, 0, 0.18f, -1, 0.36f, 1.5f, 0.52f, 1.2f, 1.0f, 0 };
+	static const float kRight[] = { 0.0f, 0, 0.18f, 2.5f, 0.36f, -3.5f, 0.52f, -3, 1.0f, 0 };
+	static const float kUp[]    = { 0.0f, 0, 0.18f, -0.5f, 0.36f, -1.5f, 0.52f, -1.2f, 1.0f, 0 };
+	static const float kPitch[] = { 0.0f, 0, 0.18f, -2, 0.36f, 3, 0.52f, 2.5f, 1.0f, 0 };	// + = muzzle up
+	static const float kYaw[]   = { 0.0f, 0, 0.18f, -8, 0.36f, 14, 0.52f, 12, 1.0f, 0 };
+	static const float kRoll[]  = { 0.0f, 0, 0.18f, 6, 0.36f, -16, 0.52f, -14, 1.0f, 0 };
 
-	*fwd = Emote_Key(u, kFwd, 5);
-	*right = Emote_Key(u, kRight, 5);
-	*up = Emote_Key(u, kUp, 5);
-	ang[0] = Emote_Key(u, kPitch, 5);
-	ang[1] = Emote_Key(u, kYaw, 5);
-	ang[2] = Emote_Key(u, kRoll, 5);
+	static cvar_t *pScale = NULL;
+
+	if (!pScale)
+		pScale = CVAR_CREATE("cl_shove_view", "1", FCVAR_ARCHIVE);
+
+	const float k = pScale ? pScale->value : 1.0f;
+
+	if (k <= 0.0f)
+		return false;
+
+	*fwd = k * Emote_Key(u, kFwd, 5);
+	*right = k * Emote_Key(u, kRight, 5);
+	*up = k * Emote_Key(u, kUp, 5);
+	ang[0] = k * Emote_Key(u, kPitch, 5);
+	ang[1] = k * Emote_Key(u, kYaw, 5);
+	ang[2] = k * Emote_Key(u, kRoll, 5);
 	return true;
 }
 
@@ -2296,7 +2308,7 @@ static bool LegNameHas(const char *name, const char *part)
 	return strstr(low, part) != NULL;
 }
 
-static float s_legsKickW = 0.0f; // KICK: 0..1, the kick is playing on the local player
+static float s_legsKickW = 0.0f; // KICK / SLIDE: 0..1, the local player kicks or slides
 
 void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 {
@@ -2308,6 +2320,7 @@ void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 		CVAR_CREATE("cl_legs_offset", "10", FCVAR_ARCHIVE);
 		CVAR_CREATE("cl_legs_body", "1", FCVAR_ARCHIVE);
 		CVAR_CREATE("cl_legs_kick", "1", FCVAR_ARCHIVE);
+		CVAR_CREATE("cl_legs_slide", "1", FCVAR_ARCHIVE);
 	}
 
 	if (!g_iXash || !IEngineStudio.IsHardware() || !m_pCvarShadows)
@@ -2333,6 +2346,20 @@ void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 
 		if (li >= 1 && li <= MAX_CLIENTS && s_emo[li].active && Emote_NameEq(s_emo[li].name, "kick"))
 			s_legsKickW = Emote_Weight(s_emo[li], Emote_Now(), NULL);
+	}
+
+	// SLIDE: the same while sliding (cl_legs_slide 0 = off)
+	static cvar_t *pLegsSlide = NULL;
+
+	if (!pLegsSlide)
+		pLegsSlide = gEngfuncs.pfnGetCvarPointer("cl_legs_slide");
+
+	if (!pLegsSlide || pLegsSlide->value > 0.0f)
+	{
+		const int li = Emote_LocalIndex();
+
+		if (li >= 1 && li <= MAX_CLIENTS && s_slideW[li] > s_legsKickW)
+			s_legsKickW = s_slideW[li];
 	}
 
 	const bool wantLegs = pLegs->value > 0.0f || s_legsKickW > 0.0f;
@@ -2436,7 +2463,7 @@ void CGameStudioModelRenderer::StudioDrawLegs(entity_state_t *pplayer, cl_entity
 
 	// body moved back along the view direction so the thighs are not in the camera
 	const float yaw = lp->angles[1] * (M_PI / 180.0f);
-	const float back = (pOfs ? pOfs->value : 8.0f) * (1.0f - s_legsKickW); // KICK: 0 while kicking
+	const float back = (pOfs ? pOfs->value : 8.0f) * (1.0f - s_legsKickW); // KICK / SLIDE: 0 while kicking or sliding
 	const Vector shift = Vector(-cos(yaw) * back, -sin(yaw) * back, 0.0f);
 
 	static Vector world[4096];
@@ -2658,7 +2685,10 @@ int R_StudioDrawModel(int flags)
 		VectorCopy(e->origin, saveOrg);
 		VectorCopy(e->angles, saveAng);
 		VectorCopy(e->curstate.angles, saveCurAng);
-		gEngfuncs.pfnAngleVectors(e->curstate.angles, fwd, right, up);
+		// the view model keeps its pitch inverted (V_CalcGunAngle): turn it back for the directions
+		vec3_t viewAng = { -e->curstate.angles[0], e->curstate.angles[1], e->curstate.angles[2] };
+
+		gEngfuncs.pfnAngleVectors(viewAng, fwd, right, up);
 
 		for (int i = 0; i < 3; i++)
 		{
