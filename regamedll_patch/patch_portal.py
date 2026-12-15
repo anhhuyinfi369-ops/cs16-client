@@ -13,6 +13,8 @@
 #             - the skill can be used again after mp_portal_cooldown seconds (10)
 #             - the gates stay mp_portal_life seconds (60), or until the next use of the skill
 #               (the old pair is removed when a new gate 1 is made), or until the round ends
+#   bodies  : while in the skill (making the gates or being pulled) you walk through other
+#             players and they walk through you; no fall damage
 #   gates   : anybody (the owner too, any team, bots too) who walks into gate 1 becomes
 #             invisible, cannot attack and is pulled along the recorded path, faster
 #             (mp_portal_travel_speed), out of gate 2. Gate 2 works the other way round
@@ -576,6 +578,9 @@ static void Portal_TravelThink(CBasePlayer *pPlayer)
 		UTIL_SetSize(pPlayer->pev, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX);
 	}
 
+	pPlayer->m_flFallVelocity = 0.0f;
+	pPlayer->pev->flFallVelocity = 0.0f;
+
 	pl.noEnterUntil = gpGlobals->time + 0.5f;
 	pl.waitLeave = true;
 	pl.leavePos = pl.trPts[pl.trNum - 1];
@@ -641,6 +646,35 @@ static void Portal_GlobalThink()
 	}
 }
 
+// player movement (pm_shared.cpp PM_Move, server side): players in the skill walk through other
+// players, and the others walk through them (the client does the same for its own player)
+void Portal_FilterPhysents(struct playermove_s *ppmove)
+{
+	if (!ppmove)
+		return;
+
+	const int self = ppmove->player_index + 1;
+	const bool selfBusy = (self >= 1 && self <= MAX_CLIENTS && g_portalPl[self].state != PORTAL_NONE);
+
+	for (int i = ppmove->numphysent - 1; i >= 1; i--) // 0 = the world
+	{
+		physent_t *pe = &ppmove->physents[i];
+
+		if (!pe->player)
+			continue;
+
+		const int other = pe->info;
+		const bool otherBusy = (other >= 1 && other <= MAX_CLIENTS && g_portalPl[other].state != PORTAL_NONE);
+
+		if (!selfBusy && !otherBusy)
+			continue;
+
+		// remove it: the last one takes its place
+		ppmove->physents[i] = ppmove->physents[ppmove->numphysent - 1];
+		ppmove->numphysent--;
+	}
+}
+
 // every frame for every player (CBasePlayer::PostThink)
 void Portal_Think(CBasePlayer *pPlayer)
 {
@@ -661,6 +695,10 @@ void Portal_Think(CBasePlayer *pPlayer)
 		return;
 
 	const float roundStart = CSGameRules() ? CSGameRules()->m_fRoundStartTime : 0.0f;
+
+	// no fall damage while in the skill (being pulled down a path counts as falling for the game)
+	pPlayer->m_flFallVelocity = 0.0f;
+	pPlayer->pev->flFallVelocity = 0.0f;
 
 	// died, new round
 	if (!pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO || roundStart > pl.stateStart + 0.001f)
@@ -791,6 +829,23 @@ if s is not None:
         s = s[:m.start()] + 'void Portal_Think(CBasePlayer *pPlayer); // %s\n\n' % MARK + s[m.start():m.end()] + '\tPortal_Think(this); // %s\n' % MARK + s[m.end():]
         write(p, s)
         print('patched (Portal_Think): dlls/player.cpp')
+
+# ---------------------------------------------------------------------------------------
+# 4. pm_shared.cpp: walk through other players while in the skill
+# ---------------------------------------------------------------------------------------
+p = path('pm_shared', 'pm_shared.cpp')
+s = begin(p)
+if s is not None:
+    m = re.search(r'void\s+EXT_FUNC\s+__API_HOOK\(PM_Move\)\s*\(\s*struct\s+playermove_s\s*\*\s*ppmove\s*,\s*int\s+server\s*\)\s*\{.*?\n([ \t]*)pmove\s*=\s*ppmove\s*;[^\n]*\n', s, re.S)
+    if not m:
+        fail('pm_shared.cpp: PM_Move not found')
+    else:
+        s = (s[:m.start()] + 'void Portal_FilterPhysents(struct playermove_s *ppmove); // %s\n\n' % MARK
+             + s[m.start():m.end()]
+             + '\n%sif (server) // %s\n%s\tPortal_FilterPhysents(ppmove);\n' % (m.group(1), MARK, m.group(1))
+             + s[m.end():])
+        write(p, s)
+        print('patched (walk through players): pm_shared/pm_shared.cpp')
 
 if FAILED:
     print('portal patch FAILED:', len(FAILED), 'error(s)')
