@@ -40,6 +40,7 @@
 #include "camera.h"
 #include "eventscripts.h"
 #include "ragdoll.h"
+#include "parsemsg.h"
 extern int g_iPlayerFlags; // GIANT (cs_wpn/cs_weapons.cpp)
 
 #define ANIM_WALK_SEQUENCE 3
@@ -1194,7 +1195,7 @@ struct emote_builtin_t
 
 static const emote_builtin_t s_emoBuiltin[EMO_BUILTIN_COUNT] =
 {
-	{ "kick",  "da",    0.9f, false, false },
+	{ "kick",  "da",    1.0f, false, false },
 	{ "dance", "mua",   1.6f, true,  true  },
 	{ "slide", "truot", 1.1f, false, false },
 };
@@ -1210,6 +1211,7 @@ struct emote_state_t
 	float start;
 	float duration;
 	float stopTime;
+	bool noCam;	// KICK: started by the kick skill, no emote camera
 	char name[32];
 };
 
@@ -1328,7 +1330,8 @@ static void Emote_Stop(int player)
 	}
 }
 
-static void Emote_Start(int player, const char *name)
+// toggle: the same emote again stops it; noCam: no third person camera (kick skill)
+static void Emote_StartEx(int player, const char *name, bool toggle, bool noCam)
 {
 	if (player < 1 || player > MAX_CLIENTS || !name || !name[0])
 		return;
@@ -1336,7 +1339,7 @@ static void Emote_Start(int player, const char *name)
 	emote_state_t &e = s_emo[player];
 
 	// the same emote again stops it (toggle for touch buttons)
-	if (e.active && !e.stopping && Emote_NameEq(e.name, name))
+	if (toggle && e.active && !e.stopping && Emote_NameEq(e.name, name))
 	{
 		Emote_Stop(player);
 		return;
@@ -1392,9 +1395,35 @@ static void Emote_Start(int player, const char *name)
 		n.duration = 0.1f;
 
 	n.active = true;
+	n.noCam = noCam;
 	n.start = Emote_Now();
 	strncpy(n.name, name, sizeof(n.name) - 1);
 	e = n;
+}
+
+static void Emote_Start(int player, const char *name)
+{
+	Emote_StartEx(player, name, true, false);
+}
+
+// ---- KICK skill ------------------------------------------------------------------------------
+//   kick_attack / da_chan   kick (the server does the damage: ReGameDLL patch_kick.py)
+// The server answers with the user message "KickAnim" (player index) to everybody, and every
+// client plays the kick motion on that player (emotes.mdl "kick" sequence or the built-in one).
+static void Cmd_KickAttack(void)
+{
+	gEngfuncs.pfnServerCmd("kick_sv");
+}
+
+static int MsgFunc_KickAnim(const char *pszName, int iSize, void *pbuf)
+{
+	BufferReader reader(pszName, pbuf, iSize);
+	int idx = reader.ReadByte();
+
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+		Emote_StartEx(idx, "kick", false, true);
+
+	return 1;
 }
 
 // 0..1 how much of the emote is shown; *pT = seconds since it started
@@ -1504,6 +1533,9 @@ void Emote_Init(void)
 	gEngfuncs.pfnAddCommand("emote_kick", Cmd_EmoteKick);
 	gEngfuncs.pfnAddCommand("emote_dance", Cmd_EmoteDance);
 	gEngfuncs.pfnAddCommand("emote_slide", Cmd_EmoteSlide);
+	gEngfuncs.pfnAddCommand("kick_attack", Cmd_KickAttack); // KICK
+	gEngfuncs.pfnAddCommand("da_chan", Cmd_KickAttack);
+	gEngfuncs.pfnHookUserMsg("KickAnim", MsgFunc_KickAnim);
 }
 
 struct emote_bonemap_t
@@ -1553,7 +1585,7 @@ void Emote_Frame(void)
 			e.active = false;
 	}
 
-	bool camOn = local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && cl_emote_camera && cl_emote_camera->value > 0;
+	bool camOn = local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && !s_emo[local].noCam && cl_emote_camera && cl_emote_camera->value > 0;
 
 	CAM_EmoteCamera(camOn ? 1 : 0, cl_emote_cam_yaw ? cl_emote_cam_yaw->value : 180.0f, cl_emote_cam_dist ? cl_emote_cam_dist->value : 90.0f);
 }
@@ -1858,14 +1890,28 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 	{
 	case EMO_KICK:
 	{
-		// wind up (leg back, knee bent), snap the right leg forward and up, come back
-		static const float kThigh[] = { 0.0f, 0, 0.22f, -25, 0.40f, 100, 0.55f, 95, 1.0f, 0 };
-		static const float kCalf[]  = { 0.0f, 0, 0.22f, -70, 0.40f, 0, 0.55f, -10, 0.80f, -35, 1.0f, 0 };
-		static const float kSpine[] = { 0.0f, 0, 0.22f, -8, 0.40f, 22, 0.55f, 20, 1.0f, 0 };
+		// martial arts roundhouse kick (1.0 s, hit at 0.35 s = server mp_kick_delay):
+		// knee up to the right side, the leg swings from the right across the front at head
+		// height, the upper body leans away, left arm out for balance, then the leg comes back
+		static const float kCalf[]  = { 0.0f, 0, 0.22f, -110, 0.35f, -8, 0.50f, -15, 0.75f, -70, 1.0f, 0 };
+		static const float kLift[]  = { 0.0f, 0, 0.22f, -95, 0.35f, -128, 0.50f, -120, 0.75f, -50, 1.0f, 0 };
+		static const float kSweep[] = { 0.0f, 0, 0.22f, -20, 0.35f, 80, 0.50f, 120, 0.75f, 60, 1.0f, 0 };
+		static const float kLean[]  = { 0.0f, 0, 0.22f, -22, 0.35f, -40, 0.50f, -36, 0.75f, -14, 1.0f, 0 };
+		static const float kBack[]  = { 0.0f, 0, 0.22f, 4, 0.35f, 10, 0.50f, 8, 1.0f, 0 };
+		static const float kTwist[] = { 0.0f, 0, 0.22f, 10, 0.35f, -20, 0.50f, -30, 0.75f, -10, 1.0f, 0 };
+		static const float kLArm[]  = { 0.0f, 0, 0.22f, 20, 0.35f, 35, 0.50f, 35, 1.0f, 0 };
+		int spine0 = Emote_Bone(h, "Bip01 Spine");
 
-		StudioEmoteRotate(spine, RIGHT, w * Emote_Key(u, kSpine, 5));
-		StudioEmoteRotate(rthigh, RIGHT, w * Emote_Key(u, kThigh, 5));
+		if (spine0 < 0)
+			spine0 = spine;
+
+		StudioEmoteRotate(spine, UP, w * Emote_Key(u, kTwist, 6));
+		StudioEmoteRotate(spine0, FWD, w * Emote_Key(u, kLean, 6));
+		StudioEmoteRotate(spine0, RIGHT, w * Emote_Key(u, kBack, 5));
+		StudioEmoteRotate(lupper, FWD, w * Emote_Key(u, kLArm, 5));
 		StudioEmoteRotate(rcalf, RIGHT, w * Emote_Key(u, kCalf, 6));
+		StudioEmoteRotate(rthigh, FWD, w * Emote_Key(u, kLift, 6));
+		StudioEmoteRotate(rthigh, UP, w * Emote_Key(u, kSweep, 6));
 		break;
 	}
 	case EMO_DANCE:
