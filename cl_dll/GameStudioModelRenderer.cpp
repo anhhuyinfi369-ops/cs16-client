@@ -1195,7 +1195,7 @@ struct emote_builtin_t
 
 static const emote_builtin_t s_emoBuiltin[EMO_BUILTIN_COUNT] =
 {
-	{ "kick",  "da",    0.9f, false, false },
+	{ "kick",  "da",    1.0f, false, false },
 	{ "dance", "mua",   1.6f, true,  true  },
 	{ "slide", "truot", 1.1f, false, false },
 };
@@ -1890,28 +1890,67 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 	{
 	case EMO_KICK:
 	{
-		// straight high front kick (0.9 s, hit at u 0.35 = 0.32 s = server mp_kick_delay):
-		// knee up in front, the lower leg snaps out to head height a little to the right of the
-		// arms, the body stays upright (only leans back a bit), then the leg folds back down
-		static const float kThigh[] = { 0.0f, 0, 0.20f, 100, 0.35f, 142, 0.50f, 136, 0.75f, 60, 1.0f, 0 };
-		static const float kCalf[]  = { 0.0f, 0, 0.20f, -115, 0.35f, -4, 0.50f, -10, 0.75f, -80, 1.0f, 0 };
-		static const float kOut[]   = { 0.0f, 0, 0.20f, -10, 0.35f, -16, 0.50f, -16, 0.75f, -8, 1.0f, 0 };
-		static const float kBack[]  = { 0.0f, 0, 0.20f, 6, 0.35f, 18, 0.50f, 17, 0.75f, 6, 1.0f, 0 };
-		static const float kHead[]  = { 0.0f, 0, 0.20f, -5, 0.35f, -16, 0.50f, -15, 1.0f, 0 };
-		static const float kLKnee[] = { 0.0f, 0, 0.20f, 8, 0.35f, 10, 0.50f, 10, 1.0f, 0 };
-		static const float kLCalf[] = { 0.0f, 0, 0.20f, -12, 0.35f, -15, 0.50f, -15, 1.0f, 0 };
+		// karate SIDE KICK (1.0 s, hit at u 0.34 = 0.34 s = server mp_kick_delay):
+		// 1. knee up in front, calf folded, body starts turning (0.20-0.26)
+		// 2. body turned ~85 deg (right side to the target), leg snaps out FULLY STRAIGHT to the
+		//    side above hip height, upper body leans far away, head stays upright (0.34-0.48)
+		// 3. leg folds back to the knee-up pose (0.62), then the foot goes down, body turns back
+		static const float kYaw[]      = { 0.0f, 0, 0.20f, 55, 0.26f, 65, 0.34f, 85, 0.48f, 85, 0.62f, 60, 1.0f, 0 };
+		static const float kLift[]     = { 0.0f, 0, 0.20f, 95, 0.26f, 100, 0.34f, 10, 0.48f, 10, 0.62f, 95, 1.0f, 0 };
+		static const float kCalf[]     = { 0.0f, 0, 0.20f, -110, 0.26f, -115, 0.34f, 0, 0.48f, 0, 0.62f, -110, 1.0f, 0 };
+		static const float kSide[]     = { 0.0f, 0, 0.20f, -30, 0.26f, -40, 0.34f, -118, 0.48f, -115, 0.62f, -40, 1.0f, 0 };
+		static const float kStraight[] = { 0.0f, 0, 0.20f, 0, 0.26f, 0, 0.34f, 1, 0.48f, 1, 0.62f, 0, 1.0f, 0 };
+		static const float kLean[]     = { 0.0f, 0, 0.20f, -12, 0.26f, -18, 0.34f, -60, 0.48f, -58, 0.62f, -18, 1.0f, 0 };
+		static const float kHead[]     = { 0.0f, 0, 0.20f, 6, 0.26f, 10, 0.34f, 40, 0.48f, 38, 0.62f, 10, 1.0f, 0 };
+		static const float kLStraight[] = { 0.0f, 0, 0.20f, 0.5f, 0.34f, 0.85f, 0.62f, 0.5f, 1.0f, 0 };
 		int spine0 = Emote_Bone(h, "Bip01 Spine");
+		int lfoot = Emote_Bone(h, "Bip01 L Foot");
+		int rfoot = Emote_Bone(h, "Bip01 R Foot");
 
 		if (spine0 < 0)
 			spine0 = spine;
 
-		StudioEmoteRotate(spine0, RIGHT, w * Emote_Key(u, kBack, 6));
-		StudioEmoteRotate(head, RIGHT, w * Emote_Key(u, kHead, 5));
-		StudioEmoteRotate(lthigh, RIGHT, w * Emote_Key(u, kLKnee, 5));
-		StudioEmoteRotate(lcalf, RIGHT, w * Emote_Key(u, kLCalf, 5));
-		StudioEmoteRotate(rcalf, RIGHT, w * Emote_Key(u, kCalf, 6));
-		StudioEmoteRotate(rthigh, RIGHT, w * Emote_Key(u, kThigh, 6));
-		StudioEmoteRotate(rthigh, UP, w * Emote_Key(u, kOut, 6));
+		// straighten a knee: the standing pose of the model keeps it bent
+		auto straighten = [&](int thigh, int calf, int foot, float frac)
+		{
+			if (frac <= 0.0f || thigh < 0 || calf < 0 || foot < 0)
+				return;
+
+			float a[3], b[3], ax[3];
+
+			for (int r = 0; r < 3; r++)
+			{
+				a[r] = (*m_pbonetransform)[calf][r][3] - (*m_pbonetransform)[thigh][r][3];
+				b[r] = (*m_pbonetransform)[foot][r][3] - (*m_pbonetransform)[calf][r][3];
+			}
+
+			ax[0] = b[1] * a[2] - b[2] * a[1];
+			ax[1] = b[2] * a[0] - b[0] * a[2];
+			ax[2] = b[0] * a[1] - b[1] * a[0];
+
+			float n = sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+			float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+			if (n > 0.0001f)
+			{
+				// world axis -> the player's own space (StudioEmoteRotate turns it back)
+				float axis[3];
+
+				for (int c = 0; c < 3; c++)
+					axis[c] = (ax[0] * (*m_protationmatrix)[0][c] + ax[1] * (*m_protationmatrix)[1][c] + ax[2] * (*m_protationmatrix)[2][c]) / n;
+
+				StudioEmoteRotate(calf, axis, frac * atan2(n, d) * (180.0f / M_PI));
+			}
+		};
+
+		straighten(lthigh, lcalf, lfoot, w * Emote_Key(u, kLStraight, 5));
+		StudioEmoteRotate(spine0, FWD, w * Emote_Key(u, kLean, 7));
+		StudioEmoteRotate(head, FWD, w * Emote_Key(u, kHead, 7));
+		straighten(rthigh, rcalf, rfoot, w * Emote_Key(u, kStraight, 7));
+		StudioEmoteRotate(rcalf, RIGHT, w * Emote_Key(u, kCalf, 7));
+		StudioEmoteRotate(rthigh, RIGHT, w * Emote_Key(u, kLift, 7));
+		StudioEmoteRotate(rthigh, FWD, w * Emote_Key(u, kSide, 7));
+		StudioEmoteRotate(root, UP, w * Emote_Key(u, kYaw, 7));
 		break;
 	}
 	case EMO_DANCE:
