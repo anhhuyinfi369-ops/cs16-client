@@ -180,6 +180,15 @@ void Portal_Precache()
 	if (g_portalSprOut) PRECACHE_MODEL(PORTAL_SPR_OUT);
 	else ALERT(at_console, "portal: %%s not found, gates are not drawn\n", PORTAL_SPR_OUT);
 
+	// screen effect sprites of the client (portal_skill.cpp): precached so every client has them
+	static const char *fx[] = { "sprites/portal_fx_in.spr", "sprites/portal_fx_out.spr", "sprites/portal_tunnel.spr" };
+
+	for (int i = 0; i < 3; i++)
+	{
+		if (Portal_FileExists(fx[i]))
+			PRECACHE_MODEL((char *)fx[i]);
+	}
+
 	PRECACHE_SOUND(PORTAL_SND_OPEN);
 	PRECACHE_SOUND(PORTAL_SND_TRAVEL);
 }
