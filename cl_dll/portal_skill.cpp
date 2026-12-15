@@ -76,6 +76,24 @@ static float s_portalLastTime = 0.0f;
 
 static const char *s_speedCvars[3] = { "cl_forwardspeed", "cl_backspeed", "cl_sidespeed" };
 
+// the sprite model: the engine only finds models the server precached (CL_LoadModel), so
+// load it on the client like a HUD sprite (the same way environment.cpp loads the weather)
+static struct model_s *Portal_SpriteModel(const char *name)
+{
+	int idx = 0;
+	struct model_s *mdl = gEngfuncs.CL_LoadModel(name, &idx);
+
+	if (mdl)
+		return mdl;
+
+	HSPRITE h = gEngfuncs.pfnSPR_Load(name);
+
+	if (!h)
+		return nullptr;
+
+	return const_cast<struct model_s *>(gEngfuncs.GetSpritePointer(h));
+}
+
 static void Ring_Kill(int i)
 {
 	if (s_ring[i].te)
@@ -127,11 +145,13 @@ static void Ring_StartEx(int i, const char *sprite, int rendermode, float frames
 	if (!local)
 		return;
 
-	int modelIndex = 0;
-	struct model_s *mdl = gEngfuncs.CL_LoadModel(sprite, &modelIndex);
+	struct model_s *mdl = Portal_SpriteModel(sprite);
 
 	if (!mdl)
+	{
+		gEngfuncs.Con_DPrintf("portal: %s not found\n", sprite);
 		return;
+	}
 
 	TEMPENTITY *te = gEngfuncs.pEfxAPI->CL_TempEntAllocHigh(local->origin, mdl);
 
