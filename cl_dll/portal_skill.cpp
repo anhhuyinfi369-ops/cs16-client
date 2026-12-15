@@ -146,7 +146,9 @@ static void Ring_Start(int i, bool in, float dur, float s0, float s1, float a0, 
 // the tunnel from the GIF over the whole screen; it fades in during dur and stays
 static void Tunnel_Start(float dur, float amt, cvar_t *alphaCvar)
 {
-	Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransTexture, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true, true,
+	// kRenderTransAlpha: the only mode where the engine's triangle API really uses the alpha
+	// (the other modes only make the picture darker, it stays covering the screen)
+	Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransAlpha, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true, true,
 		dur, 1.35f, 1.0f, 0.0f, amt);
 	s_ring[RING_LOOP].alphaCvar = alphaCvar;
 }
@@ -223,8 +225,7 @@ void Portal_DrawScreen(void)
 			continue;
 
 		gEngfuncs.pTriAPI->RenderMode(r.rendermode);
-		// the engine's Color4fRendermode makes kRenderTransTexture only darker (alpha stays 1),
-		// so give the alpha directly: then the tunnel is really see-through
+		// additive: brightness = colour; kRenderTransAlpha: real see-through alpha
 		if (r.rendermode == kRenderTransAdd)
 			gEngfuncs.pTriAPI->Color4f(amt, amt, amt, 1.0f);
 		else
