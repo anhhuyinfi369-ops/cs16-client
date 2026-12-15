@@ -12,7 +12,7 @@
 #   - the kicker cannot shoot for 0.6 s
 # Friendly fire follows mp_friendlyfire, like every other weapon.
 # Cvars: mp_kick 1, mp_kick_damage 35, mp_kick_range 64, mp_kick_push 320,
-#        mp_kick_cooldown 1.0, mp_kick_delay 0.32
+#        mp_kick_cooldown 1.0, mp_kick_delay 0.34
 #
 # Run after the other patches:
 #   python3 regamedll_patch/patch_kick.py 3rdparty/ReGameDLL_CS
@@ -279,7 +279,7 @@ if s is not None:
               ('kick_range', 'mp_kick_range', '64', 'reach in units (knife 48)'),
               ('kick_push', 'mp_kick_push', '320', 'push back speed, 0 = none'),
               ('kick_cooldown', 'mp_kick_cooldown', '1.0', 'seconds between kicks'),
-              ('kick_delay', 'mp_kick_delay', '0.32', 'seconds from the start to the hit')]
+              ('kick_delay', 'mp_kick_delay', '0.34', 'seconds from the start to the hit')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
         reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
