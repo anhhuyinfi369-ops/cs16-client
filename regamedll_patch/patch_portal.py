@@ -13,17 +13,19 @@
 #             - the skill can be used again after mp_portal_cooldown seconds (10)
 #             - the gates stay mp_portal_life seconds (60), or until the next use of the skill
 #               (the old pair is removed when a new gate 1 is made), or until the round ends
-#   gate 1  : anybody (the owner too, any team, bots too) who walks into gate 1 becomes
+#   gates   : anybody (the owner too, any team, bots too) who walks into gate 1 becomes
 #             invisible, cannot attack and is pulled along the recorded path, faster
-#             (mp_portal_travel_speed), out of gate 2
+#             (mp_portal_travel_speed), out of gate 2. Gate 2 works the other way round
+#             (the path backwards, out of gate 1). After coming out you must step away from
+#             the gate before it takes you again.
 #
 # The client gets the user message "PortalState" (byte: 0 normal, 1 making the gate,
-# 2 being pulled through) to make the weapon in the hands 50% see-through and to turn off
+# 2 pulled in through gate 1, 3 pulled in through gate 2) for the screen effects, to make the weapon in the hands 50% see-through and to turn off
 # movement prediction while being pulled (smooth camera).
 #
 # Cvars: mp_portal 1, mp_portal_cooldown 10, mp_portal_life 60, mp_portal_speed 400,
 #        mp_portal_travel_speed 700, mp_portal_gravity 0.45, mp_portal_maxtime 8,
-#        mp_portal_radius 32
+#        mp_portal_radius 32, mp_portal_back 1 (orange gate -> blue gate; exists only in v5+)
 # Sprites (in the game folder, cs16client-extras): sprites/portal_in.spr, sprites/portal_out.spr
 # (if missing, the gates still work, they are just not drawn).
 #
@@ -97,8 +99,9 @@ extern cvar_t portal_travel_speed;
 extern cvar_t portal_gravity;
 extern cvar_t portal_maxtime;
 extern cvar_t portal_radius;
+extern cvar_t portal_back;
 
-enum { PORTAL_NONE = 0, PORTAL_MAKING = 1, PORTAL_TRAVEL = 2 };
+enum { PORTAL_NONE = 0, PORTAL_MAKING = 1, PORTAL_TRAVEL = 2, PORTAL_TRAVEL_BACK = 3 };
 
 struct portal_pair_t
 {
@@ -109,6 +112,7 @@ struct portal_pair_t
 	Vector a, b;
 	EHANDLE sprA, sprB;
 	bool endDuck;         // the owner was ducking at gate 2
+	bool startDuck;       // ... at gate 1
 	int numPts;
 	Vector pts[PORTAL_MAXPTS];
 };
@@ -121,6 +125,8 @@ struct portal_player_t
 	float makeEnd;        // auto release
 	float lastThink;
 	float noEnterUntil;   // just came out of a gate: do not enter again right away
+	bool waitLeave;       // ... and not before stepping away from leavePos
+	Vector leavePos;
 	bool setNotarget;     // we set FL_NOTARGET (leave it alone if it was there before)
 	// being pulled
 	int trNum, trIdx;
@@ -159,6 +165,7 @@ void Portal_Precache()
 		g_portalPl[i].state = PORTAL_NONE;
 		g_portalPl[i].nextUse = 0.0f;
 		g_portalPl[i].noEnterUntil = 0.0f;
+		g_portalPl[i].waitLeave = false;
 		g_portalPl[i].setNotarget = false;
 	}
 
@@ -213,6 +220,26 @@ static CSprite *Portal_MakeSprite(bool in, const Vector &origin)
 	spr->pev->framerate = 15.0f;
 	spr->TurnOn();
 	return spr;
+}
+
+// a gate made in the air (high jump) is moved down to the floor, so walking into it works
+static Vector Portal_Ground(CBasePlayer *pPlayer, const Vector &org)
+{
+	TraceResult tr;
+	const bool duck = (pPlayer->pev->flags & FL_DUCKING) != 0;
+
+	UTIL_TraceHull(org, org - Vector(0, 0, 512), ignore_monsters, duck ? head_hull : human_hull, pPlayer->edict(), &tr);
+
+	if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
+		return org;
+
+	Vector g = tr.vecEndPos;
+
+	// gates are compared with standing players: put the gate at standing height
+	if (duck)
+		g.z += 18.0f;
+
+	return g;
 }
 
 static void Portal_RemovePair(int idx)
@@ -273,7 +300,7 @@ static void Portal_EndState(CBasePlayer *pPlayer)
 		pPlayer->pev->gravity = 1.0f;
 		pPlayer->pev->flTimeStepSound = 0;
 
-		if (old == PORTAL_TRAVEL)
+		if (old == PORTAL_TRAVEL || old == PORTAL_TRAVEL_BACK)
 		{
 			pPlayer->pev->flags &= ~FL_FROZEN;
 			pPlayer->pev->movetype = MOVETYPE_WALK;
@@ -313,6 +340,7 @@ static void Portal_Reset(edict_t *pEntity)
 	g_portalPl[idx].state = PORTAL_NONE;
 	g_portalPl[idx].nextUse = 0.0f;
 	g_portalPl[idx].noEnterUntil = 0.0f;
+	g_portalPl[idx].waitLeave = false;
 	g_portalPl[idx].setNotarget = false;
 }
 
@@ -330,9 +358,10 @@ static void Portal_StartMaking(CBasePlayer *pPlayer)
 	pr.done = false;
 	pr.createTime = gpGlobals->time;
 	pr.dieTime = 0.0f;
-	pr.a = pPlayer->pev->origin;
+	pr.a = Portal_Ground(pPlayer, pPlayer->pev->origin);
 	pr.numPts = 1;
-	pr.pts[0] = pPlayer->pev->origin;
+	pr.pts[0] = pr.a;
+	pr.startDuck = (pPlayer->pev->flags & FL_DUCKING) != 0;
 	pr.sprA = Portal_MakeSprite(true, pr.a);
 
 	pl.state = PORTAL_MAKING;
@@ -383,12 +412,25 @@ static void Portal_FinishMaking(CBasePlayer *pPlayer)
 		return;
 	}
 
-	pr.b = org;
+	pr.b = Portal_Ground(pPlayer, org);
 	pr.endDuck = (pPlayer->pev->flags & FL_DUCKING) != 0;
+
+	// the path ends on the floor too
+	if ((pr.b - pr.pts[pr.numPts - 1]).Length() > 1.0f)
+	{
+		if (pr.numPts < PORTAL_MAXPTS)
+			pr.numPts++;
+
+		pr.pts[pr.numPts - 1] = pr.b;
+	}
 	pr.sprB = Portal_MakeSprite(false, pr.b);
 	pr.done = true;
 	pr.dieTime = gpGlobals->time + Portal_Speed(portal_life, 60.0f, 1.0f, 3600.0f);
 	pl.nextUse = gpGlobals->time + ((portal_cooldown.value > 0.0f) ? portal_cooldown.value : 0.0f);
+
+	// the owner stands in gate 2 now: step out first
+	pl.waitLeave = true;
+	pl.leavePos = pr.b;
 
 	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, PORTAL_SND_OPEN, VOL_NORM, ATTN_NORM);
 }
@@ -439,20 +481,21 @@ static void Portal_Command(CBasePlayer *pPlayer, const char *arg)
 }
 
 // ---- being pulled along the path ------------------------------------------------------------
-static void Portal_StartTravel(CBasePlayer *pPlayer, portal_pair_t &pr)
+static void Portal_StartTravel(CBasePlayer *pPlayer, portal_pair_t &pr, bool back)
 {
 	int idx = pPlayer->entindex();
 	portal_player_t &pl = g_portalPl[idx];
 
 	pl.trNum = pr.numPts;
 	pl.trIdx = 0;
-	pl.trDuck = pr.endDuck;
+	pl.trDuck = back ? pr.startDuck : pr.endDuck;
 	pl.trDir = Vector(0, 0, 0);
 
+	// gate 2: the same path backwards
 	for (int i = 0; i < pr.numPts; i++)
-		pl.trPts[i] = pr.pts[i];
+		pl.trPts[i] = pr.pts[back ? (pr.numPts - 1 - i) : i];
 
-	pl.state = PORTAL_TRAVEL;
+	pl.state = back ? PORTAL_TRAVEL_BACK : PORTAL_TRAVEL;
 	pl.stateStart = gpGlobals->time;
 	pl.lastThink = gpGlobals->time;
 
@@ -463,7 +506,7 @@ static void Portal_StartTravel(CBasePlayer *pPlayer, portal_pair_t &pr)
 	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
 
 	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, PORTAL_SND_TRAVEL, VOL_NORM, ATTN_NORM);
-	Portal_SendState(pPlayer, PORTAL_TRAVEL);
+	Portal_SendState(pPlayer, pl.state);
 }
 
 static void Portal_TravelThink(CBasePlayer *pPlayer)
@@ -524,7 +567,9 @@ static void Portal_TravelThink(CBasePlayer *pPlayer)
 		UTIL_SetSize(pPlayer->pev, VEC_DUCK_HULL_MIN, VEC_DUCK_HULL_MAX);
 	}
 
-	pl.noEnterUntil = gpGlobals->time + 1.5f;
+	pl.noEnterUntil = gpGlobals->time + 0.5f;
+	pl.waitLeave = true;
+	pl.leavePos = pl.trPts[pl.trNum - 1];
 	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, PORTAL_SND_TRAVEL, VOL_NORM, ATTN_NORM);
 }
 
@@ -565,12 +610,24 @@ static void Portal_GlobalThink()
 			if (pl.state != PORTAL_NONE || gpGlobals->time < pl.noEnterUntil)
 				continue;
 
-			Vector d = p->pev->origin - pr.a;
+			// just came out of a gate: must step away from it first
+			if (pl.waitLeave)
+			{
+				Vector dl = p->pev->origin - pl.leavePos;
 
-			if (fabs(d.z) > 40.0f || d.Make2D().Length() > radius)
-				continue;
+				if (fabs(dl.z) <= 64.0f && dl.Make2D().Length() <= radius + 24.0f)
+					continue;
 
-			Portal_StartTravel(p, pr);
+				pl.waitLeave = false;
+			}
+
+			Vector da = p->pev->origin - pr.a;
+			Vector db = p->pev->origin - pr.b;
+
+			if (fabs(da.z) <= 48.0f && da.Make2D().Length() <= radius)
+				Portal_StartTravel(p, pr, false);      // gate 1 -> gate 2
+			else if (portal_back.value != 0.0f && fabs(db.z) <= 48.0f && db.Make2D().Length() <= radius)
+				Portal_StartTravel(p, pr, true);       // gate 2 -> gate 1
 		}
 	}
 }
@@ -606,7 +663,7 @@ void Portal_Think(CBasePlayer *pPlayer)
 		return;
 	}
 
-	if (pl.state == PORTAL_TRAVEL)
+	if (pl.state == PORTAL_TRAVEL || pl.state == PORTAL_TRAVEL_BACK)
 	{
 		Portal_TravelThink(pPlayer);
 		return;
@@ -704,7 +761,8 @@ if s is not None:
               ('portal_travel_speed', 'mp_portal_travel_speed', '700', 'speed when pulled through'),
               ('portal_gravity', 'mp_portal_gravity', '0.45', 'gravity while making the gates (high jump)'),
               ('portal_maxtime', 'mp_portal_maxtime', '8', 'longest hold in seconds'),
-              ('portal_radius', 'mp_portal_radius', '32', 'how close to gate 1 to be pulled in')]
+              ('portal_radius', 'mp_portal_radius', '32', 'how close to a gate to be pulled in'),
+              ('portal_back', 'mp_portal_back', '1', '1 = the orange gate takes you back to the blue one')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
         reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
