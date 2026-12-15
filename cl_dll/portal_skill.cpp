@@ -12,7 +12,8 @@
 // While making the gates the run keys are not limited to 400 (cl_forwardspeed / cl_backspeed /
 // cl_sidespeed are raised, then put back), so mp_portal_speed above 400 works.
 //
-// Screen effects (cl_portal_fx 1, 0 = off):
+// Screen effects (cl_portal_fx 1, 0 = off), drawn on the screen (tri.cpp calls Portal_DrawScreen),
+// so they look the same in first and third person:
 //   making the gates : blue ring bursts out of the screen, then the same tunnel as when
 //                      pulled through, but faint so the way stays visible
 //                      (cl_portal_make_alpha, default 70), the screen a little blue
@@ -32,6 +33,7 @@
 #include "entity_state.h"
 #include "cl_entity.h"
 #include "r_studioint.h"
+#include "triangleapi.h"
 #include "r_efx.h"
 #include "event_api.h"
 #include "screenfade.h"
@@ -47,8 +49,7 @@ extern engine_studio_api_t IEngineStudio;
 #define PORTAL_TUNNEL  "sprites/portal_tunnel.spr"
 #define PORTAL_TUNNEL_FRAMES 29
 #define PORTAL_TUNNEL_FPS    17.5f
-#define PORTAL_TUNNEL_SCALE  0.13f // 320x180 sprite 12 units away: covers 16:9 .. 20:9 screens
-#define PORTAL_FX_DIST 12.0f   // the rings are drawn this far in front of the eyes
+#define PORTAL_FX_DIST 5.0f    // drawn this far in front of the camera (the near plane is 4)
 
 static int s_portalState = 0;
 static float s_portalSavedNopred = -1.0f; // < 0 = we did not touch cl_nopred
@@ -58,18 +59,23 @@ static cvar_t *cl_portal_fx = nullptr;
 static cvar_t *cl_portal_tunnel_alpha = nullptr;
 static cvar_t *cl_portal_make_alpha = nullptr;
 
-// ---- screen rings (temp entity sprites that follow the eyes) ---------------------------------
+// ---- screen effects (drawn on the screen itself, in front of the camera) ---------------------
+// Drawn from HUD_DrawTransparentTriangles (tri.cpp) with the triangle API, right in front of the
+// camera the engine is drawing from (IEngineStudio.GetViewInfo), so they stay glued to the
+// screen in first AND third person and never lag or shake.
 struct portal_ring_t
 {
-	TEMPENTITY *te;
+	struct model_s *mdl;  // nullptr = off
+	int rendermode;
+	float frames, fps;
+	bool full;            // true: covers the whole screen (tunnel), false: square ring
 	float start, dur;     // dur <= 0: stays until removed
-	float s0, s1;         // scale from .. to
-	float a0, a1;         // brightness from .. to
-	float pulse;          // scale pulse
+	float s0, s1;         // size from .. to (full: 1 = the screen; ring: part of the screen height)
+	float a0, a1;         // brightness 0..255 from .. to
 	bool hold;            // after dur: keep the end values (do not remove)
 };
 
-enum { RING_BURST = 0, RING_LOOP = 1, RING_COUNT };
+enum { RING_LOOP = 0, RING_BURST = 1, RING_COUNT }; // drawn in this order (burst on top)
 
 static portal_ring_t s_ring[RING_COUNT];
 static float s_portalLastTime = 0.0f;
@@ -96,53 +102,15 @@ static struct model_s *Portal_SpriteModel(const char *name)
 
 static void Ring_Kill(int i)
 {
-	if (s_ring[i].te)
-		s_ring[i].te->die = gEngfuncs.GetClientTime(); // the engine frees it
-
-	s_ring[i].te = nullptr;
+	s_ring[i].mdl = nullptr;
 }
 
-static void Ring_Place(portal_ring_t &r, float now)
-{
-	vec3_t ang, fwd, right, up, vh;
-
-	gEngfuncs.GetViewAngles(ang);
-	gEngfuncs.pfnAngleVectors(ang, fwd, right, up);
-	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight(vh);
-
-	for (int k = 0; k < 3; k++)
-		r.te->tentOffset[k] = vh[k] + fwd[k] * PORTAL_FX_DIST;
-
-	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
-
-	if (local)
-		VectorAdd(local->origin, r.te->tentOffset, r.te->entity.origin);
-
-	float u = (r.dur > 0.0f) ? (now - r.start) / r.dur : 1.0f;
-
-	if (u < 0.0f) u = 0.0f;
-	if (u > 1.0f) u = 1.0f;
-
-	float scale = r.s0 + (r.s1 - r.s0) * u;
-
-	if (r.pulse > 0.0f)
-		scale *= 1.0f + r.pulse * sinf((now - r.start) * 9.0f);
-
-	r.te->entity.curstate.scale = scale;
-	r.te->entity.curstate.renderamt = (int)(r.a0 + (r.a1 - r.a0) * u);
-}
-
-static void Ring_StartEx(int i, const char *sprite, int rendermode, float frames, float fps, bool hold,
-	float dur, float s0, float s1, float a0, float a1, float pulse)
+static void Ring_StartEx(int i, const char *sprite, int rendermode, float frames, float fps, bool full, bool hold,
+	float dur, float s0, float s1, float a0, float a1)
 {
 	Ring_Kill(i);
 
 	if (cl_portal_fx && cl_portal_fx->value == 0.0f)
-		return;
-
-	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
-
-	if (!local)
 		return;
 
 	struct model_s *mdl = Portal_SpriteModel(sprite);
@@ -153,40 +121,120 @@ static void Ring_StartEx(int i, const char *sprite, int rendermode, float frames
 		return;
 	}
 
-	TEMPENTITY *te = gEngfuncs.pEfxAPI->CL_TempEntAllocHigh(local->origin, mdl);
-
-	if (!te)
-		return;
-
-	float now = gEngfuncs.GetClientTime();
-
-	te->entity.curstate.rendermode = rendermode;
-	te->entity.curstate.renderfx = kRenderFxNone;
-	te->entity.curstate.rendercolor.r = 255;
-	te->entity.curstate.rendercolor.g = 255;
-	te->entity.curstate.rendercolor.b = 255;
-	te->entity.curstate.framerate = fps;
-	te->entity.curstate.frame = 0.0f;
-	te->frameMax = frames;
-	te->flags = FTENT_PLYRATTACHMENT | FTENT_SPRANIMATE | FTENT_SPRANIMATELOOP;
-	te->clientIndex = local->index;
-	te->die = now + ((dur > 0.0f && !hold) ? dur + 0.05f : 3600.0f);
-
 	portal_ring_t &r = s_ring[i];
-	r.te = te;
-	r.start = now;
+	r.mdl = mdl;
+	r.rendermode = rendermode;
+	r.frames = frames;
+	r.fps = fps;
+	r.full = full;
+	r.hold = hold;
+	r.start = gEngfuncs.GetClientTime();
 	r.dur = dur;
 	r.s0 = s0; r.s1 = s1;
 	r.a0 = a0; r.a1 = a1;
-	r.pulse = pulse;
-	r.hold = hold;
-
-	Ring_Place(r, now);
 }
 
-static void Ring_Start(int i, bool in, float dur, float s0, float s1, float a0, float a1, float pulse)
+// a ring of the gate's colour; size = part of the screen height
+static void Ring_Start(int i, bool in, float dur, float s0, float s1, float a0, float a1)
 {
-	Ring_StartEx(i, in ? PORTAL_FX_IN : PORTAL_FX_OUT, kRenderTransAdd, 12.0f, 18.0f, false, dur, s0, s1, a0, a1, pulse);
+	Ring_StartEx(i, in ? PORTAL_FX_IN : PORTAL_FX_OUT, kRenderTransAdd, 12.0f, 18.0f, false, false, dur, s0, s1, a0, a1);
+}
+
+// the tunnel from the GIF over the whole screen; it fades in during dur and stays
+static void Tunnel_Start(float dur, float amt)
+{
+	Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransTexture, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true, true,
+		dur, 1.35f, 1.0f, 0.0f, amt);
+}
+
+// called from HUD_DrawTransparentTriangles (tri.cpp)
+void Portal_DrawScreen(void)
+{
+	bool any = false;
+
+	for (int i = 0; i < RING_COUNT; i++)
+		any = any || s_ring[i].mdl;
+
+	if (!any)
+		return;
+
+	vec3_t org, up, right, fwd;
+	IEngineStudio.GetViewInfo(org, up, right, fwd);
+
+	// size of the screen at PORTAL_FX_DIST in front of the camera (the fov is horizontal for 4:3)
+	float fov = (gHUD.m_iFOV > 0) ? (float)gHUD.m_iFOV : 90.0f;
+	float halfH = PORTAL_FX_DIST * tanf(fov * 0.5f * (float)M_PI / 180.0f) * 0.75f;
+	float aspect = (ScreenHeight > 0) ? (float)ScreenWidth / (float)ScreenHeight : (16.0f / 9.0f);
+	float now = gEngfuncs.GetClientTime();
+
+	vec3_t center;
+	VectorMA(org, PORTAL_FX_DIST, fwd, center);
+
+	gEngfuncs.pTriAPI->CullFace(TRI_NONE);
+
+	for (int i = 0; i < RING_COUNT; i++)
+	{
+		portal_ring_t &r = s_ring[i];
+
+		if (!r.mdl)
+			continue;
+
+		float u = (r.dur > 0.0f) ? (now - r.start) / r.dur : 1.0f;
+
+		if (u < 0.0f) u = 0.0f;
+		if (u > 1.0f) u = 1.0f;
+
+		float size = r.s0 + (r.s1 - r.s0) * u;
+		float amt = (r.a0 + (r.a1 - r.a0) * u) / 255.0f;
+
+		if (amt <= 0.0f)
+			continue;
+
+		// half width / half height of the quad
+		float hw, hh;
+
+		if (r.full)
+		{
+			hh = halfH * 1.08f * size;        // a little bigger than the screen: no edges
+			hw = halfH * aspect * 1.08f * size;
+		}
+		else
+		{
+			hh = hw = halfH * size;
+		}
+
+		int frame = (int)((now - r.start) * r.fps) % (int)r.frames;
+
+		if (!gEngfuncs.pTriAPI->SpriteTexture(r.mdl, frame))
+			continue;
+
+		gEngfuncs.pTriAPI->RenderMode(r.rendermode);
+		gEngfuncs.pTriAPI->Color4fRendermode(1.0f, 1.0f, 1.0f, amt, r.rendermode);
+
+		vec3_t p;
+		gEngfuncs.pTriAPI->Begin(TRI_QUADS);
+
+		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 0.0f);
+		for (int k = 0; k < 3; k++) p[k] = center[k] - right[k] * hw + up[k] * hh;
+		gEngfuncs.pTriAPI->Vertex3fv(p);
+
+		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 0.0f);
+		for (int k = 0; k < 3; k++) p[k] = center[k] + right[k] * hw + up[k] * hh;
+		gEngfuncs.pTriAPI->Vertex3fv(p);
+
+		gEngfuncs.pTriAPI->TexCoord2f(1.0f, 1.0f);
+		for (int k = 0; k < 3; k++) p[k] = center[k] + right[k] * hw - up[k] * hh;
+		gEngfuncs.pTriAPI->Vertex3fv(p);
+
+		gEngfuncs.pTriAPI->TexCoord2f(0.0f, 1.0f);
+		for (int k = 0; k < 3; k++) p[k] = center[k] - right[k] * hw - up[k] * hh;
+		gEngfuncs.pTriAPI->Vertex3fv(p);
+
+		gEngfuncs.pTriAPI->End();
+	}
+
+	gEngfuncs.pTriAPI->RenderMode(kRenderNormal);
+	gEngfuncs.pTriAPI->CullFace(TRI_FRONT);
 }
 
 // ---- screen colour ------------------------------------------------------------------------------
@@ -281,15 +329,14 @@ static void Portal_SetState(int state, bool effects)
 	if (state == 1)
 	{
 		// stepping into the blue gate
-		Ring_Start(RING_BURST, true, 0.5f, 0.04f, 0.55f, 255.0f, 0.0f, 0.0f);
+		Ring_Start(RING_BURST, true, 0.5f, 0.15f, 2.2f, 255.0f, 0.0f);
 		float amt = cl_portal_make_alpha ? cl_portal_make_alpha->value : 70.0f;
 
 		if (amt < 0.0f) amt = 0.0f;
 		if (amt > 255.0f) amt = 255.0f;
 
 		// faint tunnel: the way stays visible
-		Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransTexture, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true,
-			0.35f, PORTAL_TUNNEL_SCALE * 0.6f, PORTAL_TUNNEL_SCALE, 0.0f, amt, 0.0f);
+		Tunnel_Start(0.35f, amt);
 		Portal_Fade(30, 120, 255, 35, 0.25f, FFADE_OUT | FFADE_STAYOUT);
 	}
 	else if (travel)
@@ -300,11 +347,10 @@ static void Portal_SetState(int state, bool effects)
 		if (amt < 0.0f) amt = 0.0f;
 		if (amt > 255.0f) amt = 255.0f;
 
-		Ring_Start(RING_BURST, in, 0.45f, 0.04f, 0.6f, 255.0f, 0.0f, 0.0f);
+		Ring_Start(RING_BURST, in, 0.45f, 0.15f, 2.4f, 255.0f, 0.0f);
 
 		// the tunnel fades in over 0.25 s and stays until coming out
-		Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransTexture, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true,
-			0.25f, PORTAL_TUNNEL_SCALE * 0.6f, PORTAL_TUNNEL_SCALE, 0.0f, amt, 0.0f);
+		Tunnel_Start(0.25f, amt);
 
 		if (old == 1)
 			Portal_Fade(0, 0, 0, 0, 0.0f, 0); // clear the blue of making the gates
@@ -313,14 +359,14 @@ static void Portal_SetState(int state, bool effects)
 	{
 		// released: gate 2 is made
 		Ring_Kill(RING_LOOP);
-		Ring_Start(RING_BURST, false, 0.5f, 0.04f, 0.55f, 255.0f, 0.0f, 0.0f);
+		Ring_Start(RING_BURST, false, 0.5f, 0.15f, 2.2f, 255.0f, 0.0f);
 		Portal_Fade(30, 120, 255, 35, 0.4f, 0);
 	}
 	else
 	{
 		// out of the other gate: flash
 		Ring_Kill(RING_LOOP);
-		Ring_Start(RING_BURST, old != 2, 0.55f, 0.6f, 0.04f, 255.0f, 0.0f, 0.0f);
+		Ring_Start(RING_BURST, old != 2, 0.55f, 2.4f, 0.15f, 255.0f, 0.0f);
 		Portal_Fade(255, 235, 210, 200, 0.6f, 0);
 	}
 }
@@ -363,17 +409,17 @@ void Portal_Init(void)
 	gEngfuncs.pfnHookUserMsg("PortalState", MsgFunc_PortalState);
 }
 
-// every frame (before drawing): rings follow the eyes; a dead / spectating player is never in
-// the skill (lost message, map change)
+// every frame: effects end; a dead / spectating player is never in the skill (lost message,
+// map change)
 void Portal_Frame(void)
 {
 	float now = gEngfuncs.GetClientTime();
 
-	// map change / reconnect: the clock went back, the temp entities are gone
+	// map change / reconnect: the clock went back, the sprites may be gone
 	if (now + 1.0f < s_portalLastTime)
 	{
 		for (int i = 0; i < RING_COUNT; i++)
-			s_ring[i].te = nullptr;
+			Ring_Kill(i);
 	}
 
 	s_portalLastTime = now;
@@ -385,16 +431,8 @@ void Portal_Frame(void)
 	{
 		portal_ring_t &r = s_ring[i];
 
-		if (!r.te)
-			continue;
-
-		if (r.dur > 0.0f && !r.hold && now >= r.start + r.dur)
-		{
+		if (r.mdl && r.dur > 0.0f && !r.hold && now >= r.start + r.dur)
 			Ring_Kill(i);
-			continue;
-		}
-
-		Ring_Place(r, now);
 	}
 }
 

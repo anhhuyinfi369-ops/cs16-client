@@ -21,6 +21,7 @@
 #include "hl2flashlight.h"
 
 extern int g_iWaterLevel;
+void Portal_DrawScreen(void); // PORTAL (portal_skill.cpp): screen effects of the teleport gate skill
 
 FogParameters g_FogParameters;
 
@@ -79,4 +80,6 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 	}
 
 	HL2Flashlight_DrawTransparent();
+
+	Portal_DrawScreen(); // PORTAL
 }
