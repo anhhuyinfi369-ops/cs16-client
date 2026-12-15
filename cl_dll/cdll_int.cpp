@@ -207,8 +207,11 @@ char DLLEXPORT HUD_PlayerMoveTexture( char *name )
 	return PM_FindTextureType( name );
 }
 
+void Portal_FilterPhysents( struct playermove_s *ppmove ); // PORTAL (portal_skill.cpp)
+
 void DLLEXPORT HUD_PlayerMove( struct playermove_s *ppmove, int server )
 {
+	Portal_FilterPhysents( ppmove ); // PORTAL: walk through players while in the teleport gate skill
 	PM_Move( ppmove, server );
 }
 

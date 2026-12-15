@@ -39,6 +39,7 @@
 #include "screenfade.h"
 #include "shake.h"
 #include "parsemsg.h"
+#include "pm_defs.h"
 
 #include <math.h>
 
@@ -73,6 +74,7 @@ struct portal_ring_t
 	float s0, s1;         // size from .. to (full: 1 = the screen; ring: part of the screen height)
 	float a0, a1;         // brightness 0..255 from .. to
 	bool hold;            // after dur: keep the end values (do not remove)
+	cvar_t *alphaCvar;    // if set: the end brightness is read from it every frame (live)
 };
 
 enum { RING_LOOP = 0, RING_BURST = 1, RING_COUNT }; // drawn in this order (burst on top)
@@ -132,6 +134,7 @@ static void Ring_StartEx(int i, const char *sprite, int rendermode, float frames
 	r.dur = dur;
 	r.s0 = s0; r.s1 = s1;
 	r.a0 = a0; r.a1 = a1;
+	r.alphaCvar = nullptr;
 }
 
 // a ring of the gate's colour; size = part of the screen height
@@ -141,10 +144,11 @@ static void Ring_Start(int i, bool in, float dur, float s0, float s1, float a0, 
 }
 
 // the tunnel from the GIF over the whole screen; it fades in during dur and stays
-static void Tunnel_Start(float dur, float amt)
+static void Tunnel_Start(float dur, float amt, cvar_t *alphaCvar)
 {
 	Ring_StartEx(RING_LOOP, PORTAL_TUNNEL, kRenderTransTexture, (float)PORTAL_TUNNEL_FRAMES, PORTAL_TUNNEL_FPS, true, true,
 		dur, 1.35f, 1.0f, 0.0f, amt);
+	s_ring[RING_LOOP].alphaCvar = alphaCvar;
 }
 
 // called from HUD_DrawTransparentTriangles (tri.cpp)
@@ -184,8 +188,18 @@ void Portal_DrawScreen(void)
 		if (u < 0.0f) u = 0.0f;
 		if (u > 1.0f) u = 1.0f;
 
+		float a1 = r.a1;
+
+		if (r.alphaCvar)
+		{
+			a1 = r.alphaCvar->value;
+
+			if (a1 < 0.0f) a1 = 0.0f;
+			if (a1 > 255.0f) a1 = 255.0f;
+		}
+
 		float size = r.s0 + (r.s1 - r.s0) * u;
-		float amt = (r.a0 + (r.a1 - r.a0) * u) / 255.0f;
+		float amt = (r.a0 + (a1 - r.a0) * u) / 255.0f;
 
 		if (amt <= 0.0f)
 			continue;
@@ -209,7 +223,12 @@ void Portal_DrawScreen(void)
 			continue;
 
 		gEngfuncs.pTriAPI->RenderMode(r.rendermode);
-		gEngfuncs.pTriAPI->Color4fRendermode(1.0f, 1.0f, 1.0f, amt, r.rendermode);
+		// the engine's Color4fRendermode makes kRenderTransTexture only darker (alpha stays 1),
+		// so give the alpha directly: then the tunnel is really see-through
+		if (r.rendermode == kRenderTransAdd)
+			gEngfuncs.pTriAPI->Color4f(amt, amt, amt, 1.0f);
+		else
+			gEngfuncs.pTriAPI->Color4f(1.0f, 1.0f, 1.0f, amt);
 
 		vec3_t p;
 		gEngfuncs.pTriAPI->Begin(TRI_QUADS);
@@ -336,7 +355,7 @@ static void Portal_SetState(int state, bool effects)
 		if (amt > 255.0f) amt = 255.0f;
 
 		// faint tunnel: the way stays visible
-		Tunnel_Start(0.35f, amt);
+		Tunnel_Start(0.35f, amt, cl_portal_make_alpha);
 		Portal_Fade(30, 120, 255, 35, 0.25f, FFADE_OUT | FFADE_STAYOUT);
 	}
 	else if (travel)
@@ -350,7 +369,7 @@ static void Portal_SetState(int state, bool effects)
 		Ring_Start(RING_BURST, in, 0.45f, 0.15f, 2.4f, 255.0f, 0.0f);
 
 		// the tunnel fades in over 0.25 s and stays until coming out
-		Tunnel_Start(0.25f, amt);
+		Tunnel_Start(0.25f, amt, cl_portal_tunnel_alpha);
 
 		if (old == 1)
 			Portal_Fade(0, 0, 0, 0, 0.0f, 0); // clear the blue of making the gates
@@ -433,6 +452,23 @@ void Portal_Frame(void)
 
 		if (r.mdl && r.dur > 0.0f && !r.hold && now >= r.start + r.dur)
 			Ring_Kill(i);
+	}
+}
+
+// player movement prediction (cdll_int.cpp HUD_PlayerMove): while in the skill this player walks
+// through other players, the same as on the server (patch_portal.py)
+void Portal_FilterPhysents(struct playermove_s *ppmove)
+{
+	if (!s_portalState || !ppmove)
+		return;
+
+	for (int i = ppmove->numphysent - 1; i >= 1; i--) // 0 = the world
+	{
+		if (!ppmove->physents[i].player)
+			continue;
+
+		ppmove->physents[i] = ppmove->physents[ppmove->numphysent - 1];
+		ppmove->numphysent--;
 	}
 }
 
