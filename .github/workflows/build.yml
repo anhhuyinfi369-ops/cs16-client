@@ -1,7 +1,7 @@
 # Builds for Android arm64, with the patches:
 #   libmenu_android_arm64.so   (menu, mainui_patch)
 #   libclient_android_arm64.so (client)
-#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide)
+#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick)
 # Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
 name: Build libmenu + libclient + libcs arm64
 on:
@@ -82,6 +82,14 @@ jobs:
             python3 regamedll_patch/patch_slide.py 3rdparty/ReGameDLL_CS
           else
             echo "No regamedll_patch/patch_slide.py, server without slide"
+          fi
+
+      - name: Apply ReGameDLL patches (kick skill)
+        run: |
+          if [ -f regamedll_patch/patch_kick.py ]; then
+            python3 regamedll_patch/patch_kick.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_kick.py, server without kick"
           fi
 
       - name: Configure (client + menu + server)
