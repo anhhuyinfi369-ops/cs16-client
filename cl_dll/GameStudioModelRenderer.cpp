@@ -1182,7 +1182,7 @@ void CGameStudioModelRenderer::StudioFxTransform(cl_entity_t *ent, float transfo
 // does no damage / a slide does not move you faster: that needs server code (ReGameDLL).
 // ============================================================================================
 
-enum { EMO_KICK = 0, EMO_DANCE, EMO_SLIDE, EMO_BUILTIN_COUNT };
+enum { EMO_KICK = 0, EMO_DANCE, EMO_SLIDE, EMO_SHOVE, EMO_BUILTIN_COUNT };
 
 struct emote_builtin_t
 {
@@ -1198,6 +1198,7 @@ static const emote_builtin_t s_emoBuiltin[EMO_BUILTIN_COUNT] =
 	{ "kick",  "da",    1.0f, false, false },
 	{ "dance", "mua",   1.6f, true,  true  },
 	{ "slide", "truot", 1.1f, false, false },
+	{ "shove", "vay",   0.6f, false, false },	// SHOVE: gun bash (third person)
 };
 
 struct emote_state_t
@@ -1426,6 +1427,83 @@ static int MsgFunc_KickAnim(const char *pszName, int iSize, void *pbuf)
 	return 1;
 }
 
+// ---- SHOVE: gun bash like Left 4 Dead 2 ------------------------------------------------------
+//   shove / vay_sung   the weapon in first person swings out butt first; the server does the
+//                      damage and the push (ReGameDLL patch_kick.py, "shove_sv")
+// The server answers with "ShoveAnim" (player index) to everybody: third person body motion.
+#define SHOVE_VIEW_TIME 0.45f
+static float s_shoveViewStart = -100.0f;	// first person weapon swing start (client time)
+static float s_shoveNext = 0.0f;
+
+static int Emote_LocalIndex(void);
+
+static void Shove_StartView(void)
+{
+	s_shoveViewStart = Emote_Now();
+}
+
+static void Cmd_Shove(void)
+{
+	float now = Emote_Now();
+
+	// client time starts again on a new map
+	if (s_shoveNext - now > 5.0f)
+		s_shoveNext = 0.0f;
+
+	if (now < s_shoveNext || gHUD.m_Health.m_iHealth <= 0 || g_iUser1)
+		return;
+
+	s_shoveNext = now + 0.7f; // = mp_shove_cooldown
+	Shove_StartView();	// swing at once, the server message comes later
+	gEngfuncs.pfnServerCmd("shove_sv");
+}
+
+static int MsgFunc_ShoveAnim(const char *pszName, int iSize, void *pbuf)
+{
+	BufferReader reader(pszName, pbuf, iSize);
+	int idx = reader.ReadByte();
+
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+	{
+		Emote_StartEx(idx, "shove", false, true);
+
+		// our own shove started by somebody else (a bind to shove_sv): swing the weapon too
+		if (idx == Emote_LocalIndex() && Emote_Now() - s_shoveViewStart > 0.3f)
+			Shove_StartView();
+	}
+
+	return 1;
+}
+
+static float Emote_Key(float u, const float *k, int n);
+
+// first person weapon offset while shoving; false = no shove going on
+static bool Shove_ViewOffset(float *fwd, float *right, float *up, float *ang)
+{
+	float t = Emote_Now() - s_shoveViewStart;
+
+	if (t < 0.0f || t > SHOVE_VIEW_TIME)
+		return false;
+
+	float u = t / SHOVE_VIEW_TIME;
+
+	// pulled back to the right, then swung hard to the left / forward butt first, then back
+	static const float kFwd[]   = { 0.0f, 0, 0.18f, -3, 0.36f, 7, 0.52f, 6, 1.0f, 0 };
+	static const float kRight[] = { 0.0f, 0, 0.18f, 3, 0.36f, -8, 0.52f, -7, 1.0f, 0 };
+	static const float kUp[]    = { 0.0f, 0, 0.18f, -1, 0.36f, -3, 0.52f, -3, 1.0f, 0 };
+	static const float kPitch[] = { 0.0f, 0, 0.18f, 4, 0.36f, -8, 0.52f, -7, 1.0f, 0 };
+	static const float kYaw[]   = { 0.0f, 0, 0.18f, -12, 0.36f, 45, 0.52f, 40, 1.0f, 0 };
+	static const float kRoll[]  = { 0.0f, 0, 0.18f, 8, 0.36f, -35, 0.52f, -30, 1.0f, 0 };
+
+	*fwd = Emote_Key(u, kFwd, 5);
+	*right = Emote_Key(u, kRight, 5);
+	*up = Emote_Key(u, kUp, 5);
+	ang[0] = Emote_Key(u, kPitch, 5);
+	ang[1] = Emote_Key(u, kYaw, 5);
+	ang[2] = Emote_Key(u, kRoll, 5);
+	return true;
+}
+
 // 0..1 how much of the emote is shown; *pT = seconds since it started
 static float Emote_Weight(const emote_state_t &e, float now, float *pT)
 {
@@ -1485,7 +1563,7 @@ static void Cmd_EmoteList(void)
 {
 	studiohdr_t *ahdr = Emote_Model(NULL);
 
-	gEngfuncs.Con_Printf("built-in: kick (da), dance (mua), slide (truot)\n");
+	gEngfuncs.Con_Printf("built-in: kick (da), dance (mua), slide (truot), shove (vay)\n");
 
 	if (!ahdr)
 	{
@@ -1536,6 +1614,9 @@ void Emote_Init(void)
 	gEngfuncs.pfnAddCommand("kick_attack", Cmd_KickAttack); // KICK
 	gEngfuncs.pfnAddCommand("da_chan", Cmd_KickAttack);
 	gEngfuncs.pfnHookUserMsg("KickAnim", MsgFunc_KickAnim);
+	gEngfuncs.pfnAddCommand("shove", Cmd_Shove); // SHOVE
+	gEngfuncs.pfnAddCommand("vay_sung", Cmd_Shove);
+	gEngfuncs.pfnHookUserMsg("ShoveAnim", MsgFunc_ShoveAnim);
 }
 
 struct emote_bonemap_t
@@ -1953,6 +2034,19 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 		StudioEmoteRotate(root, UP, w * Emote_Key(u, kYaw, 7));
 		break;
 	}
+	case EMO_SHOVE:
+	{
+		// gun bash: the upper body winds up to the right, then swings hard to the left and
+		// leans in; the head keeps looking ahead
+		static const float kTwist[] = { 0.0f, 0, 0.25f, -25, 0.45f, 35, 0.6f, 30, 1.0f, 0 };
+		static const float kLean[]  = { 0.0f, 0, 0.25f, 4, 0.45f, -15, 0.6f, -12, 1.0f, 0 };
+		float twist = w * Emote_Key(u, kTwist, 5);
+
+		StudioEmoteRotate(spine, UP, twist);
+		StudioEmoteRotate(spine, RIGHT, w * Emote_Key(u, kLean, 5));
+		StudioEmoteRotate(head, UP, -0.7f * twist);
+		break;
+	}
 	case EMO_DANCE:
 	{
 		float ph = u * 2.0f * M_PI;
@@ -2202,6 +2296,8 @@ static bool LegNameHas(const char *name, const char *part)
 	return strstr(low, part) != NULL;
 }
 
+static float s_legsKickW = 0.0f; // KICK: 0..1, the kick is playing on the local player
+
 void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 {
 	static cvar_t *pLegs = NULL;
@@ -2211,6 +2307,7 @@ void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 		pLegs = CVAR_CREATE("cl_legs", "1", FCVAR_ARCHIVE);
 		CVAR_CREATE("cl_legs_offset", "10", FCVAR_ARCHIVE);
 		CVAR_CREATE("cl_legs_body", "1", FCVAR_ARCHIVE);
+		CVAR_CREATE("cl_legs_kick", "1", FCVAR_ARCHIVE);
 	}
 
 	if (!g_iXash || !IEngineStudio.IsHardware() || !m_pCvarShadows)
@@ -2220,7 +2317,25 @@ void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 	if (CL_IsThirdPerson() || g_iUser1)
 		return;
 
-	const bool wantLegs = pLegs->value > 0.0f;
+	// KICK: while the kick skill plays the legs are drawn even with cl_legs 0, and the body is
+	// not moved back (cl_legs_offset counts as 0) so the kick is seen best; afterwards it goes
+	// back to the settings by itself (the cvars are never changed). cl_legs_kick 0 = off
+	static cvar_t *pLegsKick = NULL;
+
+	if (!pLegsKick)
+		pLegsKick = gEngfuncs.pfnGetCvarPointer("cl_legs_kick");
+
+	s_legsKickW = 0.0f;
+
+	if (!pLegsKick || pLegsKick->value > 0.0f)
+	{
+		const int li = Emote_LocalIndex();
+
+		if (li >= 1 && li <= MAX_CLIENTS && s_emo[li].active && Emote_NameEq(s_emo[li].name, "kick"))
+			s_legsKickW = Emote_Weight(s_emo[li], Emote_Now(), NULL);
+	}
+
+	const bool wantLegs = pLegs->value > 0.0f || s_legsKickW > 0.0f;
 	const bool wantShadow = m_pCvarShadows->value >= 2.0f;
 
 	if (!wantLegs && !wantShadow)
@@ -2321,7 +2436,7 @@ void CGameStudioModelRenderer::StudioDrawLegs(entity_state_t *pplayer, cl_entity
 
 	// body moved back along the view direction so the thighs are not in the camera
 	const float yaw = lp->angles[1] * (M_PI / 180.0f);
-	const float back = pOfs ? pOfs->value : 8.0f;
+	const float back = (pOfs ? pOfs->value : 8.0f) * (1.0f - s_legsKickW); // KICK: 0 while kicking
 	const Vector shift = Vector(-cos(yaw) * back, -sin(yaw) * back, 0.0f);
 
 	static Vector world[4096];
@@ -2532,6 +2647,34 @@ int R_StudioDrawPlayer(int flags, entity_state_t *pplayer)
 
 int R_StudioDrawModel(int flags)
 {
+	// SHOVE: the weapon in first person swings out
+	cl_entity_t *e = IEngineStudio.GetCurrentEntity();
+	float sf, sr, su, sa[3];
+
+	if (e && e == gEngfuncs.GetViewModel() && Shove_ViewOffset(&sf, &sr, &su, sa))
+	{
+		vec3_t saveOrg, saveAng, saveCurAng, fwd, right, up;
+
+		VectorCopy(e->origin, saveOrg);
+		VectorCopy(e->angles, saveAng);
+		VectorCopy(e->curstate.angles, saveCurAng);
+		gEngfuncs.pfnAngleVectors(e->curstate.angles, fwd, right, up);
+
+		for (int i = 0; i < 3; i++)
+		{
+			e->origin[i] += fwd[i] * sf + right[i] * sr + up[i] * su;
+			e->angles[i] += sa[i];
+			e->curstate.angles[i] += sa[i];
+		}
+
+		int ret = g_StudioRenderer.StudioDrawModel(flags);
+
+		VectorCopy(saveOrg, e->origin);
+		VectorCopy(saveAng, e->angles);
+		VectorCopy(saveCurAng, e->curstate.angles);
+		return ret;
+	}
+
 	return g_StudioRenderer.StudioDrawModel(flags);
 }
 // The simple drawing interface we'll pass back to the engine
