@@ -772,10 +772,20 @@ void CGameStudioModelRenderer::RestorePlayerState(entity_state_t *pplayer)
 	ent->latched = st->lv;
 }
 
+cl_entity_t *Portal2_SelfEntity(void); // PORTAL2 (portal2.cpp)
+
 int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplayer)
 {
 	int iret = 0;
 	bool isLocalPlayer = false;
+
+	// PORTAL2: the copy of the local player (view through a wall portal) is drawn as the local
+	// player itself, exactly like in third person (slide / kick / emotes / giant included)
+	cl_entity_t *p2self = Portal2_SelfEntity();
+	const bool p2 = p2self && !m_pForcedEntity && IEngineStudio.GetCurrentEntity() == p2self;
+
+	if (p2)
+		m_pForcedEntity = gEngfuncs.GetLocalPlayer();
 
 	m_pplayer = pplayer;
 
@@ -815,6 +825,9 @@ int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplaye
 	}
 
 	m_pplayer = NULL;
+
+	if (p2)
+		m_pForcedEntity = NULL; // PORTAL2
 
 	return iret;
 }
@@ -1605,6 +1618,7 @@ void Portal_Frame(void);
 void Portal_ViewModelAlpha(cl_entity_t *e);
 void Portal2_Init(void); // PORTAL2 (portal2.cpp)
 bool Portal2_InPass(void);
+cl_entity_t *Portal2_SelfEntity(void);
 
 void Emote_Init(void)
 {
@@ -2691,6 +2705,28 @@ int R_StudioDrawModel(int flags)
 
 	if (e && e == gEngfuncs.GetViewModel() && Portal2_InPass())
 		return 0; // PORTAL2: no weapon in the hands in the view through a gate
+
+	if (e && e == Portal2_SelfEntity())
+	{
+		// PORTAL2: copy of the local player (first person), drawn like in third person but only
+		// in the view through a wall portal
+		if (!Portal2_InPass() || e->index < 1)
+			return 0;
+
+		entity_state_t *st = IEngineStudio.GetPlayerState(e->index - 1);
+
+		if (!st)
+			return 0;
+
+		entity_state_t state = *st;
+		state.number = e->index;
+		state.effects &= EF_NODRAW;
+
+		e->player = 1; // drawn as a player (gait, weapon), never seen by the engine as one
+		const int ret = R_StudioDrawPlayer(flags & STUDIO_RENDER, &state);
+		e->player = 0;
+		return ret;
+	}
 
 	Portal_ViewModelAlpha(e); // PORTAL: weapon in the hands see-through while the skill is active
 

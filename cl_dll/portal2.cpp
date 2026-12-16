@@ -26,6 +26,7 @@
 #include "triangleapi.h"
 #include "render_api.h"
 #include "parsemsg.h"
+#include "entity_types.h"
 
 #include <math.h>
 #include <string.h>
@@ -121,20 +122,30 @@ static int MsgFunc_Portal2(const char *pszName, int iSize, void *pbuf)
 		g.o[0] = reader.ReadCoord();
 		g.o[1] = reader.ReadCoord();
 		g.o[2] = reader.ReadCoord();
-		g.f[0] = reader.ReadShort() / 10000.0f;
-		g.f[1] = reader.ReadShort() / 10000.0f;
-		g.f[2] = 0.0f;
+		// out of the surface and the gate's up: walls, floors and ceilings
+		for (int k = 0; k < 3; k++)
+			g.f[k] = reader.ReadShort() / 10000.0f;
+
+		for (int k = 0; k < 3; k++)
+			g.u[k] = reader.ReadShort() / 10000.0f;
+
 		g.hw = reader.ReadShort();
 		g.hh = reader.ReadShort();
 
-		float len = sqrtf(g.f[0] * g.f[0] + g.f[1] * g.f[1]);
+		float len = sqrtf(g.f[0] * g.f[0] + g.f[1] * g.f[1] + g.f[2] * g.f[2]);
 
-		if (len < 0.01f) { g.f[0] = 1.0f; g.f[1] = 0.0f; len = 1.0f; }
+		if (len < 0.01f) { g.f[0] = 1.0f; g.f[1] = 0.0f; g.f[2] = 0.0f; len = 1.0f; }
 
-		g.f[0] /= len;
-		g.f[1] /= len;
-		g.u[0] = 0.0f; g.u[1] = 0.0f; g.u[2] = 1.0f;
-		// r = u x f (same as the server)
+		for (int k = 0; k < 3; k++)
+			g.f[k] /= len;
+
+		len = sqrtf(g.u[0] * g.u[0] + g.u[1] * g.u[1] + g.u[2] * g.u[2]);
+
+		if (len < 0.01f) { g.u[0] = 0.0f; g.u[1] = 0.0f; g.u[2] = 1.0f; len = 1.0f; }
+
+		for (int k = 0; k < 3; k++)
+			g.u[k] /= len;
+
 		g.r[0] = g.u[1] * g.f[2] - g.u[2] * g.f[1];
 		g.r[1] = g.u[2] * g.f[0] - g.u[0] * g.f[2];
 		g.r[2] = g.u[0] * g.f[1] - g.u[1] * g.f[0];
@@ -148,7 +159,39 @@ static void Cmd_Portal2(void)
 	gEngfuncs.pfnServerCmd("portal2_sv");
 }
 
-static cvar_t *cl_portal2_view, *cl_portal2_res, *cl_portal2_maxviews, *cl_portal2_novis;
+static cvar_t *cl_portal2_view, *cl_portal2_res, *cl_portal2_maxviews, *cl_portal2_novis, *cl_portal2_self;
+
+// a copy of the local player: in first person the engine leaves the local player out of the
+// frame, this copy puts it back (GameStudioModelRenderer.cpp draws it only in the views through
+// a gate, like the engine draws it in third person)
+static cl_entity_t s_self;
+static bool s_selfOn = false;
+
+cl_entity_t *Portal2_SelfEntity(void)
+{
+	return s_selfOn ? &s_self : NULL;
+}
+
+static void AddSelf(void)
+{
+	if (!cl_portal2_self || cl_portal2_self->value <= 0.0f || CL_IsThirdPerson() || g_iUser1)
+		return;
+
+	cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
+
+	if (!lp || !lp->model || lp->index <= 0)
+		return;
+
+	if (gHUD.m_Health.m_iHealth <= 0 || (lp->curstate.effects & EF_NODRAW))
+		return;
+
+	s_self = *lp;
+	s_self.player = 0;                     // else the engine skips it (local player, first person)
+	s_self.curstate.effects &= EF_NODRAW;  // no second muzzle flash / lights
+
+	s_selfOn = true;
+	gEngfuncs.CL_CreateVisibleEntity(ET_NORMAL, &s_self);
+}
 
 void Portal2_Init(void)
 {
@@ -163,6 +206,7 @@ void Portal2_Init(void)
 	cl_portal2_res = gEngfuncs.pfnRegisterVariable("cl_portal2_res", "0.5", FCVAR_ARCHIVE);
 	cl_portal2_maxviews = gEngfuncs.pfnRegisterVariable("cl_portal2_maxviews", "2", FCVAR_ARCHIVE);
 	cl_portal2_novis = gEngfuncs.pfnRegisterVariable("cl_portal2_novis", "1", FCVAR_ARCHIVE);
+	cl_portal2_self = gEngfuncs.pfnRegisterVariable("cl_portal2_self", "1", FCVAR_ARCHIVE);
 
 	gEngfuncs.pfnAddCommand("portal2", Cmd_Portal2);
 	gEngfuncs.pfnAddCommand("bancong", Cmd_Portal2);
@@ -379,6 +423,7 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 		s_jobIdx = -1;
 		s_jobCount = 0;
 		s_frame++;
+		s_selfOn = false;
 
 		V_CalcRefdef_Base(pp);
 
@@ -438,6 +483,8 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 
 		if (!s_jobCount)
 			return;
+
+		AddSelf();
 
 		if (cl_portal2_novis && cl_portal2_novis->value != 0.0f)
 		{
@@ -674,6 +721,11 @@ void Portal2_DrawGates(void)
 			const p2_gate_t &g = s_gate[o][w];
 
 			if (!g.on)
+				continue;
+
+			// the gate this extra view looks out of: the camera is right behind it, its fill
+			// and frame would cover the whole picture (blue / orange tint)
+			if (!mainView && o == s_job[s_jobIdx].owner && w == 1 - s_job[s_jobIdx].gate)
 				continue;
 
 			bool drawn = false;
