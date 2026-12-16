@@ -10,14 +10,15 @@
 #               The pair stays mp_portal2_life seconds (60), the skill can be used again
 #               after mp_portal2_cooldown seconds (10); using it again removes the old pair
 #               and shoots a new blue gate.
-#   Only walls (not floors / ceilings) of the map itself, the whole gate must fit on the wall.
+#   Walls, floors and ceilings of the map itself (no slopes), the whole gate must fit on it.
+#   A floor gate swallows whoever stands on / falls into it, a ceiling gate whoever jumps into it.
 #   A blue gate without an orange one disappears after mp_portal2_life seconds too.
 #   Gates are removed at the start of each round.
 #
 # The gates are drawn by the client (cl_dll/portal2.cpp: each gate shows the view out of the
 # other one). The server sends the user message "Portal2" to everybody:
-#   byte owner, byte gate (0 blue, 1 orange), byte on, [coord x y z, short nx*10000,
-#   short ny*10000, short half width, short half height]
+#   byte owner, byte gate (0 blue, 1 orange), byte on, [coord x y z, short n xyz*10000,
+#   short up xyz*10000, short half width, short half height]
 #
 # Cvars: mp_portal2 1, mp_portal2_cooldown 10, mp_portal2_life 60, mp_portal2_w 56,
 #        mp_portal2_h 96, mp_portal2_range 4096
@@ -80,6 +81,7 @@ extern cvar_t portal2_life;
 extern cvar_t portal2_w;
 extern cvar_t portal2_h;
 extern cvar_t portal2_range;
+extern cvar_t portal2_bullets;
 
 struct portal2_gate_t
 {
@@ -130,6 +132,10 @@ static void Portal2_WriteGate(int owner, int which)
 		WRITE_COORD(g.o.z);
 		WRITE_SHORT(int(g.f.x * 10000.0f));
 		WRITE_SHORT(int(g.f.y * 10000.0f));
+		WRITE_SHORT(int(g.f.z * 10000.0f));
+		WRITE_SHORT(int(g.u.x * 10000.0f));
+		WRITE_SHORT(int(g.u.y * 10000.0f));
+		WRITE_SHORT(int(g.u.z * 10000.0f));
 		WRITE_SHORT(int(g.hw));
 		WRITE_SHORT(int(g.hh));
 	}
@@ -251,15 +257,32 @@ static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, 
 		return false;
 
 	Vector f = tr.vecPlaneNormal;
+	Vector u;
+	bool wall = true;
 
-	if (fabs(f.z) > 0.25f)
-		return false; // floors, ceilings, slopes: no
+	if (fabs(f.z) <= 0.25f)
+	{
+		// wall: stands upright
+		f.z = 0.0f;
+		f = f.Normalize();
+		u = Vector(0, 0, 1);
+	}
+	else if (fabs(f.z) >= 0.9f)
+	{
+		// floor / ceiling: lies flat, its "up" points the way the shooter looks
+		wall = false;
+		f = Vector(0, 0, (f.z > 0.0f) ? 1.0f : -1.0f);
+		u = Vector(gpGlobals->v_forward.x, gpGlobals->v_forward.y, 0.0f);
 
-	f.z = 0.0f;
-	f = f.Normalize();
+		if (u.Length() < 0.01f)
+			u = Vector(cos(pPlayer->pev->v_angle.y * 0.0174533f), sin(pPlayer->pev->v_angle.y * 0.0174533f), 0.0f);
 
-	const Vector u(0, 0, 1);
-	const Vector r = CrossProduct(u, f); // along the wall
+		u = u.Normalize();
+	}
+	else
+		return false; // slopes: no
+
+	const Vector r = CrossProduct(u, f); // along the surface (right, seen from the front)
 
 	const float hw = Portal2_Cv(portal2_w, 56.0f, 36.0f, 256.0f) * 0.5f;
 	const float hh = Portal2_Cv(portal2_h, 96.0f, 76.0f, 256.0f) * 0.5f;
@@ -268,9 +291,13 @@ static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, 
 
 	// stand on the floor when it is close, so you can walk in
 	TraceResult trf;
-	UTIL_TraceLine(c + f * 20.0f, c + f * 20.0f - Vector(0, 0, hh * 2.0f + 64.0f), ignore_monsters, pPlayer->edict(), &trf);
+	trf.flFraction = 1.0f;
+	trf.fStartSolid = 0;
 
-	if (trf.flFraction < 1.0f && !trf.fStartSolid)
+	if (wall)
+		UTIL_TraceLine(c + f * 20.0f, c + f * 20.0f - Vector(0, 0, hh * 2.0f + 64.0f), ignore_monsters, pPlayer->edict(), &trf);
+
+	if (wall && trf.flFraction < 1.0f && !trf.fStartSolid)
 	{
 		float floorZ = trf.vecEndPos.z;
 
@@ -388,7 +415,7 @@ static void Portal2_Command(CBasePlayer *pPlayer)
 	if (!Portal2_Place(pPlayer, which, gate, hit))
 	{
 		Portal2_Beam(pPlayer, hit, which);
-		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, "Portal gun: not here (flat wall only)\n");
+		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, "Portal gun: not here (flat wall, floor or ceiling only)\n");
 		return;
 	}
 
@@ -419,38 +446,131 @@ static Vector Portal2_MapDir(const portal2_gate_t &X, const portal2_gate_t &Y, c
 	return Y.f * (-a) + Y.r * (-b) + Y.u * c;
 }
 
+// bullets (CBaseEntity::FireBullets3): a shot that hits the wall inside a gate of a pair goes on
+// out of the other gate (same turn as for players). true = src/end/dir/dist changed, trace again
+bool Portal2_BulletWarp(Vector &src, Vector &end, Vector &dir, float &dist, TraceResult *tr, int &hops)
+{
+	if (portal2_allow.value <= 0.0f || portal2_bullets.value <= 0.0f || hops >= 4)
+		return false;
+
+	if (tr->flFraction >= 1.0f || !tr->pHit || ENTINDEX(tr->pHit) != 0)
+		return false; // only the map itself carries gates
+
+	const Vector p = tr->vecEndPos;
+
+	for (int o = 1; o <= MAX_CLIENTS; o++)
+	{
+		const portal2_owner_t &po = g_p2[o];
+
+		if (!po.g[0].on || !po.g[1].on)
+			continue;
+
+		for (int w = 0; w < 2; w++)
+		{
+			const portal2_gate_t &X = po.g[w];
+			const portal2_gate_t &Y = po.g[1 - w];
+
+			if (DotProduct(dir, X.f) >= 0.0f)
+				continue; // must go into the wall
+
+			const Vector d = p - X.o;
+
+			if (fabs(DotProduct(d, X.f)) > 3.0f || fabs(DotProduct(d, X.r)) > X.hw || fabs(DotProduct(d, X.u)) > X.hh)
+				continue;
+
+			const float a = DotProduct(d, X.f), b = DotProduct(d, X.r), c = DotProduct(d, X.u);
+			const Vector out = Y.o + Y.f * (-a) + Y.r * (-b) + Y.u * c;
+			const Vector nd = Portal2_MapDir(X, Y, dir).Normalize();
+			const float left = dist * (1.0f - tr->flFraction);
+
+			src = out + Y.f * 2.0f + nd * 1.0f;
+			dir = nd;
+			dist = left;
+			end = src + dir * left;
+			hops++;
+
+			// a tracer out of the exit gate, so everybody sees the shot come out
+			MESSAGE_BEGIN(MSG_PVS, SVC_TEMPENTITY, src);
+				WRITE_BYTE(TE_TRACER);
+				WRITE_COORD(src.x);
+				WRITE_COORD(src.y);
+				WRITE_COORD(src.z);
+				WRITE_COORD(src.x + dir.x * 512.0f);
+				WRITE_COORD(src.y + dir.y * 512.0f);
+				WRITE_COORD(src.z + dir.z * 512.0f);
+			MESSAGE_END();
+
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// how far the player's box reaches from its origin towards the surface of gate g
+static float Portal2_BoxExt(CBasePlayer *p, const portal2_gate_t &g)
+{
+	return 16.0f * (fabs(g.f.x) + fabs(g.f.y)) + ((g.f.z > 0.0f) ? -p->pev->mins.z * g.f.z : p->pev->maxs.z * -g.f.z);
+}
+
 static bool Portal2_TryTeleport(CBasePlayer *p, const portal2_gate_t &X, const portal2_gate_t &Y)
 {
 	const Vector d = p->pev->origin - X.o;
 	const float a = DotProduct(d, X.f);
-	const float b = DotProduct(d, X.r);
-	const float c = DotProduct(d, X.u);
+	float b = DotProduct(d, X.r);
+	float c = DotProduct(d, X.u);
+	const bool wallX = fabs(X.f.z) < 0.5f, wallY = fabs(Y.f.z) < 0.5f;
 
-	// how far the box sticks out towards the wall
-	const float ext = 16.0f * (fabs(X.f.x) + fabs(X.f.y));
+	// how far the box sticks out towards the surface
+	const float ext = Portal2_BoxExt(p, X);
 
 	if (a > ext + 2.0f || a < -8.0f)
 		return false;
 
-	if (fabs(b) > X.hw - 8.0f)
-		return false;
-
-	const float zmin = c + p->pev->mins.z, zmax = c + p->pev->maxs.z;
-
-	if (zmin < -X.hh - 6.0f || zmax > X.hh + 6.0f)
-		return false;
-
-	// moving into the wall, or pushing towards it
 	Vector fwd;
 	UTIL_MakeVectorsPrivate(p->pev->v_angle, fwd, nullptr, nullptr);
 
-	const bool pushing = (p->pev->button & (IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT)) != 0;
+	if (wallX)
+	{
+		if (fabs(b) > X.hw - 8.0f)
+			return false;
 
-	if (DotProduct(p->pev->velocity, X.f) > -1.0f && !(pushing && DotProduct(fwd, X.f) < -0.2f))
-		return false;
+		const float zmin = c + p->pev->mins.z, zmax = c + p->pev->maxs.z;
+
+		if (zmin < -X.hh - 6.0f || zmax > X.hh + 6.0f)
+			return false;
+
+		// moving into the wall, or pushing towards it
+		const bool pushing = (p->pev->button & (IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT)) != 0;
+
+		if (DotProduct(p->pev->velocity, X.f) > -1.0f && !(pushing && DotProduct(fwd, X.f) < -0.2f))
+			return false;
+	}
+	else
+	{
+		// floor / ceiling: the middle of the player over the gate
+		if (fabs(b) > X.hw - 4.0f || fabs(c) > X.hh - 4.0f)
+			return false;
+
+		// floor: standing on it or falling in. ceiling: jumping into it
+		if (DotProduct(p->pev->velocity, X.f) > ((X.f.z > 0.0f) ? 1.0f : -1.0f))
+			return false;
+	}
+
+	// keep the box inside the other gate
+	if (wallY)
+	{
+		b = Q_max(-Y.hw + 16.0f, Q_min(Y.hw - 16.0f, b));
+		c = Q_max(-Y.hh - p->pev->mins.z + 1.0f, Q_min(Y.hh - p->pev->maxs.z - 1.0f, c));
+	}
+	else
+	{
+		b = Q_max(-Y.hw + 16.0f, Q_min(Y.hw - 16.0f, b));
+		c = Q_max(-Y.hh + 16.0f, Q_min(Y.hh - 16.0f, c));
+	}
 
 	// out of the other gate
-	const float extY = 16.0f * (fabs(Y.f.x) + fabs(Y.f.y));
+	const float extY = Portal2_BoxExt(p, Y);
 	Vector out = Y.o + Y.f * (extY + 4.0f) + Y.r * (-b) + Y.u * c;
 
 	TraceResult tr;
@@ -469,12 +589,20 @@ static bool Portal2_TryTeleport(CBasePlayer *p, const portal2_gate_t &X, const p
 
 	Vector vel = Portal2_MapDir(X, Y, p->pev->velocity);
 
-	if (DotProduct(vel, Y.f) < 120.0f)
-		vel = vel + Y.f * (120.0f - DotProduct(vel, Y.f));
+	// at least this fast out of the gate (out of a floor gate: enough to jump out of it)
+	const float minOut = (Y.f.z > 0.5f) ? 260.0f : 120.0f;
+
+	if (DotProduct(vel, Y.f) < minOut)
+		vel = vel + Y.f * (minOut - DotProduct(vel, Y.f));
 
 	Vector newFwd = Portal2_MapDir(X, Y, fwd);
 	Vector ang = UTIL_VecToAngles(newFwd);
 	ang.x = -ang.x; // v_angle pitch
+
+	if (ang.x > 180.0f) ang.x -= 360.0f;
+	if (ang.x < -180.0f) ang.x += 360.0f;
+
+	ang.x = Q_max(-85.0f, Q_min(85.0f, ang.x));
 
 	UTIL_SetOrigin(p->pev, out);
 	p->pev->velocity = vel;
@@ -617,7 +745,8 @@ if s is not None:
               ('portal2_life', 'mp_portal2_life', '60', 'seconds the gates stay'),
               ('portal2_w', 'mp_portal2_w', '56', 'gate width'),
               ('portal2_h', 'mp_portal2_h', '96', 'gate height'),
-              ('portal2_range', 'mp_portal2_range', '4096', 'how far the gun shoots')]
+              ('portal2_range', 'mp_portal2_range', '4096', 'how far the gun shoots'),
+              ('portal2_bullets', 'mp_portal2_bullets', '1', '1 = bullets go through the gates')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
         reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
@@ -634,6 +763,28 @@ if s is not None:
         s = s[:m.start()] + 'void Portal2_Think(CBasePlayer *pPlayer); // %s\n\n' % MARK + s[m.start():m.end()] + '\tPortal2_Think(this); // %s\n' % MARK + s[m.end():]
         write(p, s)
         print('patched (Portal2_Think): dlls/player.cpp')
+
+p = path('dlls', 'cbase.cpp')
+s = begin(p)
+if s is not None:
+    m = re.search(r'\nVectorRef\s+CBaseEntity::__API_HOOK\(FireBullets3\)\(', s)
+    m2 = re.search(r'(\n([ \t]*)UTIL_TraceLine\(vecSrc,\s*vecEnd,\s*dont_ignore_monsters,\s*ENT\(pev\),\s*&tr\)\s*;[^\n]*\n)', s[m.end():] if m else '')
+    if not m or not m2:
+        fail('cbase.cpp: FireBullets3 / its UTIL_TraceLine not found')
+    else:
+        at = m.end() + m2.end()
+        ind = m2.group(2)
+        s = (s[:m.start()] +
+             '\nbool Portal2_BulletWarp(Vector &src, Vector &end, Vector &dir, float &dist, TraceResult *tr, int &hops); // %s\n' % MARK +
+             s[m.start():at] +
+             '%sif (Portal2_BulletWarp(vecSrc, vecEnd, vecDir, flDistance, &tr, iPortal2Hops)) // %s: through a wall portal\n%s\tcontinue;\n' % (ind, MARK, ind) +
+             s[at:])
+        # the hop counter, next to the other locals
+        s = re.sub(r'(\n([ \t]*)int iStartPenetration = iPenetration;\n)', lambda mm: mm.group(1) + '%sint iPortal2Hops = 0; // %s\n' % (mm.group(2), MARK), s, count=1)
+        if 'iPortal2Hops = 0' not in s:
+            fail('cbase.cpp: iStartPenetration not found')
+        write(p, s)
+        print('patched (bullets through gates): dlls/cbase.cpp')
 
 if FAILED:
     print('portal2 patch FAILED:', len(FAILED), 'error(s)')
