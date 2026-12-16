@@ -1,7 +1,7 @@
 # Builds for Android arm64, with the patches:
 #   libmenu_android_arm64.so   (menu, mainui_patch)
 #   libclient_android_arm64.so (client)
-#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal)
+#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2)
 # Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
 name: Build libmenu + libclient + libcs arm64
 on:
@@ -98,6 +98,14 @@ jobs:
             python3 regamedll_patch/patch_portal.py 3rdparty/ReGameDLL_CS
           else
             echo "No regamedll_patch/patch_portal.py, server without teleport gates"
+          fi
+
+      - name: Apply ReGameDLL patches (wall portals, skill 2)
+        run: |
+          if [ -f regamedll_patch/patch_portal2.py ]; then
+            python3 regamedll_patch/patch_portal2.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_portal2.py, server without wall portals"
           fi
 
       - name: Configure (client + menu + server)
