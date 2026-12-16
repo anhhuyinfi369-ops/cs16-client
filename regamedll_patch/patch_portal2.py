@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # [portal2] Skill 2: Portal-style gates shot onto walls (server, ReGameDLL).
 #
-# Client command "portal2_sv" (client commands portal2 / bancong, touch button touch/portal2):
-#   1st press : shoots the BLUE gate onto the wall you aim at (a rectangle, mp_portal2_w x
+# Client command "portal2_sv" (client commands portal2 / bancong, touch button touch/portal2)
+# takes the portal gun out / puts it away (models/v_portal.mdl, p_portal.mdl, sound/weapons/
+# portal-1/2.wav when present). While it is out the weapon cannot fire and ATTACK shoots:
+#   1st shot  : shoots the BLUE gate onto the wall you aim at (a rectangle, mp_portal2_w x
 #               mp_portal2_h units, stands on the floor when the floor is close)
-#   2nd press : shoots the ORANGE gate. Now the pair works:
+#   2nd shot  : shoots the ORANGE gate. Now the pair works:
 #               walk into one gate -> you come out of the other one, view and speed turned
 #               the same way (like the game Portal). Players and bots, any team.
 #               The pair stays mp_portal2_life seconds (60), the skill can be used again
@@ -74,6 +76,14 @@ def begin(p):
 CODE = r'''
 // %(M)s ---- skill 2: Portal-style gates on walls --------------------------------------------
 int gmsgPortal2 = 0;
+int gmsgPortal2Gun = 0;
+
+// portal gun (not a weapon): "portal2_sv" takes it out / puts it away. While it is out the weapon
+// cannot fire, attack (or attack2) shoots the gates. The client draws models/v_portal.mdl.
+#define PORTAL2_GUN_P    "models/p_portal.mdl"
+#define PORTAL2_GUN_V    "models/v_portal.mdl"
+#define PORTAL2_GUN_SND1 "weapons/portal-1.wav"
+#define PORTAL2_GUN_SND2 "weapons/portal-2.wav"
 
 extern cvar_t portal2_allow;
 extern cvar_t portal2_cooldown;
@@ -105,6 +115,9 @@ static float g_p2LastTp[MAX_CLIENTS + 1];   // last teleport of a player
 static float g_p2PutTime[MAX_CLIENTS + 1];  // connected at
 static bool g_p2Synced[MAX_CLIENTS + 1];    // got the gates that existed when he joined
 static float g_p2GlobalTime = -1.0f;
+static bool g_p2Gun[MAX_CLIENTS + 1];           // the portal gun is out
+static string_t g_p2GunSavedP[MAX_CLIENTS + 1]; // the weapon's p_ model
+static bool g_p2HasP = false, g_p2Snd1 = false, g_p2Snd2 = false;
 
 static float Portal2_Cv(cvar_t &cv, float def, float lo, float hi)
 {
@@ -171,6 +184,29 @@ static void Portal2_RemovePair(int owner)
 	po.next = 0;
 }
 
+static bool Portal2_FileExists(const char *name)
+{
+	int len = 0;
+	byte *data = LOAD_FILE_FOR_ME((char *)name, &len);
+
+	if (!data)
+		return false;
+
+	FREE_FILE(data);
+	return len > 0;
+}
+
+// to the gun's owner: 0 put away, 1 out, 2 shot blue, 3 shot orange
+static void Portal2_GunSend(CBasePlayer *pPlayer, int what)
+{
+	if (!gmsgPortal2Gun || !pPlayer || pPlayer->IsBot())
+		return;
+
+	MESSAGE_BEGIN(MSG_ONE, gmsgPortal2Gun, nullptr, pPlayer->pev);
+	WRITE_BYTE(what);
+	MESSAGE_END();
+}
+
 void Portal2_Precache()
 {
 	// new map: forget the gates of the last map
@@ -187,6 +223,27 @@ void Portal2_Precache()
 
 	PRECACHE_SOUND("debris/beamstart1.wav");
 	PRECACHE_SOUND("debris/beamstart2.wav");
+
+	// the portal gun files, when they are there
+	for (int i = 0; i <= MAX_CLIENTS; i++)
+	{
+		g_p2Gun[i] = false;
+		g_p2GunSavedP[i] = 0;
+	}
+
+	if (Portal2_FileExists(PORTAL2_GUN_V))
+		PRECACHE_MODEL((char *)PORTAL2_GUN_V);
+
+	g_p2HasP = Portal2_FileExists(PORTAL2_GUN_P);
+
+	if (g_p2HasP)
+		PRECACHE_MODEL((char *)PORTAL2_GUN_P);
+
+	g_p2Snd1 = Portal2_FileExists("sound/" PORTAL2_GUN_SND1);
+	g_p2Snd2 = Portal2_FileExists("sound/" PORTAL2_GUN_SND2);
+
+	if (g_p2Snd1) PRECACHE_SOUND((char *)PORTAL2_GUN_SND1);
+	if (g_p2Snd2) PRECACHE_SOUND((char *)PORTAL2_GUN_SND2);
 }
 
 static void Portal2_Reset(edict_t *pEntity)
@@ -200,6 +257,8 @@ static void Portal2_Reset(edict_t *pEntity)
 	g_p2PutTime[idx] = gpGlobals->time;
 	g_p2Synced[idx] = false;
 	g_p2[idx].nextUse = 0.0f;
+	g_p2Gun[idx] = false;
+	g_p2GunSavedP[idx] = 0;
 }
 
 static bool Portal2_IsWorld(edict_t *pHit)
@@ -367,7 +426,7 @@ static void Portal2_Beam(CBasePlayer *pPlayer, const Vector &to, int which)
 	MESSAGE_END();
 }
 
-static void Portal2_Command(CBasePlayer *pPlayer)
+static void Portal2_Shoot(CBasePlayer *pPlayer)
 {
 	if (portal2_allow.value == 0.0f)
 	{
@@ -412,9 +471,12 @@ static void Portal2_Command(CBasePlayer *pPlayer)
 	portal2_gate_t gate;
 	Vector hit;
 
+	Portal2_GunSend(pPlayer, which ? 3 : 2);
+
 	if (!Portal2_Place(pPlayer, which, gate, hit))
 	{
 		Portal2_Beam(pPlayer, hit, which);
+		EMIT_SOUND(pPlayer->edict(), CHAN_WEAPON, which ? (g_p2Snd2 ? PORTAL2_GUN_SND2 : "debris/beamstart1.wav") : (g_p2Snd1 ? PORTAL2_GUN_SND1 : "debris/beamstart1.wav"), 0.6f, ATTN_NORM);
 		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, "Portal gun: not here (flat wall, floor or ceiling only)\n");
 		return;
 	}
@@ -436,7 +498,94 @@ static void Portal2_Command(CBasePlayer *pPlayer)
 		po.nextUse = gpGlobals->time + ((portal2_cooldown.value > 0.0f) ? portal2_cooldown.value : 0.0f);
 	}
 
-	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, "debris/beamstart1.wav", 0.8f, ATTN_NORM);
+	EMIT_SOUND(pPlayer->edict(), CHAN_WEAPON, which ? (g_p2Snd2 ? PORTAL2_GUN_SND2 : "debris/beamstart1.wav") : (g_p2Snd1 ? PORTAL2_GUN_SND1 : "debris/beamstart1.wav"), 0.8f, ATTN_NORM);
+}
+
+static bool Portal2_CanUse(CBasePlayer *pPlayer)
+{
+	if (portal2_allow.value == 0.0f)
+		return false;
+
+	if (!pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO)
+		return false;
+
+	return pPlayer->m_iTeam == TERRORIST || pPlayer->m_iTeam == CT;
+}
+
+static void Portal2_GunSet(CBasePlayer *pPlayer, bool on)
+{
+	const int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS || g_p2Gun[idx] == on)
+		return;
+
+	g_p2Gun[idx] = on;
+	Portal2_GunSend(pPlayer, on ? 1 : 0);
+
+	if (on)
+	{
+		g_p2GunSavedP[idx] = pPlayer->pev->weaponmodel;
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
+	}
+	else
+	{
+		// the weapon back in the hands of the player model
+		if (g_p2HasP && pPlayer->pev->weaponmodel == MAKE_STRING(PORTAL2_GUN_P))
+			pPlayer->pev->weaponmodel = g_p2GunSavedP[idx];
+
+		g_p2GunSavedP[idx] = 0;
+
+		if (pPlayer->IsAlive())
+			pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.3f;
+	}
+}
+
+// client command portal2_sv: the portal gun out / away
+static void Portal2_Command(CBasePlayer *pPlayer)
+{
+	const int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+
+	if (portal2_allow.value == 0.0f)
+	{
+		ClientPrint(pPlayer->pev, HUD_PRINTCONSOLE, "Portal gun is disabled on this server (mp_portal2 0)\n");
+		return;
+	}
+
+	if (!g_p2Gun[idx] && !Portal2_CanUse(pPlayer))
+		return;
+
+	Portal2_GunSet(pPlayer, !g_p2Gun[idx]);
+}
+
+// every frame while the gun is out
+static void Portal2_GunThink(CBasePlayer *pPlayer)
+{
+	const int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS || !g_p2Gun[idx])
+		return;
+
+	if (!Portal2_CanUse(pPlayer))
+	{
+		Portal2_GunSet(pPlayer, false);
+		return;
+	}
+
+	// the weapon does not fire
+	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.3f;
+
+	// the gun in the hands of the player model (a weapon switch puts its own back)
+	if (g_p2HasP && pPlayer->pev->weaponmodel != MAKE_STRING(PORTAL2_GUN_P))
+	{
+		g_p2GunSavedP[idx] = pPlayer->pev->weaponmodel;
+		pPlayer->pev->weaponmodel = MAKE_STRING(PORTAL2_GUN_P);
+	}
+
+	if (pPlayer->m_afButtonPressed & (IN_ATTACK | IN_ATTACK2))
+		Portal2_Shoot(pPlayer);
 }
 
 // a direction through the gates: X frame -> Y frame, turned around
@@ -687,6 +836,8 @@ void Portal2_Think(CBasePlayer *pPlayer)
 		g_p2GlobalTime = gpGlobals->time;
 		Portal2_GlobalThink();
 	}
+
+	Portal2_GunThink(pPlayer);
 }
 '''
 
@@ -703,7 +854,7 @@ if s is not None:
         if not m:
             fail('client.cpp: REG_USER_MSG("ItemStatus") not found')
         else:
-            s = s[:m.end()] + '%sgmsgPortal2 = REG_USER_MSG("Portal2", -1); // %s\n' % (m.group(1), MARK) + s[m.end():]
+            s = s[:m.end()] + '%sgmsgPortal2 = REG_USER_MSG("Portal2", -1); // %s\n%sgmsgPortal2Gun = REG_USER_MSG("Portal2Gun", 1); // %s\n' % (m.group(1), MARK, m.group(1), MARK) + s[m.end():]
 
         m = re.search(r'void\s+EXT_FUNC\s+InternalCommand\s*\(\s*edict_t\s*\*\s*pEntity\s*,\s*const\s+char\s*\*\s*pcmd\s*,\s*const\s+char\s*\*\s*parg1\s*\)\s*\{.*?GetClassPtr<CCSPlayer>\(\(CBasePlayer\s*\*\)pev\)\s*;[^\n]*\n', s, re.S)
         if not m:
