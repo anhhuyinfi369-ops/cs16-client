@@ -27,6 +27,10 @@
 #include "render_api.h"
 #include "parsemsg.h"
 #include "entity_types.h"
+#include "studio.h"
+#include "r_studioint.h"
+
+extern engine_studio_api_t IEngineStudio;
 
 #include <math.h>
 #include <string.h>
@@ -154,6 +158,139 @@ static int MsgFunc_Portal2(const char *pszName, int iSize, void *pbuf)
 	return 1;
 }
 
+// ---- the portal gun in the hands (models/v_portal.mdl) ----------------------------------------
+// Not a weapon: the server says when it is out (user message "Portal2Gun"), the view model is
+// swapped for it at draw time (Portal2_ViewModel, GameStudioModelRenderer.cpp).
+static cvar_t *cl_portal2_gun;
+static model_t *s_gunModel = nullptr;
+static bool s_gunTried = false;
+static bool s_gunOn = false;
+static int s_gunSeq = 0;
+static float s_gunStart = 0.0f;
+static float s_gunIdleAt = -1.0f;
+static int s_gunSeqIdle = 0, s_gunSeqFire1 = 1, s_gunSeqFire2 = 2, s_gunSeqDraw = 4;
+static float s_gunLenFire1 = 0.55f, s_gunLenFire2 = 0.55f, s_gunLenDraw = 1.0f;
+static int s_gunRestoreFrames = 0;
+
+static int Gun_FindSeq(studiohdr_t *hdr, const char *name, int def, float *len)
+{
+	mstudioseqdesc_t *seq = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex);
+
+	for (int i = 0; i < hdr->numseq; i++)
+	{
+		if (!strcmp(seq[i].label, name))
+		{
+			if (len && seq[i].fps > 0.0f)
+				*len = (seq[i].numframes - 1) / seq[i].fps;
+			return i;
+		}
+	}
+
+	return (def < hdr->numseq) ? def : 0;
+}
+
+static model_t *Gun_Model(void)
+{
+	if (s_gunTried)
+		return s_gunModel;
+
+	s_gunTried = true;
+
+	// precached by the server (patch_portal2.py) when the file is there; else load it here
+	int idx = 0;
+	s_gunModel = gEngfuncs.CL_LoadModel("models/v_portal.mdl", &idx);
+
+	if (!s_gunModel)
+		s_gunModel = IEngineStudio.Mod_ForName("models/v_portal.mdl", 0);
+
+	studiohdr_t *hdr = (s_gunModel && s_gunModel->type == mod_studio) ? (studiohdr_t *)IEngineStudio.Mod_Extradata(s_gunModel) : nullptr;
+
+	if (!hdr || hdr->numseq <= 0)
+	{
+		s_gunModel = nullptr;
+		gEngfuncs.Con_DPrintf("portal2: models/v_portal.mdl not found, the weapon stays in the hands\n");
+		return nullptr;
+	}
+
+	s_gunSeqIdle = Gun_FindSeq(hdr, "idle", 0, NULL);
+	s_gunSeqFire1 = Gun_FindSeq(hdr, "fire1", 1, &s_gunLenFire1);
+	s_gunSeqFire2 = Gun_FindSeq(hdr, "fire2", 2, &s_gunLenFire2);
+	s_gunSeqDraw = Gun_FindSeq(hdr, "draw", 0, &s_gunLenDraw);
+	return s_gunModel;
+}
+
+static void Gun_Play(int seq, float len)
+{
+	s_gunSeq = seq;
+	s_gunStart = gEngfuncs.GetClientTime();
+	s_gunIdleAt = (len > 0.0f) ? s_gunStart + len : -1.0f;
+}
+
+static void Gun_Hide(void)
+{
+	if (s_gunOn)
+		s_gunRestoreFrames = 3;
+
+	s_gunOn = false;
+	s_gunIdleAt = -1.0f;
+}
+
+static int MsgFunc_Portal2Gun(const char *pszName, int iSize, void *pbuf)
+{
+	BufferReader reader(pszName, pbuf, iSize);
+	const int what = reader.ReadByte();
+
+	if (what == 0 || !cl_portal2_gun || cl_portal2_gun->value <= 0.0f || !Gun_Model())
+	{
+		Gun_Hide();
+		return 1;
+	}
+
+	if (what == 1)
+	{
+		s_gunOn = true;
+		Gun_Play(s_gunSeqDraw, s_gunLenDraw);
+	}
+	else if (s_gunOn)
+		Gun_Play(what == 3 ? s_gunSeqFire2 : s_gunSeqFire1, what == 3 ? s_gunLenFire2 : s_gunLenFire1);
+
+	return 1;
+}
+
+// GameStudioModelRenderer.cpp R_StudioDrawModel: the gun instead of the weapon
+void Portal2_ViewModel(cl_entity_t *e)
+{
+	if (!e || e != gEngfuncs.GetViewModel())
+		return;
+
+	const float now = gEngfuncs.GetClientTime();
+
+	if (s_gunOn && (gHUD.m_Health.m_iHealth <= 0 || g_iUser1 || now + 1.0f < s_gunStart))
+		Gun_Hide(); // dead, spectating, map change
+
+	if (s_gunOn && s_gunModel && e->model)
+	{
+		if (s_gunIdleAt >= 0.0f && now >= s_gunIdleAt)
+			Gun_Play(s_gunSeqIdle, -1.0f);
+
+		e->model = s_gunModel;
+		e->curstate.sequence = s_gunSeq;
+		e->curstate.animtime = s_gunStart;
+		e->curstate.frame = 0.0f;
+		e->curstate.framerate = 1.0f;
+		e->curstate.body = 0;
+		e->curstate.skin = 0;
+		e->latched.prevsequence = s_gunSeq; // no blending with the weapon's bones
+		e->latched.sequencetime = 0.0f;
+	}
+	else if (s_gunRestoreFrames > 0)
+	{
+		s_gunRestoreFrames--;
+		e->latched.prevsequence = e->curstate.sequence;
+		e->latched.sequencetime = 0.0f;
+	}
+}
+
 static void Cmd_Portal2(void)
 {
 	gEngfuncs.pfnServerCmd("portal2_sv");
@@ -207,10 +344,12 @@ void Portal2_Init(void)
 	cl_portal2_maxviews = gEngfuncs.pfnRegisterVariable("cl_portal2_maxviews", "2", FCVAR_ARCHIVE);
 	cl_portal2_novis = gEngfuncs.pfnRegisterVariable("cl_portal2_novis", "1", FCVAR_ARCHIVE);
 	cl_portal2_self = gEngfuncs.pfnRegisterVariable("cl_portal2_self", "1", FCVAR_ARCHIVE);
+	cl_portal2_gun = gEngfuncs.pfnRegisterVariable("cl_portal2_gun", "1", FCVAR_ARCHIVE);
 
 	gEngfuncs.pfnAddCommand("portal2", Cmd_Portal2);
 	gEngfuncs.pfnAddCommand("bancong", Cmd_Portal2);
 	gEngfuncs.pfnHookUserMsg("Portal2", MsgFunc_Portal2);
+	gEngfuncs.pfnHookUserMsg("Portal2Gun", MsgFunc_Portal2Gun);
 }
 
 // ---- the extra views --------------------------------------------------------------------------
@@ -700,7 +839,14 @@ void Portal2_DrawGates(void)
 
 	// map change / reconnect: forget the gates (the server sends them again)
 	if (now + 1.0f < lastTime)
+	{
 		memset(s_gate, 0, sizeof(s_gate));
+
+		// the gun model may be freed with the old map: load it again
+		Gun_Hide();
+		s_gunTried = false;
+		s_gunModel = nullptr;
+	}
 
 	lastTime = now;
 

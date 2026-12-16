@@ -1617,6 +1617,7 @@ void Portal_Init(void); // PORTAL (portal_skill.cpp)
 void Portal_Frame(void);
 void Portal_ViewModelAlpha(cl_entity_t *e);
 void Portal2_Init(void); // PORTAL2 (portal2.cpp)
+void Portal2_ViewModel(cl_entity_t *e);
 bool Portal2_InPass(void);
 cl_entity_t *Portal2_SelfEntity(void);
 
@@ -2728,6 +2729,7 @@ int R_StudioDrawModel(int flags)
 		return ret;
 	}
 
+	Portal2_ViewModel(e); // PORTAL2: the portal gun instead of the weapon
 	Portal_ViewModelAlpha(e); // PORTAL: weapon in the hands see-through while the skill is active
 
 	if (e && e == gEngfuncs.GetViewModel() && Shove_ViewOffset(&sf, &sr, &su, sa))
