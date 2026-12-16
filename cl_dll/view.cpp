@@ -2287,7 +2287,8 @@ void V_CalcThirdPersonRefdef( ref_params_t *pparams )
 	ent->latched.prevangles[PITCH] = pitch;
 }
 
-void DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
+// PORTAL2: renamed, the exported V_CalcRefdef is in portal2.cpp (extra render passes, then calls this)
+void V_CalcRefdef_Base( struct ref_params_s *pparams )
 {
 	Giant_Update( pparams );
 

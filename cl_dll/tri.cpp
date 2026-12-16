@@ -22,6 +22,9 @@
 
 extern int g_iWaterLevel;
 void Portal_DrawScreen(void); // PORTAL (portal_skill.cpp): screen effects of the teleport gate skill
+bool Portal2_InPass(void);     // PORTAL2 (portal2.cpp): wall portals
+void Portal2_EndPass(void);
+void Portal2_DrawGates(void);
 
 FogParameters g_FogParameters;
 
@@ -56,10 +59,19 @@ Non-transparent triangles-- add them here
 */
 void DLLEXPORT HUD_DrawNormalTriangles( void )
 {
+	if ( Portal2_InPass() )
+	{
+		// PORTAL2: view seen through a gate, only the world + gates
+		Portal2_DrawGates();
+		return;
+	}
+
 	gHUD.m_Spectator.DrawOverview();
 
 	g_StudioRenderer.StudioDrawLocalBody();
 	Ragdoll_FrameEnd();
+
+	Portal2_DrawGates(); // PORTAL2
 }
 
 /*
@@ -71,6 +83,14 @@ Render any triangles with transparent rendermode needs here
 */
 void DLLEXPORT HUD_DrawTransparentTriangles( void )
 {
+	if ( Portal2_InPass() )
+	{
+		// PORTAL2: copy this pass into the gate texture
+		RenderFog();
+		Portal2_EndPass();
+		return;
+	}
+
 	RenderFog();
 
 	if ( g_pParticleMan )

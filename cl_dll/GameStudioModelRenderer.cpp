@@ -1603,10 +1603,13 @@ static void Cmd_EmoteReload(void)
 void Portal_Init(void); // PORTAL (portal_skill.cpp)
 void Portal_Frame(void);
 void Portal_ViewModelAlpha(cl_entity_t *e);
+void Portal2_Init(void); // PORTAL2 (portal2.cpp)
+bool Portal2_InPass(void);
 
 void Emote_Init(void)
 {
 	Portal_Init(); // PORTAL
+	Portal2_Init(); // PORTAL2
 
 	static bool done = false;
 
@@ -2685,6 +2688,9 @@ int R_StudioDrawModel(int flags)
 	// SHOVE: the weapon in first person swings out
 	cl_entity_t *e = IEngineStudio.GetCurrentEntity();
 	float sf, sr, su, sa[3];
+
+	if (e && e == gEngfuncs.GetViewModel() && Portal2_InPass())
+		return 0; // PORTAL2: no weapon in the hands in the view through a gate
 
 	Portal_ViewModelAlpha(e); // PORTAL: weapon in the hands see-through while the skill is active
 
