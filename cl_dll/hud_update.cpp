@@ -21,6 +21,7 @@
 #include "cl_util.h"
 #include <stdlib.h>
 #include <memory.h>
+#include "iron_sight.h" // [ironsight]
 
 int CL_ButtonBits( int );
 void CL_ResetButtonBits( int bits );
@@ -39,6 +40,10 @@ int CHud::UpdateClientData(client_data_t *cdata, float time)
 	Think();
 
 	cdata->fov = m_iFOV;
+	// [ironsight] phong to + cham chuot + an tam khi ngam
+	float adsSens = IronSight_UpdateClientData( cdata );
+	if( adsSens != 1.0f )
+		m_flMouseSensitivity = ( m_flMouseSensitivity != 0.0f ? m_flMouseSensitivity : sensitivity->value ) * adsSens;
 	
 	v_idlescale = m_iConcussionEffect;
 

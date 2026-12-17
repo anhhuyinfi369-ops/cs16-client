@@ -83,6 +83,7 @@ void CHud::Think(void)
 // returns 1 if they've changed, 0 otherwise
 void CL_UpdateMenuTeamInfo( void ); // [nametags]
 void NameTags_Draw( void );        // [nametags]
+void IronSight_Draw( void );       // [ironsight] bang chinh ngam (iron_sight.cpp)
 
 int CHud :: Redraw( float flTime, int intermission )
 {
@@ -131,6 +132,10 @@ int CHud :: Redraw( float flTime, int intermission )
 		// shown with Tab, as the VGUI2 table of the Steam version (it is not a part of the HUD there)
 		m_Scoreboard.Draw( flTime );
 	}
+
+	// [ironsight] cham do + thong so khi ads_tune
+	if( !intermission )
+		IronSight_Draw();
 
 	// are we in demo mode? do we need to draw the logo in the top corner?
 	if (m_iLogo)

@@ -34,6 +34,7 @@
 #include "kbutton.h"
 #include "input.h"
 #include "com_weapons.h"
+#include "iron_sight.h" // [ironsight]
 #include "parsemsg.h"
 
 #ifndef M_PI
@@ -1395,6 +1396,7 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
 	V_CalcQuakeGuns();
 	V_CalcViewModelLag( pparams, view->origin, view->angles );
 	V_CalcViewModelMotion( pparams );
+	IronSight_ViewModel( pparams, view, g_vmMotionOfs, g_vmMotionAng ); // [ironsight] ngam tam ruoi
 
 	// Smooth out whole view in multiplayer when on trains, lifts
 	if ( cl_vsmoothing && cl_vsmoothing->value && ( pparams->smoothing && ( pparams->maxclients > 1 ) ) )
@@ -2347,4 +2349,5 @@ void V_Init (void)
 	cl_vm_sway_scale	= gEngfuncs.pfnRegisterVariable( "cl_vm_sway_scale", "1", FCVAR_ARCHIVE );
 
 	Giant_Init();
+	IronSight_Init(); // [ironsight]
 }
