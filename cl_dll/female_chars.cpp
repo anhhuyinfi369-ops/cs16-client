@@ -218,6 +218,80 @@ const char *PM_FemalePlayerSound( const char *sample )
 	return SoundFileExists( out ) ? out : sample;
 }
 
+// pm_shared.cpp: is the player that moves (pmove->player_index + 1) a female character?
+// Used when the server did not send the physinfo key "fm".
+bool PM_IsFemalePlayer( int playerIndex )
+{
+	return CL_IsFemalePlayer( playerIndex );
+}
+
+// ---- female_info: console check of the female character feature ----
+// Shows if we are seen as a female character and which radio_w/ / player_w/ files
+// the game finds (a missing file = the normal male sound is played).
+static void FemaleInfoCheck( const char *sample )
+{
+	char path[128];
+	snprintf( path, sizeof( path ), "sound/%s", sample );
+
+	byte *file = gEngfuncs.COM_LoadFile( path, 5, NULL );
+	if( file )
+		gEngfuncs.COM_FreeFile( file );
+
+	gEngfuncs.Con_Printf( "  %-36s %s\n", path, file ? "OK" : "MISSING (male sound is used)" );
+}
+
+static void Cmd_FemaleInfo( void )
+{
+	const int index = CL_ViewPlayerIndex();
+	const char *model = gEngfuncs.PlayerInfo_ValueForKey( index, "model" );
+	const char *fm = gEngfuncs.PhysInfo_ValueForKey( "fm" );
+
+	gEngfuncs.Con_Printf( "female characters:\n" );
+	gEngfuncs.Con_Printf( "  player %d, model \"%s\" -> %s\n", index, model ? model : "",
+		CL_IsFemalePlayer( index ) ? "FEMALE" : "male (model name must end with _w)" );
+	gEngfuncs.Con_Printf( "  physinfo fm = \"%s\" (1 = server knows it is female)\n", fm ? fm : "" );
+
+	cvar_t *pAuto = gEngfuncs.pfnGetCvarPointer( "cl_hand_auto" );
+	cvar_t *pFemale = gEngfuncs.pfnGetCvarPointer( "cl_hand_female" );
+	gEngfuncs.Con_Printf( "  cl_hand_auto %g, cl_hand_female %g\n", pAuto ? pAuto->value : -1.0f, pFemale ? pFemale->value : -1.0f );
+
+	gEngfuncs.Con_Printf( "radio (sound/sentences.txt -> radio_w/):\n" );
+	static const char *s_radio[] = { "MRAD_GO", "MRAD_AFFIRM", "MRAD_FIREINHOLE", "MRAD_ENEMYDOWN" };
+	for( size_t i = 0; i < sizeof( s_radio ) / sizeof( s_radio[0] ); i++ )
+	{
+		char sample[96];
+		if( !SentenceFirstSound( s_radio[i], sample, sizeof( sample )))
+		{
+			gEngfuncs.Con_Printf( "  %s: not in sound/sentences.txt\n", s_radio[i] );
+			continue;
+		}
+		if( strnicmp( sample, "radio/", 6 ))
+		{
+			gEngfuncs.Con_Printf( "  %s -> %s (not in radio/, no female version)\n", s_radio[i], sample );
+			continue;
+		}
+		char female[104];
+		snprintf( female, sizeof( female ), "radio_w/%s", sample + 6 );
+		FemaleInfoCheck( female );
+	}
+
+	gEngfuncs.Con_Printf( "footsteps (player_w/):\n" );
+	FemaleInfoCheck( "player_w/pl_step1.wav" );
+	FemaleInfoCheck( "player_w/pl_step2.wav" );
+	FemaleInfoCheck( "player_w/pl_metal1.wav" );
+	FemaleInfoCheck( "player_w/pl_dirt1.wav" );
+}
+
+void CL_FemaleCharsInit( void )
+{
+	static bool bDone = false;
+	if( bDone )
+		return;
+	bDone = true;
+
+	gEngfuncs.pfnAddCommand( "female_info", Cmd_FemaleInfo );
+}
+
 // ---- class menu: the preview model holds a rifle ----
 // The engine draws the menu preview itself. To get the rifle (models/p_m4a1.mdl /
 // p_ak47.mdl) the menu draws the preview as a player with a weapon model, like a player

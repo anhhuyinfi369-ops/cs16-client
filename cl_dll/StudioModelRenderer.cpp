@@ -342,6 +342,9 @@ void StudioPreloadExternalTextures( void )
 // e.g. "f_ak47_Male_hand_Low" and "f_p90_Female_hand_Low". The weapon code always sends
 // an even body value, so the first (male) one is drawn; cl_hand_female picks the hands.
 static cvar_t *s_pCvarHandFemale = NULL;
+// cl_hand_auto 1: the character picks the hands (female characters *_w -> female hands),
+// cl_hand_female is used only with cl_hand_auto 0
+static cvar_t *s_pCvarHandAuto = NULL;
 
 static bool StrHasNoCase( const char *s, const char *sub )
 {
@@ -357,13 +360,33 @@ static bool HandNameIsFemale( const char *name )
 	return StrHasNoCase( name, "female" ) || StrHasNoCase( name, "girl" ) || StrHasNoCase( name, "woman" );
 }
 
-// body value with the hand sub model chosen by cl_hand_female (-1 = leave as the game sets it)
+// 1 = female hands, 0 = male hands, -1 = leave them as the game sets them.
+// cl_hand_auto 1 (default): by the character we look through (model *_w = female),
+// cl_hand_auto 0: by cl_hand_female (1 female, 0 male, -1 as the game sets)
+void CL_FemaleCharsInit( void ); // female_chars.cpp
+
+static int StudioWantFemaleHands( void )
+{
+	if( s_pCvarHandAuto && s_pCvarHandAuto->value != 0.0f )
+		return CL_ViewPlayerIsFemale() ? 1 : 0;
+
+	if( !s_pCvarHandFemale || s_pCvarHandFemale->value < 0.0f )
+		return -1;
+
+	return s_pCvarHandFemale->value != 0.0f ? 1 : 0;
+}
+
+// body value with the hand sub model chosen by cl_hand_auto / cl_hand_female
 static int StudioHandBody( studiohdr_t *hdr, int body )
 {
-	if( !s_pCvarHandFemale || s_pCvarHandFemale->value < 0.0f || !hdr )
+	if( !hdr )
 		return body;
 
-	const bool female = s_pCvarHandFemale->value != 0.0f;
+	const int iWant = StudioWantFemaleHands();
+	if( iWant < 0 )
+		return body;
+	const bool female = iWant != 0;
+
 	mstudiobodyparts_t *parts = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
 
 	for( int i = 0; i < hdr->numbodyparts; i++ )
@@ -714,11 +737,13 @@ void CStudioModelRenderer::Init(void)
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
 	s_pCvarViewHandHide = CVAR_CREATE("cl_viewhand_hide", "1", FCVAR_ARCHIVE ); // hide the weapon's own hands under cl_viewhand hands
 	s_pCvarViewHandHideTex = CVAR_CREATE("cl_viewhand_hidetex", "hand;arm;glove;finger;sleeve;view_skin", FCVAR_ARCHIVE ); // words of hand texture names
+	s_pCvarHandAuto = CVAR_CREATE("cl_hand_auto", "1", FCVAR_ARCHIVE );      // 1 hands by character (*_w = female), 0 use cl_hand_female
 	static bool bHandInfoCmd = false;
 	if( !bHandInfoCmd )
 	{
 		bHandInfoCmd = true;
 		gEngfuncs.pfnAddCommand( "hand_texinfo", Cmd_HandTexInfo );
+		CL_FemaleCharsInit(); // female_info (female_chars.cpp)
 	}
 
 	static bool bViewHandCmds = false;
@@ -1615,6 +1640,35 @@ void CStudioModelRenderer::StudioMergeBones(model_t *pSubModel)
 	}
 }
 
+// is there a female version (..._w.mdl) of a hand file? (checked once per name)
+static bool ViewHandFemaleFileExists( const char *path )
+{
+	struct femaleHand_t { char name[64]; bool exists; };
+	static femaleHand_t cache[VIEWHAND_MAX + 2];
+	static int numCache = 0;
+
+	for( int i = 0; i < numCache; i++ )
+	{
+		if( !strcmp( cache[i].name, path ))
+			return cache[i].exists;
+	}
+
+	byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+	const bool exists = file != NULL;
+	if( file )
+		gEngfuncs.COM_FreeFile( file );
+
+	if( numCache < (int)( sizeof( cache ) / sizeof( cache[0] )))
+	{
+		strncpy( cache[numCache].name, path, sizeof( cache[0].name ) - 1 );
+		cache[numCache].name[sizeof( cache[0].name ) - 1] = 0;
+		cache[numCache].exists = exists;
+		numCache++;
+	}
+
+	return exists;
+}
+
 // Returns the hand model selected by cl_viewhand, or NULL when it's off (-1) or can't be loaded.
 // The lookup is cached, so a missing file is not searched for on every frame.
 model_t *CStudioModelRenderer::StudioGetViewHandModel(void)
@@ -1630,6 +1684,21 @@ model_t *CStudioModelRenderer::StudioGetViewHandModel(void)
 
 	char name[64];
 	ViewHandPath( index, name, sizeof( name ) );
+
+	// female characters: models/hand/v_hand_w.mdl (v_hand_N_w.mdl) when that file exists,
+	// otherwise the same hand file as the male characters (its male / female sub models
+	// are still picked by StudioHandBody)
+	if( StudioWantFemaleHands() > 0 )
+	{
+		char female[64];
+		const size_t len = strlen( name );
+		snprintf( female, sizeof( female ), "%.*s_w.mdl", (int)( len - 4 ), name );
+		if( ViewHandFemaleFileExists( female ))
+		{
+			strncpy( name, female, sizeof( name ) - 1 );
+			name[sizeof( name ) - 1] = 0;
+		}
+	}
 
 	const char *level = gEngfuncs.pfnGetLevelName();
 
@@ -1799,12 +1868,57 @@ void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
 	IEngineStudio.SetRenderModel( pHandModel );
 
 	StudioMergeBonesFromWeapon( pHandModel );
+
+	// a hand model split from a CSO v_ model keeps its "hands" body part with the male /
+	// female sub models: cl_hand_female picks them like on the weapon
+	const int iSaveBody = m_pCurrentEntity->curstate.body;
+	m_pCurrentEntity->curstate.body = StudioHandBody( pHandHeader, iSaveBody );
 	StudioRenderModel( lightdir );
+	m_pCurrentEntity->curstate.body = iSaveBody;
 
 	m_pRenderModel = pWeaponModel;
 	m_pStudioHeader = pWeaponHeader;
 	IEngineStudio.StudioSetHeader( pWeaponHeader );
 	IEngineStudio.SetRenderModel( pWeaponModel );
+}
+
+// models/v_knife.mdl -> models/v_knife_w.mdl when we look through the eyes of a female
+// character (model *_w). The male model is kept if v_knife_w.mdl is missing.
+static model_t *StudioFemaleViewModel( model_t *mod )
+{
+	static int s_iKnifeWExists = -1; // -1 not checked yet, 0 missing, 1 found
+
+	const char *name = mod->name;
+	const size_t len = strlen( name );
+	if( len < 11 || stricmp( name + len - 11, "v_knife.mdl" ))
+		return mod;
+
+	if( !CL_ViewPlayerIsFemale() )
+		return mod;
+
+	char path[128];
+	snprintf( path, sizeof( path ), "%.*sv_knife_w.mdl", (int)( len - 11 ), name );
+
+	if( s_iKnifeWExists < 0 )
+	{
+		byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+		s_iKnifeWExists = file ? 1 : 0;
+		if( file )
+			gEngfuncs.COM_FreeFile( file );
+		else
+			gEngfuncs.Con_Printf( "female knife: %s not found, using %s\n", path, name );
+	}
+
+	if( !s_iKnifeWExists )
+		return mod;
+
+	// the engine keeps loaded models by name, so this is only a lookup after the first time
+	// (and loads it again after a map change freed it)
+	model_t *knifeW = IEngineStudio.Mod_ForName( path, 0 );
+	if( !knifeW || knifeW->type != mod_studio )
+		return mod;
+
+	return knifeW;
 }
 
 int CStudioModelRenderer::StudioDrawModel(int flags)
@@ -1848,6 +1962,11 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 	}
 
 	m_pRenderModel = m_pCurrentEntity->model;
+
+	// female characters (*_w) hold models/v_knife_w.mdl instead of models/v_knife.mdl
+	if( m_pRenderModel && m_pCurrentEntity == gEngfuncs.GetViewModel() )
+		m_pRenderModel = StudioFemaleViewModel( m_pRenderModel );
+
 	m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(m_pRenderModel);
 	StudioCheckExternalTextures(m_pRenderModel, m_pStudioHeader);
 
