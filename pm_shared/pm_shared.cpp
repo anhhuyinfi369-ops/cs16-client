@@ -204,12 +204,15 @@ char PM_FindTextureType(char *name)
 
 // [female-chars] female characters (model *_w): the server sets the physinfo key "fm" to 1 and
 // their footsteps come from player_w/ instead of player/ (when that file exists)
+// If the server did not send "fm" (server without the female patch, or a physinfo that was
+// cleared), the client also looks at the model of the player (*_w), see female_chars.cpp.
 const char *PM_FemalePlayerSound(const char *sample);
+bool PM_IsFemalePlayer(int playerIndex);
 
 static void PM_PlayPlayerSound(int channel, const char *sample, float volume, float attenuation, int fFlags, int pitch)
 {
 	const char *fm = pmove->PM_Info_ValueForKey(pmove->physinfo, "fm");
-	if (fm && fm[0] == '1')
+	if ((fm && fm[0] == '1') || PM_IsFemalePlayer(pmove->player_index + 1))
 		sample = PM_FemalePlayerSound(sample);
 
 	pmove->PM_PlaySound(channel, sample, volume, attenuation, fFlags, pitch);
