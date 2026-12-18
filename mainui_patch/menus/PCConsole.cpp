@@ -196,6 +196,8 @@ static int s_iNumNames = 0;
 static bool s_bInNames = false;    // between the two markers (reader thread)
 static bool s_bNamesAsked = false; // cvarlist + cmdlist sent
 static bool s_bNamesDone = false;  // end marker seen
+static time_t s_namesStart = 0;    // when the begin marker came
+static int s_iNamesLines = 0;
 
 static void Con_AddName( const char *line )
 {
@@ -226,6 +228,8 @@ static void Con_SourceLineLocked( const char *s, int len )
 	if( strstr( s, CON_MARK_BEGIN ))
 	{
 		s_bInNames = true;
+		s_namesStart = time( NULL );
+		s_iNamesLines = 0;
 		return;
 	}
 	if( strstr( s, CON_MARK_END ))
@@ -236,8 +240,24 @@ static void Con_SourceLineLocked( const char *s, int len )
 	}
 	if( s_bInNames )
 	{
-		Con_AddName( s );
-		return;
+		// the system log can drop lines when a lot comes at once: if the end marker
+		// is lost, the names part must still end, or every next line would be hidden
+		// ("cmdlist" ends with "<N> commands", the lists take less than a second)
+		bool last = false;
+		if( isdigit( (unsigned char)s[0] ) && strstr( s, " commands" ))
+			last = true;
+		if( time( NULL ) - s_namesStart > 2 || ++s_iNamesLines > 8000 )
+			s_bInNames = false; // this line is a normal one
+		else
+		{
+			Con_AddName( s );
+			if( last )
+			{
+				s_bInNames = false;
+				s_bNamesDone = true;
+			}
+			return;
+		}
 	}
 	Con_AddLineLocked( s, len, -1 );
 }
@@ -666,6 +686,9 @@ public:
 		m_fResizeH = m_fResizeW = 0;
 		m_iResizeDragX = m_iResizeDragY = 0;
 		m_iTimeW = 0;
+		m_bRaised = false;
+		m_fRaiseSavedH = 0;
+		m_iRaiseSavedDragX = m_iRaiseSavedDragY = 0;
 	}
 
 	void Show() override;
@@ -731,6 +754,12 @@ private:
 	bool m_bSugNav, m_bSugHidden, m_bSugDown;
 	char m_szSugFor[256];
 	int m_sugRect[4];
+
+	// raised above the on-screen keyboard while the input line has the focus
+	bool m_bRaised;
+	float m_fRaiseSavedH;
+	int m_iRaiseSavedDragX, m_iRaiseSavedDragY;
+	void UpdateRaise( void );
 
 	// resize
 	float m_fResizeH, m_fResizeW;
@@ -803,7 +832,10 @@ void CMenuPCConsole::Show( void )
 	m_iWrapW = -1; // wrap again (size may have changed)
 	m_iSel = -1;
 	m_bSugHidden = false;
-	SetCursorToItem( fields[0] );
+	m_bRaised = false;
+#if !defined( __ANDROID__ )
+	SetCursorToItem( fields[0] ); // with a keyboard: type at once
+#endif
 
 	// names for the suggestions: asked once, read from the console text
 	if( !s_bNamesAsked && s_bStarted )
@@ -815,6 +847,13 @@ void CMenuPCConsole::Show( void )
 
 void CMenuPCConsole::Hide( void )
 {
+	if( m_bRaised )
+	{
+		m_bRaised = false;
+		m_dh = m_fRaiseSavedH;
+		m_iDragX = m_iRaiseSavedDragX;
+		m_iDragY = m_iRaiseSavedDragY;
+	}
 	BaseClass::Hide();
 	if( m_bDirect )
 	{
@@ -1101,17 +1140,61 @@ void CMenuPCConsole::ApplySuggestion( int i )
 	SetCursorToItem( fields[0] );
 }
 
+// Android: the on-screen keyboard covers the lower half of the screen. While the
+// input line has the focus, the window goes to the top of the screen and, if it is
+// too tall, gets shorter, so the input line stays above the keyboard. When the
+// focus goes away (tap on the log, keyboard closed) it comes back. ui_console_kbraise 0 = off
+void CMenuPCConsole::UpdateRaise( void )
+{
+	bool want = Con_CvarF( "ui_console_kbraise",
+#if defined( __ANDROID__ )
+		1.0f
+#else
+		0.0f
+#endif
+		) != 0.0f && ItemAtCursor() == &fields[0] && m_iActive != CON_ID_RESIZE_V && m_iActive != CON_ID_RESIZE_VH;
+
+	if( want == m_bRaised )
+		return;
+
+	if( want )
+	{
+		m_bRaised = true;
+		m_fRaiseSavedH = m_dh;
+		m_iRaiseSavedDragX = m_iDragX;
+		m_iRaiseSavedDragY = m_iDragY;
+
+		// bottom of the window at 42% of the screen (the keyboard is under it)
+		float avail = ( ScreenHeight * 0.42f - ScreenHeight * 0.01f ) / k;
+		if( m_dh > avail ) m_dh = avail < 150.0f ? 150.0f : avail;
+		int top = (int)( ScreenHeight * 0.01f );
+		m_iDragY = top - ( (int)ScreenHeight - U( m_dh )) / 2;
+	}
+	else
+	{
+		m_bRaised = false;
+		m_dh = m_fRaiseSavedH;
+		m_iDragX = m_iRaiseSavedDragX;
+		m_iDragY = m_iRaiseSavedDragY;
+	}
+	m_iWrapW = -1;
+	m_bStick = true;
+	Layout();
+}
+
 void CMenuPCConsole::DrawContents( void )
 {
+	UpdateRaise();
+
 	const float W = m_dw, H = m_dh;
 
 	// ---- resize by the bottom edge / bottom right corner --------------------
 	{
 		int bx = wx, by = wy + wh - U( 6 ), bw = ww, bh = U( 14 );
 		int cx = wx + ww - U( 18 ), cy = wy + wh - U( 18 ), cs = U( 26 );
-		if( m_iActive == 0 && PressedIn( cx, cy, cs, cs ))
+		if( !m_bRaised && m_iActive == 0 && PressedIn( cx, cy, cs, cs ))
 			m_iActive = CON_ID_RESIZE_VH;
-		else if( m_iActive == 0 && PressedIn( bx, by, bw, bh ))
+		else if( !m_bRaised && m_iActive == 0 && PressedIn( bx, by, bw, bh ))
 			m_iActive = CON_ID_RESIZE_V;
 		if( m_iActive == CON_ID_RESIZE_V || m_iActive == CON_ID_RESIZE_VH )
 		{
@@ -1146,8 +1229,6 @@ void CMenuPCConsole::DrawContents( void )
 	UI_FillRect( X( 10 ), Y( 9 ), U( 10 ), U( 10 ), C_RED( ));
 	HFont tf = TitleFont();
 	PC_Text( tf, X( 26 ), Y( 0 ), U( 120 ), U( 28 ), "Console", C_TEXT(), QM_LEFT );
-	PC_Text( SmallFont(), X( 26 ) + PC_TextW( tf, "Console" ) + U( 8 ), Y( 1 ), U( W - 200 ), U( 28 ),
-		"bản sao console gốc, nhập lệnh như bình thường", C_DIM(), QM_LEFT );
 	{
 		// close button: the window's own (CPCWindow) is at the same place
 		int cx = X( W - 24 ), cy = Y( 5 ), cs = U( 16 );
@@ -1251,8 +1332,6 @@ void CMenuPCConsole::DrawContents( void )
 		m_iSeenAdded = s_iAdded;
 		changed = true;
 	}
-	int numNames = s_iNumNames;
-	bool namesDone = s_bNamesDone;
 	Con_Unlock();
 
 	if( m_iWrapW != textW || m_hWrapFont != lf )
@@ -1406,15 +1485,10 @@ void CMenuPCConsole::DrawContents( void )
 	// ---- status + buttons --------------------------------------------------
 	{
 		float by = H - 28, bh = 20, bw = 66;
-		char status[160];
+		// only short notes ("copied..."), for a few seconds
 		float now = uiStatic.realTime / 1000.0f;
 		if( m_szNote[0] && now < m_flNoteTime )
-			Q_strncpy( status, m_szNote, sizeof( status ));
-		else
-			snprintf( status, sizeof( status ), "Nguồn: %s  •  %d dòng  •  %d lệnh gợi ý%s",
-				s_szSource[0] ? s_szSource : "không có", m_iNumLines, numNames,
-				( !namesDone && s_bNamesAsked ) ? " (đang đọc...)" : "" );
-		PC_Text( SmallFont(), X( 10 ), Y( by ), U( W - 36 - 3 * ( bw + 6 )), U( bh ), status, C_DIM(), QM_LEFT );
+			PC_Text( SmallFont(), X( 10 ), Y( by ), U( W - 36 - 3 * ( bw + 6 )), U( bh ), m_szNote, C_DIM(), QM_LEFT );
 
 		float bx = W - 26 - bw;
 		if( DButton( 32, bx, by, bw, bh, "Đóng" )) { Hide(); return; }
@@ -1475,6 +1549,11 @@ void CMenuPCConsole::Submit( void )
 	fields[0].Clear();
 	m_bStick = true;
 	m_iNumSug = 0;
+
+#if defined( __ANDROID__ )
+	// the "Send" button took the focus: give it back, the keyboard stays for the next command
+	SetCursorToItem( fields[0] );
+#endif
 
 	// the window may be closed by the command (disconnect, map...): send it last
 	EngFuncs::ClientCmd( false, cmd );
