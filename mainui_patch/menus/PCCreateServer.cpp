@@ -1,7 +1,8 @@
 /*
 PCCreateServer.cpp -- [cs16-pcmenu] "Create Server" window in the style of CS 1.6 PC
 
-Tabs: Server (map list, name, max players, password, bots, rules)
+Tabs: Server (map list, name, password, [gamemodes] game mode + its options, max players,
+             bot type ZBot / YaPB, number of bots)
       Game   (time limit, round time, money... server rules)
       Bots   (difficulty, team, quota mode, chatter, weapons)
       Player [nametags] team and character of the player: when the game starts the client
@@ -88,16 +89,40 @@ static const pcsvChoice_t s_money[] = {
 static const pcsvChoice_t s_c4[] = { { "25 sec", "25" }, { "35 sec", "35" }, { "45 sec", "45" }, { "60 sec", "60" }, { "90 sec", "90" } };
 static const pcsvChoice_t s_rounds[] = { { "No limit", "0" }, { "10", "10" }, { "15", "15" }, { "20", "20" }, { "24", "24" }, { "30", "30" } };
 
+// [gamemodes] game modes and bot type
+static const pcsvChoice_t s_gmMode[] = {
+	{ "Classic", "0" }, { "Team Deathmatch", "1" }, { "Deathmatch", "2" }, { "Gun Random", "3" }, { "Knife", "4" } };
+static const pcsvChoice_t s_gmFrags[] = {
+	{ "No limit", "0" }, { "10", "10" }, { "20", "20" }, { "30", "30" }, { "50", "50" },
+	{ "75", "75" }, { "100", "100" }, { "150", "150" }, { "200", "200" } };
+static const pcsvChoice_t s_gmRespawn[] = { { "1 sec", "1" }, { "2 sec", "2" }, { "3 sec", "3" }, { "5 sec", "5" }, { "10 sec", "10" } };
+static const pcsvChoice_t s_gmProtect[] = { { "None", "0" }, { "1 sec", "1" }, { "2 sec", "2" }, { "3 sec", "3" }, { "5 sec", "5" } };
+static const pcsvChoice_t s_gmWeapons[] = {
+	{ "Free - weapon menu", "0" }, { "Free - random", "1" }, { "Buy anywhere ($)", "2" }, { "Buy zone only ($)", "3" } };
+static const pcsvChoice_t s_gmPlayAs[] = { { "Teams (T vs CT)", "0" }, { "Free for all", "1" } };
+static const pcsvChoice_t s_gmSpeed[] = { { "Normal", "1" }, { "Fast", "1.25" }, { "Very fast", "1.5" } };
+static const pcsvChoice_t s_botType[] = { { "ZBot (CS bot)", "0" }, { "YaPB", "1" } };
+
 // Server tab (besides map list, name and password)
 static pcsvOpt_t s_optServer[] = {
 	DROP( "pcsv_maxplayers", NULL, "20", "Max. players", s_players ),
 	DROP( "pcsv_bot_quota", "bot_quota", "10", "Bots", s_bots ),
-	DROP( "pcsv_bot_difficulty", "bot_difficulty", "1", "", s_diff ),
-	CHECKINV( "pcsv_friendlyfire", "mp_friendlyfire", "0", "Friendly fire off" ),
+	DROP( "pcsv_bottype", NULL, "0", "Bot type", s_botType ),
 	CHECK( "pcsv_lan", NULL, "0", "LAN game only" ),
-	CHECK( "pcsv_autoteambalance", "mp_autoteambalance", "1", "Auto team balance" ),
 };
-enum { SO_MAXPLAYERS = 0, SO_BOTS, SO_DIFF, SO_FF, SO_LAN, SO_BALANCE };
+enum { SO_MAXPLAYERS = 0, SO_BOTS, SO_BOTTYPE, SO_LAN };
+
+// [gamemodes] Game mode group of the Server tab (values written by Start())
+static pcsvOpt_t s_optMode[] = {
+	DROP( "pcsv_gamemode", NULL, "0", "Mode", s_gmMode ),
+	DROP( "pcsv_gm_frags", NULL, "50", "Frag limit", s_gmFrags ),
+	DROP( "pcsv_gm_respawn", NULL, "3", "Respawn delay", s_gmRespawn ),
+	DROP( "pcsv_gm_protect", NULL, "3", "Spawn protection", s_gmProtect ),
+	DROP( "pcsv_gm_weapons", NULL, "0", "Weapons", s_gmWeapons ),
+	DROP( "pcsv_gm_playas", NULL, "0", "Play as", s_gmPlayAs ),
+	DROP( "pcsv_gm_speed", NULL, "1.25", "Run speed", s_gmSpeed ),
+};
+enum { GM_MODE = 0, GM_FRAGS, GM_RESPAWN, GM_PROTECT, GM_WEAPONS, GM_PLAYAS, GM_SPEED };
 
 // Game tab
 static pcsvOpt_t s_optGame[] = {
@@ -112,6 +137,8 @@ static pcsvOpt_t s_optGame[] = {
 	CHECK( "pcsv_footsteps", "mp_footsteps", "1", "Footsteps" ),
 	CHECK( "pcsv_spectators", "allow_spectators", "1", "Allow spectators" ),
 	CHECK( "pcsv_tkpunish", "mp_tkpunish", "0", "Punish team killers" ),
+	CHECKINV( "pcsv_friendlyfire", "mp_friendlyfire", "0", "Friendly fire off" ),      // [gamemodes] was on the Server tab
+	CHECK( "pcsv_autoteambalance", "mp_autoteambalance", "1", "Auto team balance" ),
 };
 
 // Bots tab
@@ -241,7 +268,9 @@ public:
 	int m_iDragX, m_iDragY, m_iDragStartX, m_iDragStartY, m_iDragCurX, m_iDragCurY;
 	void PlaceFields( void );
 
-	void DrawDrop( const pcsvOpt_t *o, int x, int y, int w );
+	void DrawDrop( const pcsvOpt_t *o, int x, int y, int w, bool label = true );
+	void DrawGroup( int x, int y, int w, int h, const char *title ); // [gamemodes] etched frame
+	int ModeRows( const pcsvOpt_t *rows[5] ) const;                   // [gamemodes] options of the mode
 	void DrawCheck( const pcsvOpt_t *o, int x, int y );
 	void OptRect( const pcsvOpt_t *o, int x, int y, int w, int r[4] ) const;
 
@@ -256,7 +285,7 @@ public:
 	void CloseRect( int r[4] ) const;
 
 	// option positions for the active tab
-	struct placed_t { const pcsvOpt_t *o; int x, y, w; };
+	struct placed_t { const pcsvOpt_t *o; int x, y, w; int lx; }; // lx: label on the left (0 = above)
 	placed_t m_placed[24];
 	int m_iNumPlaced;
 	void PlaceOptions( void );
@@ -306,9 +335,9 @@ static void PCSV_RegisterKeep( const char *name, const char *def )
 
 static void PCSV_RegisterCvars( void )
 {
-	pcsvOpt_t *lists[4] = { s_optServer, s_optGame, s_optBots, s_optPlayer };
-	int counts[4] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ), PCSV_COUNT( s_optPlayer ) };
-	for( int l = 0; l < 4; l++ )
+	pcsvOpt_t *lists[5] = { s_optServer, s_optGame, s_optBots, s_optPlayer, s_optMode };
+	int counts[5] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ), PCSV_COUNT( s_optPlayer ), PCSV_COUNT( s_optMode ) };
+	for( int l = 0; l < 5; l++ )
 		for( int i = 0; i < counts[l]; i++ )
 			PCSV_RegisterKeep( lists[l][i].cvar, lists[l][i].def );
 	PCSV_RegisterKeep( "pcsv_map", "" );
@@ -375,8 +404,8 @@ void CMenuPCCreateServer::PlaceFields( void )
 {
 	HFont f = fText.GetPx( g_pcScheme.font, U( 12.5f ));
 	Point off = pos.Scale();
-	hostName.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 91 ), U( 250 - 10 ), U( 22 ), f );
-	password.PlaceScreen( off, X( 272 ) + U( 6 ), Y( 205 ), U( 170 - 10 ), U( 22 ), f );
+	hostName.PlaceScreen( off, X( 400 ) + U( 6 ), Y( 82 ), U( 200 - 10 ), U( 22 ), f );
+	password.PlaceScreen( off, X( 400 ) + U( 6 ), Y( 108 ), U( 200 - 10 ), U( 22 ), f );
 }
 
 void CMenuPCCreateServer::_VidInit( void )
@@ -497,7 +526,7 @@ bool CMenuPCCreateServer::KeyDown( int key )
 // ---------------------------------------------------------------------------
 void CMenuPCCreateServer::ListRect( int &x, int &y, int &w, int &h ) const
 {
-	x = X( 28 ); y = Y( 91 ); w = U( 220 ); h = U( 300 );
+	x = X( 30 ); y = Y( 86 ); w = U( 220 ); h = U( 348 );
 }
 
 int CMenuPCCreateServer::ListRowH( void ) const
@@ -536,12 +565,17 @@ void CMenuPCCreateServer::PlaceOptions( void )
 	m_iNumPlaced = 0;
 	if( m_iTab == 0 )
 	{
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_MAXPLAYERS], X( 272 ), Y( 149 ), U( 90 ) };
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BOTS], X( 272 ), Y( 263 ), U( 90 ) };
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_DIFF], X( 370 ), Y( 263 ), U( 110 ) };
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_FF], X( 272 ), Y( 300 ), 0 };
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_LAN], X( 272 ), Y( 322 ), 0 };
-		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BALANCE], X( 272 ), Y( 344 ), 0 };
+		// [gamemodes] label | box rows: Game mode group, then Players group
+		int lx = X( 282 ), bx = X( 400 ), bw = U( 210 );
+		m_placed[m_iNumPlaced++] = { &s_optMode[GM_MODE], bx, Y( 158 ), bw, lx };
+		const pcsvOpt_t *rows[5];
+		int n = ModeRows( rows );
+		for( int i = 0; i < n; i++ )
+			m_placed[m_iNumPlaced++] = { rows[i], bx, Y( 184 + i * 26 ), bw, lx };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_MAXPLAYERS], bx, Y( 350 ), bw, lx };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BOTTYPE], bx, Y( 375 ), bw, lx };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_BOTS], bx, Y( 400 ), bw, lx };
+		m_placed[m_iNumPlaced++] = { &s_optServer[SO_LAN], bx + U( 4 ), Y( 428 ), 0, 0 };
 		return;
 	}
 
@@ -621,13 +655,60 @@ static int PCSV_ChoiceIndex( const pcsvOpt_t *o )
 	return -1;
 }
 
-void CMenuPCCreateServer::DrawDrop( const pcsvOpt_t *o, int x, int y, int w )
+// [gamemodes] options of the chosen mode (Time limit is the cvar of the Game tab)
+int CMenuPCCreateServer::ModeRows( const pcsvOpt_t *rows[5] ) const
+{
+	int mode = (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" );
+	const pcsvOpt_t *timeOpt = &s_optGame[0]; // pcsv_timelimit
+	int n = 0;
+	switch( mode )
+	{
+	case 1: // team deathmatch
+	case 2: // deathmatch
+		rows[n++] = &s_optMode[GM_FRAGS]; rows[n++] = timeOpt; rows[n++] = &s_optMode[GM_RESPAWN];
+		rows[n++] = &s_optMode[GM_PROTECT]; rows[n++] = &s_optMode[GM_WEAPONS];
+		break;
+	case 3: // gun random
+		rows[n++] = &s_optMode[GM_FRAGS]; rows[n++] = timeOpt; rows[n++] = &s_optMode[GM_RESPAWN];
+		rows[n++] = &s_optMode[GM_PROTECT]; rows[n++] = &s_optMode[GM_PLAYAS];
+		break;
+	case 4: // knife
+		rows[n++] = &s_optMode[GM_FRAGS]; rows[n++] = timeOpt; rows[n++] = &s_optMode[GM_RESPAWN];
+		rows[n++] = &s_optMode[GM_PLAYAS]; rows[n++] = &s_optMode[GM_SPEED];
+		break;
+	default: // classic: no options here
+		break;
+	}
+	return n;
+}
+
+void CMenuPCCreateServer::DrawGroup( int x, int y, int w, int h, const char *title )
+{
+	const pcScheme_t &s = g_pcScheme;
+	HFont fb = fTitle.GetPx( s.titleFont, U( 12.5f ));
+	int t = (int)( k * 0.9f ); if( t < 1 ) t = 1;
+	// etched line: dark line + light line under / right of it
+	UI_FillRect( x, y, w, t, s.borderDark );
+	UI_FillRect( x, y + h, w, t, s.borderDark );
+	UI_FillRect( x, y, t, h, s.borderDark );
+	UI_FillRect( x + w, y, t, h + t, s.borderDark );
+	UI_FillRect( x + t, y + t, w - t, t, s.borderLight );
+	UI_FillRect( x, y + h + t, w + t * 2, t, s.borderLight );
+	UI_FillRect( x + t, y + t, t, h - t, s.borderLight );
+	UI_FillRect( x + w + t, y, t, h + t * 2, s.borderLight );
+	// title over the line
+	int tw = PC_TextW( fb, title );
+	UI_FillRect( x + U( 8 ), y - U( 8 ), tw + U( 10 ), U( 16 ), s.bg );
+	PC_Text( fb, x + U( 13 ), y - U( 8 ), tw + U( 4 ), U( 16 ), title, s.textBright, QM_LEFT );
+}
+
+void CMenuPCCreateServer::DrawDrop( const pcsvOpt_t *o, int x, int y, int w, bool label )
 {
 	const pcScheme_t &s = g_pcScheme;
 	HFont f = fText.GetPx( s.font, U( 12.5f ));
 	int h = U( 22 );
 
-	if( o->label && o->label[0] )
+	if( label && o->label && o->label[0] )
 		PC_Text( f, x, y - U( 18 ), U( 280 ), U( 16 ), o->label, s.text, QM_LEFT );
 
 	PC_Box( x, y, w, h, s.bgDark, true );
@@ -715,8 +796,11 @@ void CMenuPCCreateServer::DrawPanel( void )
 
 	if( m_iTab == 0 )
 	{
-		// map list
-		PC_Text( f, X( 28 ), Y( 73 ), U( 200 ), U( 16 ), "Map", s.text, QM_LEFT );
+		// [gamemodes] groups: Map | Server | Game mode | Players
+		DrawGroup( X( 20 ), Y( 72 ), U( 240 ), U( 372 ), "Map" );
+		DrawGroup( X( 272 ), Y( 72 ), U( 348 ), U( 66 ), "Server" );
+		DrawGroup( X( 272 ), Y( 148 ), U( 348 ), U( 182 ), "Game mode" );
+		DrawGroup( X( 272 ), Y( 342 ), U( 348 ), U( 102 ), "Players" );
 		int lx, ly, lw, lh;
 		ListRect( lx, ly, lw, lh );
 		PC_Box( lx, ly, lw, lh, s.bgDark, true );
@@ -752,11 +836,17 @@ void CMenuPCCreateServer::DrawPanel( void )
 		}
 
 		// labels of the right column
-		PC_Text( f, X( 272 ), Y( 73 ), U( 250 ), U( 16 ), "Server name", s.text, QM_LEFT );
-		PC_Text( f, X( 272 ), Y( 187 ), U( 250 ), U( 16 ), "Password", s.text, QM_LEFT );
+		PC_Text( f, X( 282 ), Y( 82 ), U( 116 ), U( 22 ), "Name", s.text, QM_LEFT );
+		PC_Text( f, X( 282 ), Y( 108 ), U( 116 ), U( 22 ), "Password", s.text, QM_LEFT );
 		// sunken border around the fields like VGUI text entries
-		PC_Box( X( 272 ), Y( 91 ), U( 250 ), U( 22 ), g_pcScheme.bgDark, true );
-		PC_Box( X( 272 ), Y( 205 ), U( 170 ), U( 22 ), g_pcScheme.bgDark, true );
+		PC_Box( X( 400 ), Y( 82 ), U( 210 ), U( 22 ), g_pcScheme.bgDark, true );
+		PC_Box( X( 400 ), Y( 108 ), U( 210 ), U( 22 ), g_pcScheme.bgDark, true );
+
+		if( (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" ) == 0 )
+		{
+			PC_Text( f, X( 282 ), Y( 190 ), U( 330 ), U( 18 ), "Original rules: bomb / hostage rounds.", s.textDim, QM_LEFT );
+			PC_Text( f, X( 282 ), Y( 208 ), U( 330 ), U( 18 ), "Round time, money... are in the Game tab.", s.textDim, QM_LEFT );
+		}
 	}
 	else if( m_iTab == 1 )
 	{
@@ -773,7 +863,13 @@ void CMenuPCCreateServer::DrawPanel( void )
 
 	for( int i = 0; i < m_iNumPlaced; i++ )
 	{
-		if( m_placed[i].o->type == SV_DROP )
+		if( m_placed[i].o->type == SV_DROP && m_placed[i].lx > 0 )
+		{
+			// [gamemodes] label on the left of the box
+			PC_Text( f, m_placed[i].lx, m_placed[i].y, m_placed[i].x - m_placed[i].lx - U( 4 ), U( 22 ), m_placed[i].o->label, s.text, QM_LEFT );
+			DrawDrop( m_placed[i].o, m_placed[i].x, m_placed[i].y, m_placed[i].w, false );
+		}
+		else if( m_placed[i].o->type == SV_DROP )
 			DrawDrop( m_placed[i].o, m_placed[i].x, m_placed[i].y, m_placed[i].w );
 		else
 			DrawCheck( m_placed[i].o, m_placed[i].x, m_placed[i].y );
@@ -1259,6 +1355,83 @@ bool CMenuPCCreateServer::PlayerTabClick( void )
 // ---------------------------------------------------------------------------
 // start the server (same steps as the old Create Game page)
 // ---------------------------------------------------------------------------
+// [gamemodes] server cvars of the game mode and of the bot type. Every mode first puts the
+// classic values back (the cvars stay set from one map to the next), then sets its own.
+// mp_gm_* cvars come from regamedll_patch/patch_gamemodes.py, the others are ReGameDLL ones.
+#define PCSV_ADD( ... ) do { if( len < size - 1 ) len += snprintf( cfg + len, size - len, __VA_ARGS__ ); if( len > size - 1 ) len = size - 1; } while( 0 )
+static int PCSV_WriteModeCfg( char *cfg, int len, int size )
+{
+	int mode = (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" );
+	int frags = (int)EngFuncs::GetCvarFloat( "pcsv_gm_frags" );
+	int respawn = (int)EngFuncs::GetCvarFloat( "pcsv_gm_respawn" );
+	int protect = (int)EngFuncs::GetCvarFloat( "pcsv_gm_protect" );
+	int weapons = (int)EngFuncs::GetCvarFloat( "pcsv_gm_weapons" );
+	bool ffa = EngFuncs::GetCvarFloat( "pcsv_gm_playas" ) != 0.0f;
+	float speed = EngFuncs::GetCvarFloat( "pcsv_gm_speed" );
+	if( respawn < 1 ) respawn = 1;
+	if( speed < 0.5f || speed > 3.0f ) speed = 1.0f;
+
+	// classic values
+	PCSV_ADD( "// game mode %d\n", mode );
+	PCSV_ADD( "mp_round_infinite 0\nmp_forcerespawn 0\nmp_respawn_immunitytime 0\nmp_freeforall 0\nmp_fraglimit 0\n" );
+	PCSV_ADD( "mp_gm_teamfrags 0\nmp_gm_freebuy 0\nmp_gm_buymenu 0\nmp_gm_speed 1\n" );
+	PCSV_ADD( "mp_give_player_c4 1\nmp_buy_anywhere 0\nmp_default_weapons_random 0\nmp_free_armor 0\n" );
+	PCSV_ADD( "mp_t_default_weapons_primary \"\"\nmp_ct_default_weapons_primary \"\"\n" );
+	PCSV_ADD( "mp_t_default_weapons_secondary glock18\nmp_ct_default_weapons_secondary usp\n" );
+	PCSV_ADD( "mp_t_give_player_knife 1\nmp_ct_give_player_knife 1\nmp_t_default_grenades \"\"\nmp_ct_default_grenades \"\"\n" );
+	PCSV_ADD( "mp_weapons_allow_map_placed 1\nmp_item_staytime 300\nbot_knives_only 0\n" );
+
+	if( mode >= 1 && mode <= 4 )
+	{
+		if( mode == 1 ) ffa = false; // team deathmatch
+		if( mode == 2 ) ffa = true;  // deathmatch
+		if( mode == 4 ) protect = 1;
+
+		PCSV_ADD( "mp_round_infinite 1\nmp_forcerespawn %d\nmp_respawn_immunitytime %d\nmp_respawn_immunity_effects 1\n", respawn, protect );
+		PCSV_ADD( "mp_freezetime 0\nmp_give_player_c4 0\nmp_item_staytime 15\nmp_maxrounds 0\nmp_winlimit 0\n" );
+		PCSV_ADD( "mp_freeforall %d\nmp_fraglimit %d\nmp_gm_teamfrags %d\n", ffa ? 1 : 0, ffa ? frags : 0, ffa ? 0 : frags );
+
+		if( mode == 3 ) weapons = 1; // gun random = free random weapons
+		if( mode == 4 )
+		{
+			// knife only
+			PCSV_ADD( "mp_t_default_weapons_secondary \"\"\nmp_ct_default_weapons_secondary \"\"\n" );
+			PCSV_ADD( "mp_buytime 0\nmp_weapons_allow_map_placed 0\nbot_knives_only 1\nmp_gm_speed %g\n", speed );
+		}
+		else if( weapons == 0 ) // free, buy menu at spawn
+			PCSV_ADD( "mp_gm_freebuy 1\nmp_gm_buymenu 1\nmp_buy_anywhere 1\nmp_buytime -1\n" );
+		else if( weapons == 1 ) // free, random weapons at every spawn
+		{
+			PCSV_ADD( "mp_default_weapons_random 1\nmp_buytime 0\nmp_free_armor 2\nmp_weapons_allow_map_placed 0\n" );
+			PCSV_ADD( "mp_t_default_weapons_primary \"ak47 m4a1 awp scout aug sg552 famas galil mp5navy p90 ump45 mac10 tmp xm1014 m3 m249\"\n" );
+			PCSV_ADD( "mp_ct_default_weapons_primary \"ak47 m4a1 awp scout aug sg552 famas galil mp5navy p90 ump45 mac10 tmp xm1014 m3 m249\"\n" );
+			PCSV_ADD( "mp_t_default_weapons_secondary \"deagle usp glock18 elite fiveseven p228\"\n" );
+			PCSV_ADD( "mp_ct_default_weapons_secondary \"deagle usp glock18 elite fiveseven p228\"\n" );
+			PCSV_ADD( "mp_t_default_grenades hegrenade\nmp_ct_default_grenades hegrenade\n" );
+		}
+		else if( weapons == 2 ) // buy anywhere
+			PCSV_ADD( "mp_buy_anywhere 1\nmp_buytime -1\n" );
+		else // buy zone only
+			PCSV_ADD( "mp_buytime -1\n" );
+
+		// the new rules start at once
+		PCSV_ADD( "sv_restartround 1\n" );
+	}
+
+	// bot type: ZBot = bot_quota (already written), YaPB = yb_quota
+	int quota = (int)EngFuncs::GetCvarFloat( "pcsv_bot_quota" );
+	if( EngFuncs::GetCvarFloat( "pcsv_bottype" ) != 0.0f )
+	{
+		int diff = (int)EngFuncs::GetCvarFloat( "pcsv_bot_difficulty" ) + 1; // ZBot 0..3 -> YaPB 1..4
+		PCSV_ADD( "bot_quota 0\nyb_quota %d\nyb_difficulty %d\nyb_jasonmode %d\n", quota, diff, mode == 4 ? 1 : 0 );
+	}
+	else
+		PCSV_ADD( "yb_quota 0\n" );
+
+	return len;
+}
+#undef PCSV_ADD
+
 void CMenuPCCreateServer::Start( void )
 {
 	if( m_iNumMaps <= 1 )
@@ -1303,7 +1476,7 @@ void CMenuPCCreateServer::Start( void )
 	UI_ApplyServerSettings();
 
 	// game dll cvars: written to a cfg executed after the map is loaded
-	char cfg[4096];
+	char cfg[8192];
 	int len = snprintf( cfg, sizeof( cfg ), "// written by the Create Server window (cs16-client)\n" );
 	pcsvOpt_t *lists[3] = { s_optServer, s_optGame, s_optBots };
 	int counts[3] = { PCSV_COUNT( s_optServer ), PCSV_COUNT( s_optGame ), PCSV_COUNT( s_optBots ) };
@@ -1317,6 +1490,8 @@ void CMenuPCCreateServer::Start( void )
 			len += snprintf( cfg + len, sizeof( cfg ) - len, "%s \"%s\"\n", o->server, EngFuncs::GetCvarString( o->cvar ));
 		}
 	}
+	// [gamemodes] game mode + bot type (written last, they win over the lines above)
+	len = PCSV_WriteModeCfg( cfg, len, sizeof( cfg ));
 	EngFuncs::COM_SaveFile( "pcmenu_server.cfg", cfg, len );
 
 	// [nametags] the client joins the chosen team / character at once (nametags.cpp)
