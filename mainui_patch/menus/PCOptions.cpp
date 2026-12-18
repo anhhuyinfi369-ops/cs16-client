@@ -697,12 +697,15 @@ void CMenuPCOptions::TabVideo( void )
 	CheckCvar( 92, 360, 244, "Show FPS", "cl_showfps" );
 
 	// menu language (mainui strings are loaded when the game starts)
-	static const char *langs[2] = { "English", "Tiếng Việt" };
-	int lang = EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f ? 1 : 0;
-	if( Drop( 93, 360, 300, 200, "Language (restart the game to apply)", langs, 2, lang ))
+	// ui_vietnamese: 0 = English, 1 = Tieng Viet, 2 = Simplified Chinese ([cs16-zh], "Chinese" is translated by L())
+	static const char *langs[3] = { "English", "Tiếng Việt", "Chinese" };
+	int lang = (int)EngFuncs::GetCvarFloat( "ui_vietnamese" );
+	if( lang < 0 || lang > 2 ) lang = 0;
+	if( Drop( 93, 360, 300, 200, "Language (restart the game to apply)", langs, 3, lang ))
 	{
 		SetCvarValue( "ui_vietnamese", (float)lang );
-		SetCvarValue( "ui_adv_lang", lang ? 0.0f : 1.0f ); // Advanced Settings follows (0 = Vietnamese)
+		// Advanced Settings follows (ui_adv_lang 0 = Vietnamese, 1 = English, 2 = Chinese)
+		SetCvarValue( "ui_adv_lang", lang == 1 ? 0.0f : lang == 2 ? 2.0f : 1.0f );
 		Message( 94, "Language", "Restart the game to apply changes", "OK" );
 	}
 

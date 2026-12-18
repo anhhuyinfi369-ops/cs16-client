@@ -4,7 +4,8 @@ features added to cs16-client (minimap, viewmodel, shadows, legs, ragdoll,
 HL2 flashlight, map brightness, menu).
 
 Opened from Configuration -> Advanced Settings, or console: menu_advsettings
-Language: ui_adv_lang 0 = Tieng Viet, 1 = English
+Language: ui_adv_lang 0 = Tieng Viet, 1 = English, 2 = Simplified Chinese ([cs16-zh],
+only while the menu is in Chinese: ui_vietnamese 2, otherwise English)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -22,6 +23,32 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+// [cs16-zh] Chinese texts (PCLang.cpp)
+bool PCLang_ZhActive( void );
+const char *PCLang_ZhText( const char *en );
+
+// 0 = Tieng Viet, 1 = English, 2 = Chinese (English when the menu is not in Chinese)
+static int Adv_Lang( void )
+{
+	int l = (int)EngFuncs::GetCvarFloat( "ui_adv_lang" );
+	if( l == 2 ) return PCLang_ZhActive() ? 2 : 1;
+	return l ? 1 : 0;
+}
+
+static const char *Adv_T( const char *vi, const char *en )
+{
+	int l = Adv_Lang();
+	return l == 0 ? vi : l == 2 ? PCLang_ZhText( en ) : en;
+}
+
+// language chosen in the window: Chinese also switches the menu to Chinese (after a restart)
+static void Adv_SetLang( int l )
+{
+	EngFuncs::CvarSetValue( "ui_adv_lang", (float)l );
+	if( l == 2 && EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 2.0f )
+		EngFuncs::CvarSetValue( "ui_vietnamese", 2.0f );
+}
 
 // 512x128 alpha atlas, RLE (count,value)
 static const unsigned char g_advAtlasRLE[] = {
@@ -850,8 +877,8 @@ public:
 	void LoadAtlas( void );
 	void ScanFonts( void );
 
-	bool En( void ) const { return EngFuncs::GetCvarFloat( "ui_adv_lang" ) != 0.0f; }
-	const char *T( const char *vi, const char *en ) const { return En() ? en : vi; }
+	bool En( void ) const { return Adv_Lang() != 0; }
+	const char *T( const char *vi, const char *en ) const { return Adv_T( vi, en ); }
 
 	// drawing helpers
 	int  FontH( HFont f ) const;
@@ -1449,12 +1476,14 @@ static void Adv_FooterButtons( int rects[4][4], const CAdvPanel *p )
 	(void)p;
 }
 
-static void Adv_LangButtons( int rects[2][4] )
+static void Adv_LangButtons( int rects[3][4] )
 {
 	int h = AS( 26 ), w = AS( 40 ), y = AY( 26 ) - h / 2;
-	int x = AX( 1200 - 22 - 30 - 18 ) - w * 2;
-	rects[0][0] = x;     rects[0][1] = y; rects[0][2] = w; rects[0][3] = h;
-	rects[1][0] = x + w; rects[1][1] = y; rects[1][2] = w; rects[1][3] = h;
+	int x = AX( 1200 - 22 - 30 - 18 ) - w * 3;
+	for( int i = 0; i < 3; i++ )
+	{
+		rects[i][0] = x + w * i; rects[i][1] = y; rects[i][2] = w; rects[i][3] = h;
+	}
 }
 
 void CAdvPanel::Draw( void )
@@ -1488,18 +1517,20 @@ void CAdvPanel::Draw( void )
 
 	int fb[4][4];
 	Adv_FooterButtons( fb, this );
-	int lb[2][4];
+	int lb[3][4];
 	Adv_LangButtons( lb );
 
-	// language switch
-	bool en = En();
-	for( int i = 0; i < 2; i++ )
+	// language switch: VI / EN / ZH ([cs16-zh])
+	static const char *langNames[3] = { "VI", "EN", "ZH" };
+	int curLang = (int)EngFuncs::GetCvarFloat( "ui_adv_lang" );
+	if( curLang < 0 || curLang > 2 ) curLang = 1;
+	for( int i = 0; i < 3; i++ )
 	{
-		bool on = ( i == 1 ) == en;
+		bool on = i == curLang;
 		if( on ) UI_FillRect( lb[i][0], lb[i][1], lb[i][2], lb[i][3], COL_ORANGE );
-		Text( on ? fBtn : fCtl, lb[i][0], lb[i][1], lb[i][2], lb[i][3], i ? "EN" : "VI", on ? COL_DARKTEXT : COL_TAB, QM_CENTER );
+		Text( on ? fBtn : fCtl, lb[i][0], lb[i][1], lb[i][2], lb[i][3], langNames[i], on ? COL_DARKTEXT : COL_TAB, QM_CENTER );
 	}
-	UI_DrawRectangleExt( lb[0][0], lb[0][1], lb[0][2] * 2, lb[0][3], COL_BORDER, 1 );
+	UI_DrawRectangleExt( lb[0][0], lb[0][1], lb[0][2] * 3, lb[0][3], COL_BORDER, 1 );
 
 	// close button
 	bool hot = m_iPressBtn == BTN_CLOSE;
@@ -1602,7 +1633,7 @@ bool CAdvPanel::KeyDown( int key )
 
 	int fb[4][4];
 	Adv_FooterButtons( fb, this );
-	int lb[2][4];
+	int lb[3][4];
 	Adv_LangButtons( lb );
 
 	m_iPressBtn = -1;
@@ -1616,11 +1647,11 @@ bool CAdvPanel::KeyDown( int key )
 		}
 	}
 
-	for( int i = 0; i < 2; i++ )
+	for( int i = 0; i < 3; i++ )
 	{
 		if( In( lb[i][0], lb[i][1], lb[i][2], lb[i][3] ))
 		{
-			EngFuncs::CvarSetValue( "ui_adv_lang", (float)i );
+			Adv_SetLang( i );
 			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
 			return true;
 		}
@@ -1878,8 +1909,8 @@ public:
 	bool m_bDirect; // opened from the game: go back to the game when closed
 
 private:
-	bool En( void ) const { return EngFuncs::GetCvarFloat( "ui_adv_lang" ) != 0.0f; }
-	const char *T( const char *vi, const char *en ) const { return En() ? en : vi; }
+	bool En( void ) const { return Adv_Lang() != 0; }
+	const char *T( const char *vi, const char *en ) const { return Adv_T( vi, en ); }
 
 	void Ok( void ) { Apply(); Hide(); }
 	void Cancel( void ) { RestoreCvars(); Hide(); }
@@ -2160,11 +2191,13 @@ void CMenuPCAdvSettings::DrawContents( void )
 	LabelWrap( 28, 400, 684, 42, T( tab.tipVi, tab.tipEn ));
 
 	// language + buttons
-	static const char *langs[2] = { "Tiếng Việt", "English" };
-	int lang = En() ? 1 : 0;
-	if( Drop( 50, 10, 464, 110, NULL, langs, 2, lang ))
+	// [cs16-zh] "Chinese" is translated by L() (简体中文 / Tiếng Trung)
+	static const char *langs[3] = { "Tiếng Việt", "English", "Chinese" };
+	int lang = (int)EngFuncs::GetCvarFloat( "ui_adv_lang" );
+	if( lang < 0 || lang > 2 ) lang = 1;
+	if( Drop( 50, 10, 464, 110, NULL, langs, 3, lang ))
 	{
-		EngFuncs::CvarSetValue( "ui_adv_lang", (float)lang );
+		Adv_SetLang( lang );
 		m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
 	}
 	if( Button( 903, 128, 464, 120, 24, T( "Mặc định", "Defaults" ))) Defaults();
