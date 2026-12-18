@@ -339,33 +339,52 @@ else:
             shutil.copyfile(os.path.join(here, 'menus', f), os.path.join(root, 'menus', f))
             print('copied: menus/' + f)
 
-        # Vietnamese language (ui_vietnamese 1): built-in strings put into the dictionary
+        # menu language: ui_vietnamese 1 = Vietnamese, 2 = Simplified Chinese ([cs16-zh]):
+        # built-in strings (PCLang.cpp) put into the dictionary
         lang_src = os.path.join(here, 'menus', 'PCLang.cpp')
         ms_path = os.path.join(root, 'MenuStrings.cpp')
         if os.path.exists(lang_src) and os.path.exists(ms_path):
             shutil.copyfile(lang_src, os.path.join(root, 'menus', 'PCLang.cpp'))
             print('copied: menus/PCLang.cpp')
             s = read(ms_path)
-            if 'PCLang_InsertBuiltin' in s:
-                print('already patched: MenuStrings.cpp (Vietnamese)')
+            lang_code = ('\n\n\t// %s menu language (ui_vietnamese 1 = Vietnamese, 2 = Simplified Chinese):\n'
+                         '\t// built-in strings, then resource/mainui_<language>.txt if there is one\n'
+                         '\tif( EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f )\n'
+                         '\t{\n'
+                         '\t\tconst char *pcLangName = EngFuncs::GetCvarFloat( "ui_vietnamese" ) == 2.0f ? "schinese" : "vietnamese";\n'
+                         '\t\tchar pcLangFile[64];\n'
+                         '\t\tPCLang_InsertBuiltin( Dictionary_Insert );\n'
+                         '\t\tsnprintf( pcLangFile, sizeof( pcLangFile ), "resource/mainui_%%s.txt", pcLangName );\n'
+                         '\t\tif( EngFuncs::FileExists( pcLangFile ))\n'
+                         '\t\t\tLocalize_AddToDictionary( "mainui", pcLangName );\n'
+                         '\t}\n') % PCM
+            # code of an older run (Vietnamese only): replaced by the new one
+            old_code = ('\n\n\t// %s Vietnamese: built-in strings, then resource/mainui_vietnamese.txt if there is one\n'
+                        '\tif( EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f )\n'
+                        '\t{\n'
+                        '\t\tPCLang_InsertBuiltin( Dictionary_Insert );\n'
+                        '\t\tif( EngFuncs::FileExists( "resource/mainui_vietnamese.txt" ))\n'
+                        '\t\t\tLocalize_AddToDictionary( "mainui", "vietnamese" );\n'
+                        '\t}\n') % PCM
+            if 'schinese' in s:
+                print('already patched: MenuStrings.cpp (menu language)')
+            elif old_code in s:
+                s = s.replace(old_code, lang_code)
+                write(ms_path, s)
+                print('patched (Vietnamese -> Vietnamese + Chinese): MenuStrings.cpp')
+            elif 'PCLang_InsertBuiltin' in s:
+                print('WARNING: MenuStrings.cpp has an unknown version of the language code, Chinese file resource/mainui_schinese.txt not loaded')
             else:
                 m = re.search(r'UI_InitAliasStrings\s*\(\s*\)\s*;', s)
                 if m:
-                    code = (m.group(0) + '\n\n\t// %s Vietnamese: built-in strings, then resource/mainui_vietnamese.txt if there is one\n'
-                            '\tif( EngFuncs::GetCvarFloat( "ui_vietnamese" ) != 0.0f )\n'
-                            '\t{\n'
-                            '\t\tPCLang_InsertBuiltin( Dictionary_Insert );\n'
-                            '\t\tif( EngFuncs::FileExists( "resource/mainui_vietnamese.txt" ))\n'
-                            '\t\t\tLocalize_AddToDictionary( "mainui", "vietnamese" );\n'
-                            '\t}\n') % PCM
-                    s = s[:m.start()] + code + s[m.end():]
+                    s = s[:m.start()] + m.group(0) + lang_code + s[m.end():]
                     includes = list(re.finditer(r'^[ \t]*#[ \t]*include[^\n]*\n', s, re.M))
                     pos = includes[-1].end() if includes else 0
                     s = s[:pos] + 'void PCLang_InsertBuiltin( void (*insert)( const char *key, const char *value )); // %s\n' % PCM + s[pos:]
                     write(ms_path, s)
-                    print('patched (Vietnamese language): MenuStrings.cpp')
+                    print('patched (menu language): MenuStrings.cpp')
                 else:
-                    print('WARNING: UI_InitAliasStrings() not found in MenuStrings.cpp, Vietnamese skipped')
+                    print('WARNING: UI_InitAliasStrings() not found in MenuStrings.cpp, menu language skipped')
 
         # Create Server window: the old page becomes UI_ClassicCreateGame_Menu
         cg_src = os.path.join(here, 'menus', 'PCCreateServer.cpp')
@@ -1002,3 +1021,74 @@ for fname in ('JoinGame.cpp', 'BuyMenu.cpp'):
     else:
         shutil.copyfile(src, dst)
         print('copied (%s): menus/client/%s' % (NT, fname))
+
+
+# ---- 8. [cs16-zh] Simplified Chinese menu (ui_vietnamese 2, Options -> Video -> Language)
+#         a) every menu font uses gfx/fonts/chinese.ttf while the menu is in Chinese
+#         b) the Chinese letters of PCLang.cpp (s_pcZhChars) are put into the font textures
+#            (the menu fonts only render the letters they are given)
+ZHM = '[cs16-zh]'
+done_zh_font = False
+for path in cpp_files():
+    s = read(path)
+    m = font_fn.search(s)
+    if not m:
+        continue
+    done_zh_font = True
+    if ZHM in s:
+        print('already patched:', os.path.relpath(path, root))
+        break
+    name, out, size = m.group(2), m.group(3), m.group(4)
+    code = ('\n\t// %s Chinese menu: all menu fonts use the Chinese font (gfx/fonts/chinese.ttf)\n'
+            '\t{\n'
+            '\t\textern const char *PCLang_ZhFontFile( void );\n'
+            '\t\tconst char *zhFont = PCLang_ZhFontFile();\n'
+            '\t\tif( zhFont && strcmp( %s, "Bitmap Font" ))\n'
+            '\t\t{\n'
+            '\t\t\tQ_strncpy( %s, zhFont, %s );\n'
+            '\t\t\treturn true;\n'
+            '\t\t}\n'
+            '\t}\n') % (ZHM, name, out, size)
+    s = s[:m.end()] + code + s[m.end():]
+    write(path, s)
+    print('patched (%s Chinese font):' % ZHM, os.path.relpath(path, root))
+    break
+if not done_zh_font:
+    print('WARNING: CFontManager::FindFontDataFile not found, the Chinese menu will have no Chinese letters')
+
+done_zh_chars = False
+up_re = re.compile(r'(\n([ \t]*)font\s*->\s*UploadGlyphsForRanges\s*\(\s*range\s*,\s*V_ARRAYSIZE\s*\(\s*range\s*\)\s*\)\s*;)')
+for path in cpp_files():
+    s = read(path)
+    if 'CFontManager::UploadTextureForFont' not in s:
+        continue
+    m = up_re.search(s, s.index('CFontManager::UploadTextureForFont'))
+    if not m:
+        continue
+    done_zh_chars = True
+    if 'PCLang_ZhChars' in s:
+        print('already patched:', os.path.relpath(path, root))
+        break
+    ind = m.group(2)
+    code = ('\n{i}// {mark} Chinese menu: its letters first (a font cache of another language does not match then)\n'
+            '{i}{{\n'
+            '{i}\textern const uint32_t *PCLang_ZhChars( size_t *count );\n'
+            '{i}\tsize_t zhCount = 0;\n'
+            '{i}\tconst uint32_t *zhChars = PCLang_ZhChars( &zhCount );\n'
+            '{i}\tif( zhChars && zhCount )\n'
+            '{i}\t{{\n'
+            '{i}\t\tcharRange_t zhRange[V_ARRAYSIZE( range ) + 1];\n'
+            '{i}\t\tzhRange[0].chMin = 0; zhRange[0].chMax = 0;\n'
+            '{i}\t\tzhRange[0].sequence = zhChars; zhRange[0].size = zhCount;\n'
+            '{i}\t\tfor( size_t r = 0; r < V_ARRAYSIZE( range ); r++ )\n'
+            '{i}\t\t\tzhRange[r + 1] = range[r];\n'
+            '{i}\t\tfont->UploadGlyphsForRanges( zhRange, V_ARRAYSIZE( zhRange ));\n'
+            '{i}\t\treturn;\n'
+            '{i}\t}}\n'
+            '{i}}}').format(i=ind, mark=ZHM)
+    s = s[:m.start()] + code + s[m.start():]
+    write(path, s)
+    print('patched (%s Chinese letters in the fonts):' % ZHM, os.path.relpath(path, root))
+    break
+if not done_zh_chars:
+    print('WARNING: font->UploadGlyphsForRanges( range, ... ) not found, the Chinese menu will have no Chinese letters')
