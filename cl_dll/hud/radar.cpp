@@ -37,6 +37,8 @@ version.
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+bool CL_IsFreeForAll( void ); // nametags.cpp [gamemodes]: solo modes hide the other players
 #ifndef M_PI
 #define M_PI		3.14159265358979323846	// matches value in gcc v2 math.h
 #endif
@@ -411,6 +413,10 @@ int CHudRadar::Draw(float flTime)
 
 		// skip non-teammates
 		if( g_PlayerExtraInfo[i].teamnumber != iTeamNumber )
+			continue;
+
+		// [gamemodes] solo modes: nobody is a teammate, no positions on the radar
+		if( CL_IsFreeForAll( ))
 			continue;
 
 		// decide should player draw at this time. For flashing.
@@ -1506,7 +1512,7 @@ void CHudRadar::DrawMinimapIcons( float flTime )
 	// teammates
 	for( int i = 1; i < 33; i++ )
 	{
-		if( i == me || g_PlayerExtraInfo[i].teamnumber != myTeam )
+		if( i == me || g_PlayerExtraInfo[i].teamnumber != myTeam || CL_IsFreeForAll( )) // [gamemodes] solo: hidden
 		{
 			m_bWasDead[i] = false;
 			continue;
