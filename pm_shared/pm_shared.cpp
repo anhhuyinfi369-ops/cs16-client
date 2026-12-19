@@ -1101,14 +1101,30 @@ usedown:
 
 // [slide] ---- run + duck = slide -------------------------------------------------------------
 // state in pmove->fuser1, 1/100 s: (slide time + cooldown) counting down, > SLIDE_COOLDOWN = sliding
-#define SLIDE_TIME          75.0f   // 0.75 s of sliding
-#define SLIDE_COOLDOWN      50.0f   // 0.5 s before the next slide
-#define SLIDE_START_RATIO   0.75f   // must run at >= 75% of the max speed ...
+// The numbers can be changed on the server with cvars (mp_slide_time, mp_slide_cooldown,
+// mp_slide_boost, mp_slide_maxboost, mp_slide_friction, mp_slide_stopspeed, mp_slide_runspeed).
+// The server puts them in the physinfo string, so the client predicts with the same numbers.
+// No key (old server) = the default below.
+float g_flSlideCooldownPM = 50.0f; // last SLIDE_COOLDOWN used (the client renderer reads it)
+
+static float PM_SlideKey(const char *key, float def, float lo, float hi)
+{
+	const char *v = pmove->PM_Info_ValueForKey(pmove->physinfo, key);
+	float f = (v && v[0]) ? (float)atof(v) : def;
+
+	if (!(f >= lo)) f = lo; // also NaN
+	if (f > hi) f = hi;
+	return f;
+}
+
+#define SLIDE_TIME          PM_SlideKey("sdt", 75.0f, 10.0f, 300.0f)  // 1/100 s of sliding (mp_slide_time 0.75)
+#define SLIDE_COOLDOWN      PM_SlideKey("sdc", 50.0f, 0.0f, 200.0f)   // 1/100 s before the next slide (mp_slide_cooldown 0.5)
+#define SLIDE_START_RATIO   PM_SlideKey("sds", 0.75f, 0.0f, 2.0f)     // run + duck: must run at >= this part of the max speed (mp_slide_runspeed)
 #define SLIDE_START_MIN     140.0f  // ... and at least this fast
-#define SLIDE_END_RATIO     0.36f   // stops when slower than this part of the max speed
-#define SLIDE_BOOST         1.25f   // speed x1.25 when the slide starts
-#define SLIDE_BOOST_MAX     1.35f   // but at most 1.35 x max speed
-#define SLIDE_FRICTION      0.22f   // ground friction x0.22 while sliding
+#define SLIDE_END_RATIO     PM_SlideKey("sde", 0.36f, 0.0f, 1.0f)     // stops when slower than this part of the max speed (mp_slide_stopspeed)
+#define SLIDE_BOOST         PM_SlideKey("sdb", 1.25f, 0.5f, 3.0f)     // speed x this when the slide starts (mp_slide_boost)
+#define SLIDE_BOOST_MAX     PM_SlideKey("sdm", 1.35f, 0.5f, 3.0f)     // but at most this x max speed (mp_slide_maxboost)
+#define SLIDE_FRICTION      PM_SlideKey("sdf", 0.22f, 0.0f, 1.0f)     // ground friction x this while sliding (mp_slide_friction)
 #define SLIDE_KEY_MIN       1.0f    // slide key: slides when moving faster than this
 #define IN_SLIDE            IN_ALT1 // slide key bit (client: +slide / +truot)
 
@@ -1120,13 +1136,16 @@ int PM_SlideAllowed()
 
 int PM_SlideActive()
 {
-	return (pmove->fuser1 > SLIDE_COOLDOWN) ? 1 : 0;
+	g_flSlideCooldownPM = SLIDE_COOLDOWN;
+	return (pmove->fuser1 > g_flSlideCooldownPM) ? 1 : 0;
 }
 
 static void PM_SlideStop()
 {
-	if (pmove->fuser1 > SLIDE_COOLDOWN)
-		pmove->fuser1 = SLIDE_COOLDOWN;
+	const float cooldown = SLIDE_COOLDOWN;
+
+	if (pmove->fuser1 > cooldown)
+		pmove->fuser1 = cooldown;
 }
 
 // called from PM_Duck before the duck code; duckpressed = the duck key went down this frame
@@ -1193,8 +1212,10 @@ void PM_SlideCheck(int duckpressed)
 		newspeed = speed * SLIDE_BOOST;
 	}
 
-	if (newspeed > maxspeed * SLIDE_BOOST_MAX)
-		newspeed = maxspeed * SLIDE_BOOST_MAX;
+	const float boostmax = SLIDE_BOOST_MAX;
+
+	if (newspeed > maxspeed * boostmax)
+		newspeed = maxspeed * boostmax;
 
 	if (newspeed > speed)
 	{
