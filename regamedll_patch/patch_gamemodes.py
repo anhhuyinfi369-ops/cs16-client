@@ -10,13 +10,14 @@
 #   mp_gm_teamfrags N  (0 = off) every kill of an enemy gives 1 point to the team of the
 #                      killer (the team score of the scoreboard). The first team that has
 #                      N points wins and the map changes. Off when mp_freeforall is 1.
-#   mp_gm_freebuy 1    weapons cost nothing: money is set to mp_maxmoney at every spawn and
-#                      buying does not take money.
+#   mp_gm_freebuy 1    free weapons: the money is always mp_maxmoney ($16000, set again after
+#                      every purchase) and the money of the HUD is hidden.
 #   mp_gm_buymenu 1    the buy menu opens by itself when a (human) player spawns.
 #   mp_gm_speed X      running speed multiplier (1 = normal, 1.25 = fast). sv_maxspeed is
 #                      raised when it would cut the speed.
-#   mp_gm_randomspawn 1  spawn at a random spawn point of the map (T and CT points), far from
-#                      the enemies (no info_spawn_point / .nav file needed).
+#   mp_randomspawn 1   (ReGameDLL cvar) random spawn. ReGameDLL uses the info_spawn_point
+#                      entities, made from the .nav file of the map; when the map has none,
+#                      this patch takes a random free T or CT spawn point far from the enemies.
 #   mp_gm_gunonkill 1  gun random: every kill of an enemy gives the killer a new random
 #                      primary weapon and pistol (full ammo).
 #
@@ -54,7 +55,6 @@ extern cvar_t gm_teamfrags;
 extern cvar_t gm_freebuy;
 extern cvar_t gm_buymenu;
 extern cvar_t gm_speed;
-extern cvar_t gm_randomspawn;
 extern cvar_t gm_gunonkill;
 ''' % MARK
 
@@ -153,14 +153,12 @@ else:
              + 'cvar_t gm_freebuy   = { "mp_gm_freebuy", "0", FCVAR_SERVER, 0.0f, nullptr };   // %s weapons cost nothing\n' % MARK
              + 'cvar_t gm_buymenu   = { "mp_gm_buymenu", "0", FCVAR_SERVER, 0.0f, nullptr };   // %s buy menu at spawn\n' % MARK
              + 'cvar_t gm_speed     = { "mp_gm_speed", "1", FCVAR_SERVER, 1.0f, nullptr };     // %s running speed\n' % MARK
-             + 'cvar_t gm_randomspawn = { "mp_gm_randomspawn", "0", FCVAR_SERVER, 0.0f, nullptr }; // %s random spawn points\n' % MARK
              + 'cvar_t gm_gunonkill = { "mp_gm_gunonkill", "0", FCVAR_SERVER, 0.0f, nullptr }; // %s new random gun per kill\n' % MARK
              + s[m.end():m2.end()]
              + '%sCVAR_REGISTER(&gm_teamfrags); // %s\n' % (ind, MARK)
              + '%sCVAR_REGISTER(&gm_freebuy);\n' % ind
              + '%sCVAR_REGISTER(&gm_buymenu);\n' % ind
              + '%sCVAR_REGISTER(&gm_speed);\n' % ind
-             + '%sCVAR_REGISTER(&gm_randomspawn);\n' % ind
              + '%sCVAR_REGISTER(&gm_gunonkill);\n' % ind
              + s[m2.end():])
         write(p, s, crlf)
@@ -238,8 +236,13 @@ else:
     else:
         i = eq.group(1)
         code = '''%(i)s// %(M)s free weapons: full money at every spawn, buy menu opens by itself
-%(i)sif (gm_freebuy.value != 0.0f && pPlayer->m_iAccount < (int)maxmoney.value)
-%(i)s	pPlayer->AddAccount((int)maxmoney.value - pPlayer->m_iAccount, RT_NONE, false);
+%(i)sif (gm_freebuy.value != 0.0f)
+%(i)s{
+%(i)s	pPlayer->AddAccount(0, RT_NONE, false); // sets $16000 (see AddAccount)
+%(i)s	pPlayer->m_iHideHUD |= HIDEHUD_MONEY;
+%(i)s}
+%(i)selse
+%(i)s	pPlayer->m_iHideHUD &= ~HIDEHUD_MONEY;
 %(i)sif (gm_buymenu.value != 0.0f && !pPlayer->IsBot() && (pPlayer->m_iTeam == CT || pPlayer->m_iTeam == TERRORIST))
 %(i)s	CLIENT_COMMAND(pPlayer->edict(), "buy\\n");
 ''' % {'i': i, 'M': MARK}
@@ -258,9 +261,11 @@ if MARK in s:
     print('already patched: dlls/player.cpp')
 else:
     ok = True
-    # 3a. every AddAccount (REGAMEDLL_ADD and the other one): no money taken for a purchase
+    # 3a. every AddAccount (REGAMEDLL_ADD and the other one): with free weapons the money is
+    #     always the maximum, whatever was bought or won
     n = 0
     pat = re.compile(r'void\s+EXT_FUNC\s+CBasePlayer::__API_HOOK\(AddAccount\)\s*\(\s*int\s+amount\s*,\s*RewardType\s+type\s*,\s*bool\s+bTrackChange\s*\)\s*\{\n')
+    addl = re.compile(r'\n([ \t]*)m_iAccount\s*\+=\s*amount\s*;[^\n]*\n')
     pos = 0
     first = None
     while True:
@@ -269,11 +274,14 @@ else:
             break
         if first is None:
             first = m.start()
-        code = ('\t// %s free weapons: buying does not take money\n'
-                '\tif (gm_freebuy.value != 0.0f && amount < 0 && type == RT_PLAYER_BOUGHT_SOMETHING)\n'
-                '\t\tamount = 0;\n\n') % MARK
-        s = s[:m.end()] + code + s[m.end():]
-        pos = m.end() + len(code)
+        a = addl.search(s, m.end() - 1)
+        if not a or a.start() - m.end() > 600:
+            break
+        code = ('%s// %s free weapons: money always $16000 (mp_maxmoney)\n'
+                '%sif (gm_freebuy.value != 0.0f)\n'
+                '%s\tm_iAccount = (maxmoney.value > 0.0f) ? (int)maxmoney.value : 16000;\n') % (a.group(1), MARK, a.group(1), a.group(1))
+        s = s[:a.end()] + code + s[a.end():]
+        pos = a.end() + len(code)
         n += 1
     if n == 0:
         FAILED.append('player.cpp: AddAccount not found')
@@ -306,7 +314,9 @@ else:
         code = '''
 	// %s random spawn: any T or CT spawn point that is free, the one farthest from the enemies
 	// of a few random tries
-	if (gm_randomspawn.value != 0.0f && g_pGameRules->IsDeathmatch() && !m_bIsVIP)
+	// (ReGameDLL itself uses info_spawn_point, made from the .nav file: only when there is none)
+	if (randomspawn.value > 0 && g_pGameRules->IsDeathmatch() && !m_bIsVIP
+		&& FNullEnt(UTIL_FindEntityByClassname(nullptr, "info_spawn_point")))
 	{
 		CBaseEntity *spots[128];
 		int numSpots = 0;
