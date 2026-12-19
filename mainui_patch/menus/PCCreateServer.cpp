@@ -855,7 +855,7 @@ void CMenuPCCreateServer::DrawPanel( void )
 		{
 			const pcsvOpt_t *rows[GM_MAX_ROWS];
 			int n = ModeRows( rows );
-			PC_Text( f, X( 282 ), Y( 176 + n * 24 + 2 ), U( 332 ), U( 18 ), "Free: always $16000, buy menu opens at spawn.", s.textDim, QM_LEFT );
+			PC_Text( f, X( 282 ), Y( 176 + n * 24 + 2 ), U( 332 ), U( 18 ), "Free: always $16000, buy anywhere.", s.textDim, QM_LEFT );
 		}
 		if( gmode == 0 )
 		{
@@ -1420,7 +1420,7 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 			PCSV_ADD( "mp_buytime 0\nmp_weapons_allow_map_placed 0\nbot_knives_only 1\nmp_gm_speed %g\n", speed );
 		}
 		else if( weapons == 0 ) // free: money always $16000 (hidden), buy menu at spawn
-			PCSV_ADD( "mp_gm_freebuy 1\nmp_gm_buymenu 1\nmp_buy_anywhere 1\nmp_buytime -1\nmp_maxmoney 16000\n" );
+			PCSV_ADD( "mp_gm_freebuy 1\nmp_buy_anywhere 1\nmp_buytime -1\nmp_maxmoney 16000\n" );
 		else if( weapons == 2 ) // gun random: random weapons at every spawn
 		{
 			PCSV_ADD( "mp_default_weapons_random 1\nmp_buytime 0\nmp_free_armor 2\nmp_weapons_allow_map_placed 0\n" );
