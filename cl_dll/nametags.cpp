@@ -15,6 +15,7 @@ nametags.cpp -- [nametags] cs16client patch
      cl_nametags_size   1.6  size of the text (0.5 .. 3)
      cl_nametags_bg     110  opacity of the black box behind the text (0 = no box)
      cl_nametags_height 44   height above the player origin (20 .. 80)
+   In free for all modes (mp_freeforall 1) no names are drawn.
 
    A normal server sends only the players that are near you: players far away behind
    many walls are not sent, so their names cannot be drawn. regamedll_patch/patch_nametags.py
@@ -111,11 +112,25 @@ bool CL_PlayerIsBot( int idx )
 // ---------------------------------------------------------------------------
 // 1. name tags
 // ---------------------------------------------------------------------------
+// [gamemodes] free for all (DM, Gun Random / Knife solo): the server cvar mp_freeforall.
+// It can be read on a listen server (Create Server): server and client share the cvars.
+bool CL_IsFreeForAll( void )
+{
+	static cvar_t *s_pFFA = NULL;
+	if( !s_pFFA )
+		s_pFFA = gEngfuncs.pfnGetCvarPointer( "mp_freeforall" );
+	return s_pFFA && s_pFFA->value != 0.0f;
+}
+
 void NameTags_Draw( void )
 {
 	NameTags_Cvars();
 
 	if( !s_pTags->value || gHUD.m_iIntermission )
+		return;
+
+	// [gamemodes] solo modes: no names above the heads at all
+	if( CL_IsFreeForAll( ))
 		return;
 
 	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
