@@ -622,7 +622,7 @@ ZH = {
 "YaPB": "YaPB",
 "Original rules: bomb / hostage rounds.": "原版规则：爆破 / 解救人质回合。",
 "Round time, money... are in the Game tab.": "回合时间、金钱等在“游戏”页设置。",
-"Free: always $16000, buy menu opens at spawn.": "免费：始终 $16000，复活时打开购买菜单。",
+"Free: always $16000, buy anywhere.": "免费：始终 $16000，随地都可购买。",
 }
 
 # Advanced Settings window (key = English text)
