@@ -1092,3 +1092,54 @@ for path in cpp_files():
     break
 if not done_zh_chars:
     print('WARNING: font->UploadGlyphsForRanges( range, ... ) not found, the Chinese menu will have no Chinese letters')
+
+# ---- 9. [cs16-ingamebg] in game the menu background is see-through, like CS 1.6 PC:
+#         the game keeps being drawn behind the menu (ui_renderworld 1) with a light shade
+#         instead of the opaque background picture / black.
+#         ui_ingame_transparent 1 = on (default), 0 = old look; ui_ingame_shade 0..255 (default 70)
+IGB = '[cs16-ingamebg]'
+done_igb = False
+for path in cpp_files():
+    if os.path.basename(path) != 'BackgroundBitmap.cpp':
+        continue
+    s = read(path)
+    if IGB in s:
+        print('already patched:', os.path.relpath(path, root))
+        done_igb = True
+        break
+    m = re.search(r'void\s+CMenuBackgroundBitmap::Draw\s*\(\s*(void)?\s*\)\s*\{', s)
+    if not m:
+        break
+    m2 = re.compile(r'\n([ \t]*)if\s*\(\s*EngFuncs::ClientInGame\s*\(\s*\)\s*\)\s*\n[ \t]*\{').search(s, m.end())
+    if not m2:
+        break
+    ind = m2.group(1)
+    code = ('\n{i}// {mark} in game: the game is drawn behind the menu (see-through, like CS 1.6 PC)\n'
+            '{i}if( EngFuncs::ClientInGame() && !EngFuncs::GetCvarFloat( "cl_background" ))\n'
+            '{i}{{\n'
+            '{i}\tstatic bool s_igbReg = false;\n'
+            '{i}\tif( !s_igbReg )\n'
+            '{i}\t{{\n'
+            '{i}\t\ts_igbReg = true;\n'
+            '{i}\t\tEngFuncs::CvarRegister( "ui_ingame_transparent", "1", FCVAR_ARCHIVE );\n'
+            '{i}\t\tEngFuncs::CvarRegister( "ui_ingame_shade", "70", FCVAR_ARCHIVE );\n'
+            '{i}\t}}\n'
+            '{i}\tif( EngFuncs::GetCvarFloat( "ui_ingame_transparent" ) != 0.0f )\n'
+            '{i}\t{{\n'
+            '{i}\t\tif( EngFuncs::GetCvarFloat( "ui_renderworld" ) == 0.0f )\n'
+            '{i}\t\t\tEngFuncs::CvarSetValue( "ui_renderworld", 1.0f ); // engine: keep drawing the world while the menu is open\n'
+            '{i}\t\tint shade = (int)EngFuncs::GetCvarFloat( "ui_ingame_shade" );\n'
+            '{i}\t\tif( shade < 0 ) shade = 0;\n'
+            '{i}\t\tif( shade > 255 ) shade = 255;\n'
+            '{i}\t\tif( shade > 0 )\n'
+            '{i}\t\t\tUI_FillRect( m_scPos, m_scSize, PackRGBA( 0, 0, 0, shade ));\n'
+            '{i}\t\treturn;\n'
+            '{i}\t}}\n'
+            '{i}}}\n').format(i=ind, mark=IGB)
+    s = s[:m2.start()] + code + s[m2.start():]
+    write(path, s)
+    print('patched (%s see-through menu in game):' % IGB, os.path.relpath(path, root))
+    done_igb = True
+    break
+if not done_igb:
+    print('WARNING: CMenuBackgroundBitmap::Draw not found, the menu background in game stays opaque')
