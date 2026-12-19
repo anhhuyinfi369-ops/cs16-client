@@ -102,6 +102,10 @@ mstudioanim_t *CGameStudioModelRenderer::LookupAnimation(mstudioseqdesc_t *pseqd
 	return panim;
 }
 
+// KICK: 0..1 how much the legs stand still while this player kicks (defined in the EMOTES block)
+float Emote_KickLegWeight(int player, bool *pCrouch);
+static bool Emote_NameEq(const char *a, const char *b);
+
 void CGameStudioModelRenderer::StudioSetupBones(void)
 {
 	int i;
@@ -336,6 +340,33 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 
 		panim = StudioGetAnim(m_pRenderModel, pseqdesc);
 		StudioCalcRotations(pos2, q2, pseqdesc, panim, m_pPlayerInfo->gaitframe);
+
+		// KICK: no run / walk legs while kicking (also when the player keeps moving):
+		// the legs take the standing idle pose, so only the kick motion is seen
+		bool kickCrouch = false;
+		float kickW = Emote_KickLegWeight(m_pCurrentEntity->index, &kickCrouch);
+
+		if (kickW > 0.0f)
+		{
+			const char *want = kickCrouch ? "crouch_idle" : "idle1";
+			mstudioseqdesc_t *pidle = NULL;
+			mstudioseqdesc_t *pall = (mstudioseqdesc_t *)((byte *)m_pStudioHeader + m_pStudioHeader->seqindex);
+
+			for (i = 0; i < m_pStudioHeader->numseq; i++)
+			{
+				if (Emote_NameEq(pall[i].label, want))
+				{
+					pidle = &pall[i];
+					break;
+				}
+			}
+
+			if (pidle && pidle != pseqdesc)
+			{
+				StudioCalcRotations(pos3, q3, pidle, StudioGetAnim(m_pRenderModel, pidle), 0);
+				StudioSlerpBones(q2, pos2, q3, pos3, kickW);
+			}
+		}
 
 		for (i = 0; i < m_pStudioHeader->numbones; i++)
 		{
@@ -1447,6 +1478,7 @@ static int MsgFunc_KickAnim(const char *pszName, int iSize, void *pbuf)
 #define SHOVE_VIEW_TIME 0.45f
 static float s_shoveViewStart = -100.0f;	// first person weapon swing start (client time)
 static float s_shoveNext = 0.0f;
+static float s_shoveCooldown = 0.7f;	// mp_shove_cooldown, the server sends it in "ShoveAnim"
 
 static int Emote_LocalIndex(void);
 
@@ -1466,7 +1498,7 @@ static void Cmd_Shove(void)
 	if (now < s_shoveNext || gHUD.m_Health.m_iHealth <= 0 || g_iUser1)
 		return;
 
-	s_shoveNext = now + 0.7f; // = mp_shove_cooldown
+	s_shoveNext = now + s_shoveCooldown; // = mp_shove_cooldown
 	Shove_StartView();	// swing at once, the server message comes later
 	gEngfuncs.pfnServerCmd("shove_sv");
 }
@@ -1475,10 +1507,17 @@ static int MsgFunc_ShoveAnim(const char *pszName, int iSize, void *pbuf)
 {
 	BufferReader reader(pszName, pbuf, iSize);
 	int idx = reader.ReadByte();
+	float cd = (iSize >= 2) ? reader.ReadByte() / 20.0f : -1.0f;	// older servers send 1 byte
 
 	if (idx >= 1 && idx <= MAX_CLIENTS)
 	{
 		Emote_StartEx(idx, "shove", false, true);
+
+		if (idx == Emote_LocalIndex() && cd >= 0.0f)
+		{
+			s_shoveCooldown = max(0.2f, cd);
+			s_shoveNext = Emote_Now() + s_shoveCooldown - 0.1f; // the message comes a little late
+		}
 
 		// our own shove started by somebody else (a bind to shove_sv): swing the weapon too
 		if (idx == Emote_LocalIndex() && Emote_Now() - s_shoveViewStart > 0.3f)
@@ -1489,6 +1528,57 @@ static int MsgFunc_ShoveAnim(const char *pszName, int iSize, void *pbuf)
 }
 
 static float Emote_Key(float u, const float *k, int n);
+
+// ---- HOLD: keep the button pressed = kick / shove again as soon as the cooldown ends --------
+// +kick / -kick (+da_chan), +shove / -shove (+vay_sung). The server keeps the cooldown
+// (mp_kick_cooldown / mp_shove_cooldown): while held the client asks again every 0.1 s and
+// the server answers only when the cooldown is over.
+#define HOLD_RETRY 0.1f
+static bool s_kickHeld, s_shoveHeld;
+static float s_kickRetry;
+
+static void Cmd_KickHoldDown(void)
+{
+	s_kickHeld = true;
+	s_kickRetry = Emote_Now() + HOLD_RETRY;
+	Cmd_KickAttack();	// the first kick at once
+}
+
+static void Cmd_KickHoldUp(void) { s_kickHeld = false; }
+
+static void Cmd_ShoveHoldDown(void)
+{
+	s_shoveHeld = true;
+	Cmd_Shove();
+}
+
+static void Cmd_ShoveHoldUp(void) { s_shoveHeld = false; }
+
+// every frame (Emote_Frame)
+static void Hold_Frame(float now)
+{
+	// dead / spectating: let go
+	if (gHUD.m_Health.m_iHealth <= 0 || g_iUser1)
+	{
+		s_kickHeld = s_shoveHeld = false;
+		return;
+	}
+
+	if (s_kickHeld)
+	{
+		if (s_kickRetry - now > 5.0f)	// the clock went back (new map)
+			s_kickRetry = now;
+
+		if (now >= s_kickRetry)
+		{
+			s_kickRetry = now + HOLD_RETRY;
+			Cmd_KickAttack();
+		}
+	}
+
+	if (s_shoveHeld)
+		Cmd_Shove();	// it waits for its own cooldown (s_shoveNext)
+}
 
 // first person weapon offset while shoving; false = no shove going on
 static bool Shove_ViewOffset(float *fwd, float *right, float *up, float *ang)
@@ -1566,6 +1656,34 @@ static int Emote_LocalIndex(void)
 	cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
 
 	return lp ? lp->index : 0;
+}
+
+// KICK: 0..1 how much the legs drop the run / walk animation for the standing pose
+// (StudioSetupBones). cl_kick_legs_idle 0 = keep the run legs (old behaviour).
+float Emote_KickLegWeight(int player, bool *pCrouch)
+{
+	static cvar_t *pIdle = NULL;
+
+	if (player < 1 || player > MAX_CLIENTS)
+		return 0.0f;
+
+	const emote_state_t &e = s_emo[player];
+
+	if (!e.active || e.builtin == EMO_DANCE || e.builtin == EMO_SHOVE || !Emote_NameEq(e.name, "kick"))
+		return 0.0f;
+
+	if (!pIdle)
+		pIdle = CVAR_CREATE("cl_kick_legs_idle", "1", FCVAR_ARCHIVE);
+
+	if (pIdle && pIdle->value <= 0.0f)
+		return 0.0f;
+
+	cl_entity_t *ent = gEngfuncs.GetEntityByIndex(player);
+
+	if (pCrouch)
+		*pCrouch = ent && ent->curstate.usehull == 1;
+
+	return Emote_Weight(e, Emote_Now(), NULL);
 }
 
 static void Cmd_Emote(void)
@@ -1653,6 +1771,15 @@ void Emote_Init(void)
 	gEngfuncs.pfnAddCommand("shove", Cmd_Shove); // SHOVE
 	gEngfuncs.pfnAddCommand("vay_sung", Cmd_Shove);
 	gEngfuncs.pfnHookUserMsg("ShoveAnim", MsgFunc_ShoveAnim);
+	// HOLD: hold the button = kick / shove again and again (touch buttons +kick / +shove)
+	gEngfuncs.pfnAddCommand("+kick", Cmd_KickHoldDown);
+	gEngfuncs.pfnAddCommand("-kick", Cmd_KickHoldUp);
+	gEngfuncs.pfnAddCommand("+da_chan", Cmd_KickHoldDown);
+	gEngfuncs.pfnAddCommand("-da_chan", Cmd_KickHoldUp);
+	gEngfuncs.pfnAddCommand("+shove", Cmd_ShoveHoldDown);
+	gEngfuncs.pfnAddCommand("-shove", Cmd_ShoveHoldUp);
+	gEngfuncs.pfnAddCommand("+vay_sung", Cmd_ShoveHoldDown);
+	gEngfuncs.pfnAddCommand("-vay_sung", Cmd_ShoveHoldUp);
 }
 
 struct emote_bonemap_t
@@ -1674,6 +1801,8 @@ void Emote_Frame(void)
 
 	float now = Emote_Now();
 	int local = Emote_LocalIndex();
+
+	Hold_Frame(now); // HOLD
 
 	// map change / reconnect: the clock went back
 	if (now + 1.0f < s_emoLastTime)
@@ -2140,7 +2269,8 @@ void CGameStudioModelRenderer::StudioEmoteProcedural(int player)
 // The pose was made on urban.mdl (crouch hull, floor at z = -18); every CS player model uses the
 // same "Bip01" skeleton, bones are found by name, so other models (also *_w) work too.
 
-#define SLIDE_ACTIVE_ABOVE	50.0f	// pm_shared.cpp: fuser1 > SLIDE_COOLDOWN = sliding
+extern float g_flSlideCooldownPM;	// pm_shared.cpp: fuser1 > SLIDE_COOLDOWN = sliding (server cvar mp_slide_cooldown)
+#define SLIDE_ACTIVE_ABOVE	g_flSlideCooldownPM
 #define SLIDE_FADE_IN		0.12f
 #define SLIDE_FADE_OUT		0.22f
 #define SLIDE_SPEED_ON		140.0f	// other players: ducked + faster than this = sliding
