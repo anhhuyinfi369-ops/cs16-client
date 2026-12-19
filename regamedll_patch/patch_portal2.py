@@ -22,7 +22,8 @@
 #   ORANGE gate on the other side of that wall. Only when there is room inside the map behind
 #   the wall (a player fits there); the outer walls of the map have nothing behind them (outside
 #   the map is solid for the engine), so nothing is made there. Thick walls work too, up to
-#   mp_portal2_thru_max units (512).
+#   mp_portal2_thru_max units (512). Floors and ceilings too: a floor gate -> orange gate on the
+#   ceiling of the room below, a ceiling gate -> orange gate on the floor above.
 #
 # The gates are drawn by the client (cl_dll/portal2.cpp: each gate shows the view out of the
 # other one). The server sends the user message "Portal2" to everybody:
@@ -569,9 +570,15 @@ static void Portal2_ThruToggle(CBasePlayer *pPlayer)
 static bool Portal2_RoomInFront(const portal2_gate_t &g, edict_t *ignore)
 {
 	TraceResult tr;
-	Vector p = g.o + g.f * 20.0f;
+	Vector p;
 
-	p.z = g.o.z - g.hh + 38.0f; // a standing player's origin on the gate's bottom edge
+	if (fabs(g.f.z) > 0.5f)
+		p = g.o + g.f * 38.0f; // floor / ceiling gate: a player just above / below it
+	else
+	{
+		p = g.o + g.f * 20.0f;
+		p.z = g.o.z - g.hh + 38.0f; // a standing player's origin on the gate's bottom edge
+	}
 
 	UTIL_TraceHull(p, p, ignore_monsters, human_hull, ignore, &tr);
 	return !tr.fStartSolid && !tr.fAllSolid;
@@ -615,10 +622,15 @@ static bool Portal2_FindBehind(CBasePlayer *pPlayer, const portal2_gate_t &blue,
 		if (tr.fStartSolid || tr.flFraction >= 1.0f || !Portal2_IsWorld(tr.pHit))
 			continue;
 
-		if (fabs(tr.vecPlaneNormal.z) > 0.25f)
+		const bool blueWall = fabs(blue.f.z) <= 0.25f;
+
+		if (blueWall && fabs(tr.vecPlaneNormal.z) > 0.25f)
 			continue; // not an upright wall
 
-		if (!Portal2_PlaceOn(pPlayer, 1, tr.vecEndPos, tr.vecPlaneNormal, true, out))
+		if (!blueWall && (fabs(tr.vecPlaneNormal.z) < 0.9f || tr.vecPlaneNormal.z * blue.f.z > 0.0f))
+			continue; // floor -> the ceiling below it, ceiling -> the floor above it
+
+		if (!Portal2_PlaceOn(pPlayer, 1, tr.vecEndPos, tr.vecPlaneNormal, blueWall, out))
 			continue;
 
 		if (!Portal2_RoomInFront(out, pPlayer->edict()))
@@ -668,7 +680,7 @@ static void Portal2_ShootThru(CBasePlayer *pPlayer)
 	portal2_gate_t blue, orange;
 	Vector hit, deep;
 	bool ok = false;
-	const char *why = "Portal gun: not here (flat wall only)\n";
+	const char *why = "Portal gun: not here (flat wall, floor or ceiling only)\n";
 
 	// the old pair does not count while the new one is placed (it goes when this one is made)
 	const bool on0 = po.g[0].on, on1 = po.g[1].on;
@@ -676,9 +688,7 @@ static void Portal2_ShootThru(CBasePlayer *pPlayer)
 
 	if (Portal2_Place(pPlayer, 0, blue, hit))
 	{
-		if (fabs(blue.f.z) > 0.25f)
-			why = "Portal gun: through-wall works on walls only\n";
-		else if (Portal2_FindBehind(pPlayer, blue, orange, deep))
+		if (Portal2_FindBehind(pPlayer, blue, orange, deep))
 			ok = true;
 		else
 			why = "Portal gun: khong xuyen duoc (no room behind this wall)\n";
