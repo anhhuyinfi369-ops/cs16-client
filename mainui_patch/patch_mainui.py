@@ -1202,3 +1202,4 @@ for path in cpp_files():
     break
 if not done_bgf:
     print('WARNING: CMenuBackgroundBitmap::Draw (DRAW_WON piece) not found, the background stays cut')
+
