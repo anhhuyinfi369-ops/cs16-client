@@ -431,6 +431,66 @@ int CMenuPCMain::ItemAt( int x, int y ) const
 	return -1;
 }
 
+// ---- [cs16-logo] game logo above the menu items, like CS 1.6 PC ---------------
+//   ui_logo 1 = on, 0 = off; ui_logo_file "<path>" = own picture (empty = search below)
+static HIMAGE s_hLogo = 0;
+static bool s_bLogoTried = false;
+static char s_szLogoFile[128];
+
+static HIMAGE PCMain_Logo( void )
+{
+	const char *want = EngFuncs::GetCvarString( "ui_logo_file" );
+	if( !want ) want = "";
+	if( s_bLogoTried && !strcmp( want, s_szLogoFile ))
+		return s_hLogo;
+	s_bLogoTried = true;
+	Q_strncpy( s_szLogoFile, want, sizeof( s_szLogoFile ));
+	s_hLogo = 0;
+
+	static const char *paths[] = {
+		"resource/logo_game.tga", "gfx/shell/logo_game.tga", "gfx/logo_game.tga",
+		"logo_game.tga", "resource/logo_game.png", "gfx/shell/logo_game.png"
+	};
+	if( want[0] && EngFuncs::FileExists( want ))
+		s_hLogo = EngFuncs::PIC_Load( want );
+	for( size_t i = 0; !s_hLogo && i < sizeof( paths ) / sizeof( paths[0] ); i++ )
+		if( EngFuncs::FileExists( paths[i] ))
+			s_hLogo = EngFuncs::PIC_Load( paths[i] );
+	return s_hLogo;
+}
+
+// bottom of the logo just above the first menu item
+static void PCMain_DrawLogo( int itemsTop )
+{
+	const char *on = EngFuncs::GetCvarString( "ui_logo" );
+	if( on && on[0] && atof( on ) == 0.0 )
+		return;
+	HIMAGE h = PCMain_Logo();
+	if( !h )
+		return;
+	int pw = EngFuncs::PIC_Width( h ), ph = EngFuncs::PIC_Height( h );
+	if( pw <= 0 || ph <= 0 )
+		return;
+	float sc = PCMain_Scale();
+	float k = ScreenHeight / 768.0f * sc;      // picture made for a 1024x768 screen
+	float maxW = ScreenWidth * 0.5f;
+	if( pw * k > maxW ) k = maxW / pw;
+	int w = (int)( pw * k ), hh = (int)( ph * k );
+	int x = (int)( 36 * sc );
+	int y = itemsTop - (int)( 12 * sc ) - hh;
+	if( y < (int)( 8 * sc )) y = (int)( 8 * sc );
+	EngFuncs::PIC_Set( h, 255, 255, 255, 255 );
+	EngFuncs::PIC_DrawTrans( x, y, w, hh );
+}
+
+static int PCMain_ItemsTop( const int rect[][4], int n )
+{
+	int top = (int)ScreenHeight;
+	for( int i = 0; i < n; i++ )
+		if( rect[i][3] > 0 && rect[i][1] < top ) top = rect[i][1];
+	return top;
+}
+
 void CMenuPCMain::Draw( void )
 {
 	if( !m_bLoaded )
@@ -454,6 +514,8 @@ void CMenuPCMain::Draw( void )
 			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
 		}
 	}
+
+	PCMain_DrawLogo( PCMain_ItemsTop( m_rect, m_iNumItems ));
 
 	HFont f = m_fMenu.GetPx( s.menuFont, (int)( (s.menuTall) * PCMain_Scale() + 0.5f ));
 	for( int i = 0; i < m_iNumItems; i++ )
@@ -479,6 +541,7 @@ void CMenuPCMain::DrawBehind( void )
 	}
 	const pcScheme_t &s = g_pcScheme;
 	Layout();
+	PCMain_DrawLogo( PCMain_ItemsTop( m_rect, m_iNumItems ));
 	HFont f = m_fMenu.GetPx( s.menuFont, (int)( (s.menuTall) * PCMain_Scale() + 0.5f ));
 	for( int i = 0; i < m_iNumItems; i++ )
 	{
@@ -662,6 +725,8 @@ static void PCMain_Precache( void )
 	EngFuncs::CvarRegister( "ui_pc_winscale", "1", FCVAR_ARCHIVE );  // window size
 	EngFuncs::CvarRegister( "ui_pc_advitem", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_pc_console", "1", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_logo", "1", FCVAR_ARCHIVE );       // [cs16-logo] game logo above the menu
+	EngFuncs::CvarRegister( "ui_logo_file", "", FCVAR_ARCHIVE );   // own logo picture (empty = logo_game.tga)
 	s_pPCMain = new CMenuPCMain();
 	PC_SetNoFrame( s_pPCMain );
 
