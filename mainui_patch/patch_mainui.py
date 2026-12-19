@@ -1143,3 +1143,62 @@ for path in cpp_files():
     break
 if not done_igb:
     print('WARNING: CMenuBackgroundBitmap::Draw not found, the menu background in game stays opaque')
+
+# ---- 10. [cs16-bgfit] the WHOLE background picture is shown (like CS 1.6 PC), not cut:
+#          ui_background_fit 1 = whole picture in the middle, the sides are filled with the
+#          same picture stretched and darkened (default); 2 = stretched to the screen;
+#          0 = old look (fills the screen, the top and bottom are cut)
+BGF = '[cs16-bgfit]'
+done_bgf = False
+for path in cpp_files():
+    if os.path.basename(path) != 'BackgroundBitmap.cpp':
+        continue
+    s = read(path)
+    if BGF in s:
+        print('already patched:', os.path.relpath(path, root))
+        done_bgf = True
+        break
+    m = re.compile(r'\n([ \t]*)if\s*\(\s*s_state\s*==\s*DRAW_WON\s*\)\s*\n[ \t]*DrawBackgroundPiece\s*\(\s*s_WONBackground\s*,\s*p\s*,\s*xOffset').search(s)
+    if not m:
+        break
+    code = ('\n{i}// {mark} whole picture (CS 1.6 PC look)\n'
+            '{i}{{\n'
+            '{i}\tstatic bool s_bgfReg = false;\n'
+            '{i}\tif( !s_bgfReg )\n'
+            '{i}\t{{\n'
+            '{i}\t\ts_bgfReg = true;\n'
+            '{i}\t\tEngFuncs::CvarRegister( "ui_background_fit", "1", FCVAR_ARCHIVE );\n'
+            '{i}\t}}\n'
+            '{i}\tint fit = (int)EngFuncs::GetCvarFloat( "ui_background_fit" );\n'
+            '{i}\tif( s.w > 0 && s.h > 0 && !ui_background_stretch->value && fit == 1 )\n'
+            '{i}\t{{\n'
+            '{i}\t\tfloat sx = ScreenWidth / (float)s.w, sy = ScreenHeight / (float)s.h;\n'
+            '{i}\t\tif( fabs( sx - sy ) > 0.01f )\n'
+            '{i}\t\t{{\n'
+            '{i}\t\t\t// behind: the picture stretched over the screen, darkened (fills the sides)\n'
+            '{i}\t\t\tif( s_state == DRAW_WON )\n'
+            '{i}\t\t\t\tDrawBackgroundPiece( s_WONBackground, p, 0, 0, sx, sy );\n'
+            '{i}\t\t\telse\n'
+            '{i}\t\t\t\tDrawSteamBackgroundLayout( p, 0, 0, sx, sy );\n'
+            '{i}\t\t\tUI_FillRect( 0, 0, (int)ScreenWidth, (int)ScreenHeight, PackRGBA( 0, 0, 0, 170 ));\n'
+            '{i}\t\t}}\n'
+            '{i}\t\txScale = yScale = sx < sy ? sx : sy;\n'
+            '{i}\t\txOffset = (int)(( ScreenWidth - s.w * xScale ) / 2 );\n'
+            '{i}\t\tyOffset = (int)(( ScreenHeight - s.h * yScale ) / 2 );\n'
+            '{i}\t}}\n'
+            '{i}\telse if( s.w > 0 && s.h > 0 && fit == 2 )\n'
+            '{i}\t{{\n'
+            '{i}\t\txScale = ScreenWidth / (float)s.w;\n'
+            '{i}\t\tyScale = ScreenHeight / (float)s.h;\n'
+            '{i}\t\txOffset = yOffset = 0;\n'
+            '{i}\t}}\n'
+            '{i}}}\n').format(i=m.group(1), mark=BGF)
+    s = s[:m.start()] + code + s[m.start():]
+    if '#include <math.h>' not in s:
+        s = s.replace('#include "BackgroundBitmap.h"', '#include "BackgroundBitmap.h"\n#include <math.h>', 1)
+    write(path, s)
+    print('patched (%s whole background picture):' % BGF, os.path.relpath(path, root))
+    done_bgf = True
+    break
+if not done_bgf:
+    print('WARNING: CMenuBackgroundBitmap::Draw (DRAW_WON piece) not found, the background stays cut')
