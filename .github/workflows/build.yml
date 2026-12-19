@@ -5,7 +5,6 @@
 # Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
 name: Build libmenu + libclient + libcs arm64
 on:
-  push:
   workflow_dispatch:
 
 concurrency:
