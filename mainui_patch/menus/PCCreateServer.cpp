@@ -97,8 +97,7 @@ static const pcsvChoice_t s_gmFrags[] = {
 	{ "75", "75" }, { "100", "100" }, { "150", "150" }, { "200", "200" } };
 static const pcsvChoice_t s_gmRespawn[] = { { "1 sec", "1" }, { "2 sec", "2" }, { "3 sec", "3" }, { "5 sec", "5" }, { "10 sec", "10" } };
 static const pcsvChoice_t s_gmProtect[] = { { "None", "0" }, { "1 sec", "1" }, { "2 sec", "2" }, { "3 sec", "3" }, { "5 sec", "5" } };
-static const pcsvChoice_t s_gmWeapons[] = {
-	{ "Free - weapon menu", "0" }, { "Free - random", "1" }, { "Buy anywhere ($)", "2" }, { "Buy zone only ($)", "3" } };
+static const pcsvChoice_t s_gmWeapons[] = { { "Free", "0" }, { "Paid ($)", "1" } };
 static const pcsvChoice_t s_gmPlayAs[] = { { "Teams (T vs CT)", "0" }, { "Free for all", "1" } };
 static const pcsvChoice_t s_gmSpeed[] = { { "Normal", "1" }, { "Fast", "1.25" }, { "Very fast", "1.5" } };
 static const pcsvChoice_t s_gmOnOff[] = { { "Off", "0" }, { "On", "1" } };
@@ -498,6 +497,8 @@ void CMenuPCCreateServer::Show( void )
 		EngFuncs::CvarSetString( "pcsv_maxplayers", b );
 	}
 	EngFuncs::CvarSetValue( "pcsv_lan", EngFuncs::GetCvarFloat( "sv_lan" ));
+	if( EngFuncs::GetCvarFloat( "pcsv_gm_weapons" ) > 1.0f ) // [gamemodes] old 4-choice value
+		EngFuncs::CvarSetValue( "pcsv_gm_weapons", 1.0f );
 
 	hostName.UpdateCvar( true );
 	password.UpdateCvar( true );
@@ -849,7 +850,14 @@ void CMenuPCCreateServer::DrawPanel( void )
 		PC_Box( X( 400 ), Y( 80 ), U( 210 ), U( 22 ), g_pcScheme.bgDark, true );
 		PC_Box( X( 400 ), Y( 104 ), U( 210 ), U( 22 ), g_pcScheme.bgDark, true );
 
-		if( (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" ) == 0 )
+		int gmode = (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" );
+		if(( gmode == 1 || gmode == 2 ) && EngFuncs::GetCvarFloat( "pcsv_gm_weapons" ) == 0.0f )
+		{
+			const pcsvOpt_t *rows[GM_MAX_ROWS];
+			int n = ModeRows( rows );
+			PC_Text( f, X( 282 ), Y( 176 + n * 24 + 2 ), U( 332 ), U( 18 ), "Free: always $16000, buy menu opens at spawn.", s.textDim, QM_LEFT );
+		}
+		if( gmode == 0 )
 		{
 			PC_Text( f, X( 282 ), Y( 182 ), U( 330 ), U( 18 ), "Original rules: bomb / hostage rounds.", s.textDim, QM_LEFT );
 			PC_Text( f, X( 282 ), Y( 200 ), U( 330 ), U( 18 ), "Round time, money... are in the Game tab.", s.textDim, QM_LEFT );
@@ -1383,7 +1391,7 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 	// classic values
 	PCSV_ADD( "// game mode %d\n", mode );
 	PCSV_ADD( "mp_round_infinite 0\nmp_forcerespawn 0\nmp_respawn_immunitytime 0\nmp_freeforall 0\nmp_fraglimit 0\n" );
-	PCSV_ADD( "mp_gm_teamfrags 0\nmp_gm_freebuy 0\nmp_gm_buymenu 0\nmp_gm_speed 1\nmp_gm_randomspawn 0\nmp_gm_gunonkill 0\n" );
+	PCSV_ADD( "mp_gm_teamfrags 0\nmp_gm_freebuy 0\nmp_gm_buymenu 0\nmp_gm_speed 1\nmp_randomspawn 0\nmp_gm_gunonkill 0\n" );
 	PCSV_ADD( "mp_give_player_c4 1\nmp_buy_anywhere 0\nmp_default_weapons_random 0\nmp_free_armor 0\n" );
 	PCSV_ADD( "mp_t_default_weapons_primary \"\"\nmp_ct_default_weapons_primary \"\"\n" );
 	PCSV_ADD( "mp_t_default_weapons_secondary glock18\nmp_ct_default_weapons_secondary usp\n" );
@@ -1400,9 +1408,9 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 		PCSV_ADD( "mp_freezetime 0\nmp_give_player_c4 0\nmp_item_staytime 15\nmp_maxrounds 0\nmp_winlimit 0\n" );
 		PCSV_ADD( "mp_freeforall %d\nmp_fraglimit %d\nmp_gm_teamfrags %d\n", ffa ? 1 : 0, ffa ? frags : 0, ffa ? 0 : frags );
 
-		if( mode == 3 ) weapons = 1; // gun random = free random weapons
+		if( mode == 3 ) weapons = 2; // gun random = free random weapons
 		if(( mode == 2 || mode == 3 ) && randSpawn )
-			PCSV_ADD( "mp_gm_randomspawn 1\n" );
+			PCSV_ADD( "mp_randomspawn 1\n" );
 		if( mode == 3 && gunOnKill )
 			PCSV_ADD( "mp_gm_gunonkill 1\n" );
 		if( mode == 4 )
@@ -1411,9 +1419,9 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 			PCSV_ADD( "mp_t_default_weapons_secondary \"\"\nmp_ct_default_weapons_secondary \"\"\n" );
 			PCSV_ADD( "mp_buytime 0\nmp_weapons_allow_map_placed 0\nbot_knives_only 1\nmp_gm_speed %g\n", speed );
 		}
-		else if( weapons == 0 ) // free, buy menu at spawn
-			PCSV_ADD( "mp_gm_freebuy 1\nmp_gm_buymenu 1\nmp_buy_anywhere 1\nmp_buytime -1\n" );
-		else if( weapons == 1 ) // free, random weapons at every spawn
+		else if( weapons == 0 ) // free: money always $16000 (hidden), buy menu at spawn
+			PCSV_ADD( "mp_gm_freebuy 1\nmp_gm_buymenu 1\nmp_buy_anywhere 1\nmp_buytime -1\nmp_maxmoney 16000\n" );
+		else if( weapons == 2 ) // gun random: random weapons at every spawn
 		{
 			PCSV_ADD( "mp_default_weapons_random 1\nmp_buytime 0\nmp_free_armor 2\nmp_weapons_allow_map_placed 0\n" );
 			PCSV_ADD( "mp_t_default_weapons_primary \"ak47 m4a1 awp scout aug sg552 famas galil mp5navy p90 ump45 mac10 tmp xm1014 m3 m249\"\n" );
@@ -1422,10 +1430,8 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 			PCSV_ADD( "mp_ct_default_weapons_secondary \"deagle usp glock18 elite fiveseven p228\"\n" );
 			PCSV_ADD( "mp_t_default_grenades hegrenade\nmp_ct_default_grenades hegrenade\n" );
 		}
-		else if( weapons == 2 ) // buy anywhere
+		else // paid: buy anywhere, any time
 			PCSV_ADD( "mp_buy_anywhere 1\nmp_buytime -1\n" );
-		else // buy zone only
-			PCSV_ADD( "mp_buytime -1\n" );
 
 		// the new rules start at once
 		PCSV_ADD( "sv_restartround 1\n" );

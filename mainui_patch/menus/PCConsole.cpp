@@ -704,6 +704,9 @@ public:
 
 	bool m_bDirect; // opened while playing: close goes back to the game
 
+	// not a root window: the window under it (main menu) is still drawn behind the console
+	bool IsRoot() const override { return false; }
+
 private:
 	void InitWindow( void ) override;
 	void Submit( void );
@@ -795,10 +798,9 @@ HFont CMenuPCConsole::SmallFont( void )
 
 void CMenuPCConsole::InitWindow( void )
 {
-	m_iNumFields = 2;
+	m_iNumFields = 1; // input line only (the search field was removed)
 	fields[0].iMaxLength = 255;
 	fields[0].bAllowColorstrings = true;
-	fields[1].iMaxLength = 60;
 }
 
 void CMenuPCConsole::LoadSize( void )
@@ -1184,7 +1186,7 @@ void CMenuPCConsole::UpdateRaise( void )
 
 void CMenuPCConsole::DrawContents( void )
 {
-	UpdateRaise();
+	// the window keeps its place while typing (no jump above the keyboard any more)
 
 	const float W = m_dw, H = m_dh;
 
@@ -1242,51 +1244,8 @@ void CMenuPCConsole::DrawContents( void )
 		}
 	}
 
-	// ---- tabs ---------------------------------------------------------------
-	static const char *tabs[CONF_COUNT] = { "Tất cả", "Lỗi / Cảnh báo", "Chat", "Lệnh đã gõ" };
-	HFont f = Font();
-	{
-		int x = X( 10 ), ty = Y( 31 ), th = U( 25 );
-		for( int i = 0; i < CONF_COUNT; i++ )
-		{
-			int tw = PC_TextW( f, tabs[i] ) + U( 24 );
-			bool on = i == m_iFilter;
-			UI_FillRect( x, ty, tw, th + ( on ? 1 : 0 ), on ? C_BG() : C_TAB( ));
-			UI_DrawRectangleExt( x, ty, tw, th, PackRGBA( 80, 80, 80, 255 ), 1 );
-			if( on ) UI_FillRect( x + 1, ty + th - 1, tw - 2, 2, C_BG( ));
-			PC_Text( f, x, ty, tw, th, tabs[i], on ? PackRGBA( 240, 240, 240, 255 ) : PackRGBA( 165, 165, 165, 255 ), QM_CENTER );
-			if( m_iActive == 0 && ClickedIn( x, ty, tw, th ) && !on )
-			{
-				in.released = false;
-				m_iFilter = i;
-				m_iWrapW = -1;
-				m_bStick = true;
-				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
-			}
-			x += tw + U( 3 );
-		}
-	}
-
-	// ---- search -------------------------------------------------------------
-	{
-		float sw = 150;
-		Field( 1, W - 10 - sw, 34, sw, 19 );
-		int sx = X( W - 10 - sw ), sy = Y( 34 );
-		UI_FillRect( sx, sy, U( sw ), U( 19 ), C_LOGBG( ));
-		UI_DrawRectangleExt( sx, sy, U( sw ), U( 19 ), PackRGBA( 80, 80, 80, 255 ), 1 );
-		const char *q = fields[1].GetBuffer();
-		if( !q[0] )
-			PC_Text( SmallFont(), sx + U( 6 ), sy, U( sw - 8 ), U( 19 ), "Tìm trong log...", C_DARKTXT(), QM_LEFT );
-		if( strcmp( q, m_szSearch ))
-		{
-			Q_strncpy( m_szSearch, q, sizeof( m_szSearch ));
-			m_iWrapW = -1;
-			m_bStick = true;
-		}
-	}
-
 	// ---- log ------------------------------------------------------------------
-	const float lx = 10, ly = 56, lw = W - 20, lh = H - 56 - 88;
+	const float lx = 10, ly = 34, lw = W - 20, lh = H - 34 - 70;
 	HFont lf = LogFont();
 	float fs = FontScale();
 	const float rowH = 11.0f * fs + 4.0f;
@@ -1438,7 +1397,7 @@ void CMenuPCConsole::DrawContents( void )
 
 	// ---- input line + Send -------------------------------------------------
 	{
-		float iy = H - 82, ih = 26, bw = 70;
+		float iy = H - 64, ih = 26, bw = 70;
 		Field( 0, lx, iy, lw - bw - 8, ih );
 		int x = X( lx ), y = Y( iy ), w = U( lw - bw - 8 ), h = U( ih );
 		UI_FillRect( x, y, w, h, C_LOGBG( ));
@@ -1449,42 +1408,9 @@ void CMenuPCConsole::DrawContents( void )
 			Submit();
 	}
 
-	// ---- options -----------------------------------------------------------
-	{
-		float oy = H - 48;
-		float x = 10;
-		const char *names[3] = { "Tự cuộn", "Hiện giờ", "Màu theo loại" };
-		const char *cvars[3] = { "ui_console_scroll", "ui_console_time", "ui_console_colors" };
-		for( int i = 0; i < 3; i++ )
-		{
-			if( DCheck( x, oy, names[i], cvars[i] ))
-				m_iWrapW = -1;
-			x += 13 + 6 + PC_TextW( f, names[i] ) / k + 16;
-		}
-
-		// text size: tap the small / big A
-		PC_Text( f, X( x ), Y( oy - 2 ), U( 60 ), U( 17 ), "Cỡ chữ", C_TEXT(), QM_LEFT );
-		x += PC_TextW( f, "Cỡ chữ" ) / k + 8;
-		float nfs = fs;
-		if( DButton( 20, x, oy - 3, 20, 19, "A-" )) nfs = fs - 0.1f;
-		char pct[16];
-		snprintf( pct, sizeof( pct ), "%d%%", (int)( fs * 100.0f + 0.5f ));
-		PC_Text( SmallFont(), X( x + 22 ), Y( oy - 3 ), U( 36 ), U( 19 ), pct, C_DIM(), QM_CENTER );
-		if( DButton( 21, x + 60, oy - 3, 20, 19, "A+" )) nfs = fs + 0.1f;
-		if( nfs != fs )
-		{
-			if( nfs < 0.7f ) nfs = 0.7f;
-			if( nfs > 1.8f ) nfs = 1.8f;
-			char v[16];
-			snprintf( v, sizeof( v ), "%.1f", nfs );
-			EngFuncs::CvarSetString( "ui_console_fontsize", v );
-			m_iWrapW = -1;
-		}
-	}
-
 	// ---- status + buttons --------------------------------------------------
 	{
-		float by = H - 28, bh = 20, bw = 66;
+		float by = H - 30, bh = 22, bw = 70;
 		// only short notes ("copied..."), for a few seconds
 		float now = uiStatic.realTime / 1000.0f;
 		if( m_szNote[0] && now < m_flNoteTime )
