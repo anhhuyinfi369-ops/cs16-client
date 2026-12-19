@@ -17,13 +17,21 @@
 #   A blue gate without an orange one disappears after mp_portal2_life seconds too.
 #   Gates are removed at the start of each round.
 #
+#   ATTACK2 (with the gun out) switches the THROUGH-WALL mode on / off (mp_portal2_thru 1).
+#   In that mode one ATTACK makes the whole pair: the BLUE gate on the wall you aim at and the
+#   ORANGE gate on the other side of that wall. Only when there is room inside the map behind
+#   the wall (a player fits there); the outer walls of the map have nothing behind them (outside
+#   the map is solid for the engine), so nothing is made there. Thick walls work too, up to
+#   mp_portal2_thru_max units (512).
+#
 # The gates are drawn by the client (cl_dll/portal2.cpp: each gate shows the view out of the
 # other one). The server sends the user message "Portal2" to everybody:
 #   byte owner, byte gate (0 blue, 1 orange), byte on, [coord x y z, short n xyz*10000,
 #   short up xyz*10000, short half width, short half height]
 #
 # Cvars: mp_portal2 1, mp_portal2_cooldown 10, mp_portal2_life 60, mp_portal2_w 56,
-#        mp_portal2_h 96, mp_portal2_range 4096
+#        mp_portal2_h 96, mp_portal2_range 4096, mp_portal2_bullets 1,
+#        mp_portal2_thru 1, mp_portal2_thru_max 512
 #
 # Run after the other patches:
 #   python3 regamedll_patch/patch_portal2.py 3rdparty/ReGameDLL_CS
@@ -79,7 +87,7 @@ int gmsgPortal2 = 0;
 int gmsgPortal2Gun = 0;
 
 // portal gun (not a weapon): "portal2_sv" takes it out / puts it away. While it is out the weapon
-// cannot fire, attack (or attack2) shoots the gates. The client draws models/v_portal.mdl.
+// cannot fire, attack shoots the gates, attack2 = through-wall mode. The client draws models/v_portal.mdl.
 #define PORTAL2_GUN_P    "models/p_portal.mdl"
 #define PORTAL2_GUN_V    "models/v_portal.mdl"
 #define PORTAL2_GUN_SND1 "weapons/portal-1.wav"
@@ -92,6 +100,8 @@ extern cvar_t portal2_w;
 extern cvar_t portal2_h;
 extern cvar_t portal2_range;
 extern cvar_t portal2_bullets;
+extern cvar_t portal2_thru;
+extern cvar_t portal2_thru_max;
 
 struct portal2_gate_t
 {
@@ -118,6 +128,7 @@ static float g_p2GlobalTime = -1.0f;
 static bool g_p2Gun[MAX_CLIENTS + 1];           // the portal gun is out
 static string_t g_p2GunSavedP[MAX_CLIENTS + 1]; // the weapon's p_ model
 static bool g_p2HasP = false, g_p2Snd1 = false, g_p2Snd2 = false;
+static bool g_p2Thru[MAX_CLIENTS + 1];          // through-wall mode (attack2 switches it)
 
 static float Portal2_Cv(cvar_t &cv, float def, float lo, float hi)
 {
@@ -229,6 +240,7 @@ void Portal2_Precache()
 	{
 		g_p2Gun[i] = false;
 		g_p2GunSavedP[i] = 0;
+		g_p2Thru[i] = false;
 	}
 
 	if (Portal2_FileExists(PORTAL2_GUN_V))
@@ -259,6 +271,7 @@ static void Portal2_Reset(edict_t *pEntity)
 	g_p2[idx].nextUse = 0.0f;
 	g_p2Gun[idx] = false;
 	g_p2GunSavedP[idx] = 0;
+	g_p2Thru[idx] = false;
 }
 
 static bool Portal2_IsWorld(edict_t *pHit)
@@ -300,6 +313,8 @@ static bool Portal2_Fits(const Vector &c, const Vector &f, const Vector &r, cons
 	return true;
 }
 
+static bool Portal2_PlaceOn(CBasePlayer *pPlayer, int which, const Vector &hit, Vector f, bool wallsOnly, portal2_gate_t &out);
+
 static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, Vector &hitPos)
 {
 	TraceResult tr;
@@ -315,7 +330,12 @@ static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, 
 	if (tr.flFraction >= 1.0f || !Portal2_IsWorld(tr.pHit))
 		return false;
 
-	Vector f = tr.vecPlaneNormal;
+	return Portal2_PlaceOn(pPlayer, which, tr.vecEndPos, tr.vecPlaneNormal, false, out);
+}
+
+// a gate on the surface at hit with normal n (wallsOnly: no floors / ceilings)
+static bool Portal2_PlaceOn(CBasePlayer *pPlayer, int which, const Vector &hit, Vector f, bool wallsOnly, portal2_gate_t &out)
+{
 	Vector u;
 	bool wall = true;
 
@@ -326,7 +346,7 @@ static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, 
 		f = f.Normalize();
 		u = Vector(0, 0, 1);
 	}
-	else if (fabs(f.z) >= 0.9f)
+	else if (fabs(f.z) >= 0.9f && !wallsOnly)
 	{
 		// floor / ceiling: lies flat, its "up" points the way the shooter looks
 		wall = false;
@@ -346,7 +366,7 @@ static bool Portal2_Place(CBasePlayer *pPlayer, int which, portal2_gate_t &out, 
 	const float hw = Portal2_Cv(portal2_w, 56.0f, 36.0f, 256.0f) * 0.5f;
 	const float hh = Portal2_Cv(portal2_h, 96.0f, 76.0f, 256.0f) * 0.5f;
 
-	Vector c = tr.vecEndPos + f * 0.1f;
+	Vector c = hit + f * 0.1f;
 
 	// stand on the floor when it is close, so you can walk in
 	TraceResult trf;
@@ -501,6 +521,201 @@ static void Portal2_Shoot(CBasePlayer *pPlayer)
 	EMIT_SOUND(pPlayer->edict(), CHAN_WEAPON, which ? (g_p2Snd2 ? PORTAL2_GUN_SND2 : "debris/beamstart1.wav") : (g_p2Snd1 ? PORTAL2_GUN_SND1 : "debris/beamstart1.wav"), 0.8f, ATTN_NORM);
 }
 
+// ---- through-wall mode: one shot = blue on this side of the wall + orange on the other side ----
+
+// the "THROUGH-WALL" note at the top right of the owner's screen (off = cleared)
+static void Portal2_ThruHud(CBasePlayer *pPlayer, bool on)
+{
+	if (!pPlayer || pPlayer->IsBot())
+		return;
+
+	hudtextparms_t t;
+	Q_memset(&t, 0, sizeof(t));
+	t.x = 0.80f;
+	t.y = 0.10f;
+	t.effect = 0;
+	t.r1 = 200; t.g1 = 160; t.b1 = 255; t.a1 = 255;
+	t.r2 = 200; t.g2 = 160; t.b2 = 255; t.a2 = 255;
+	t.fadeinTime = 0.0f;
+	t.fadeoutTime = 0.0f;
+	t.holdTime = on ? 100000.0f : 0.01f;
+	t.fxTime = 0.0f;
+	t.channel = 3;
+
+	UTIL_HudMessage(pPlayer, t, on ? "CHE DO: XUYEN THAU\n(attack2 = thuong)" : " ");
+}
+
+static void Portal2_ThruToggle(CBasePlayer *pPlayer)
+{
+	const int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+
+	if (portal2_thru.value == 0.0f)
+	{
+		g_p2Thru[idx] = false;
+		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, "Portal gun: through-wall mode is off on this server (mp_portal2_thru 0)\n");
+		return;
+	}
+
+	g_p2Thru[idx] = !g_p2Thru[idx];
+	Portal2_ThruHud(pPlayer, g_p2Thru[idx]);
+	ClientPrint(pPlayer->pev, HUD_PRINTCENTER, g_p2Thru[idx] ? "Portal gun: THROUGH-WALL mode\n" : "Portal gun: normal mode\n");
+	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, "debris/beamstart2.wav", 0.4f, ATTN_NORM);
+}
+
+// is there room for a standing player right in front of the gate?
+static bool Portal2_RoomInFront(const portal2_gate_t &g, edict_t *ignore)
+{
+	TraceResult tr;
+	Vector p = g.o + g.f * 20.0f;
+
+	p.z = g.o.z - g.hh + 38.0f; // a standing player's origin on the gate's bottom edge
+
+	UTIL_TraceHull(p, p, ignore_monsters, human_hull, ignore, &tr);
+	return !tr.fStartSolid && !tr.fAllSolid;
+}
+
+// from the blue gate straight into the wall until the other side: the first place behind it
+// where a gate fits and a player has room. Outside the map is solid -> nothing is found there.
+static bool Portal2_FindBehind(CBasePlayer *pPlayer, const portal2_gate_t &blue, portal2_gate_t &out, Vector &lastPos)
+{
+	const float maxDepth = Portal2_Cv(portal2_thru_max, 512.0f, 16.0f, 4096.0f);
+	const Vector in = blue.f * -1.0f;
+	bool inSolid = false;
+
+	lastPos = blue.o;
+
+	for (float d = 2.0f; d <= maxDepth + 2.0f; d += 4.0f)
+	{
+		const Vector p = blue.o + in * d;
+		const int cont = POINT_CONTENTS(p);
+
+		lastPos = p;
+
+		if (cont == CONTENTS_SOLID || cont == CONTENTS_SKY)
+		{
+			inSolid = true;
+			continue;
+		}
+
+		if (!inSolid)
+			continue; // still in the same open space
+
+		inSolid = false;
+
+		if (cont != CONTENTS_EMPTY && cont != CONTENTS_WATER)
+			continue;
+
+		// the back face of the wall, just behind us
+		TraceResult tr;
+		UTIL_TraceLine(p, p - in * 8.0f, ignore_monsters, pPlayer->edict(), &tr);
+
+		if (tr.fStartSolid || tr.flFraction >= 1.0f || !Portal2_IsWorld(tr.pHit))
+			continue;
+
+		if (fabs(tr.vecPlaneNormal.z) > 0.25f)
+			continue; // not an upright wall
+
+		if (!Portal2_PlaceOn(pPlayer, 1, tr.vecEndPos, tr.vecPlaneNormal, true, out))
+			continue;
+
+		if (!Portal2_RoomInFront(out, pPlayer->edict()))
+			continue;
+
+		return true;
+	}
+
+	return false;
+}
+
+static void Portal2_ShootThru(CBasePlayer *pPlayer)
+{
+	if (portal2_allow.value == 0.0f)
+		return;
+
+	if (!pPlayer->IsAlive() || pPlayer->pev->deadflag != DEAD_NO)
+		return;
+
+	if (pPlayer->m_iTeam != TERRORIST && pPlayer->m_iTeam != CT)
+		return;
+
+	if (CSGameRules() && CSGameRules()->IsFreezePeriod())
+		return;
+
+	if (pPlayer->pev->movetype == MOVETYPE_NOCLIP)
+		return;
+
+	const int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+
+	portal2_owner_t &po = g_p2[idx];
+
+	if (po.g[0].on && po.g[1].on && gpGlobals->time < po.nextUse)
+	{
+		char buf[64];
+		Q_snprintf(buf, sizeof(buf), "Portal gun: %%d s\n", int(po.nextUse - gpGlobals->time + 0.99f));
+		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, buf);
+		return;
+	}
+
+	Portal2_GunSend(pPlayer, 2);
+
+	// the blue gate on the wall we aim at (walls only: the orange one must stand behind it)
+	portal2_gate_t blue, orange;
+	Vector hit, deep;
+	bool ok = false;
+	const char *why = "Portal gun: not here (flat wall only)\n";
+
+	// the old pair does not count while the new one is placed (it goes when this one is made)
+	const bool on0 = po.g[0].on, on1 = po.g[1].on;
+	po.g[0].on = po.g[1].on = false;
+
+	if (Portal2_Place(pPlayer, 0, blue, hit))
+	{
+		if (fabs(blue.f.z) > 0.25f)
+			why = "Portal gun: through-wall works on walls only\n";
+		else if (Portal2_FindBehind(pPlayer, blue, orange, deep))
+			ok = true;
+		else
+			why = "Portal gun: khong xuyen duoc (no room behind this wall)\n";
+	}
+
+	po.g[0].on = on0;
+	po.g[1].on = on1;
+
+	if (!ok)
+	{
+		Portal2_Beam(pPlayer, hit, 0);
+		EMIT_SOUND(pPlayer->edict(), CHAN_WEAPON, g_p2Snd1 ? PORTAL2_GUN_SND1 : "debris/beamstart1.wav", 0.6f, ATTN_NORM);
+		ClientPrint(pPlayer->pev, HUD_PRINTCENTER, why);
+		return;
+	}
+
+	// the old pair (or a lone blue gate) goes
+	Portal2_RemovePair(idx);
+
+	Portal2_Beam(pPlayer, blue.o, 0);
+	Portal2_Beam(pPlayer, orange.o, 1); // the orange beam goes on through the wall
+
+	po.g[0] = blue;
+	po.g[1] = orange;
+	Portal2_Send(idx, 0, nullptr);
+	Portal2_Send(idx, 1, nullptr);
+
+	const float life = Portal2_Cv(portal2_life, 60.0f, 1.0f, 3600.0f);
+	po.createTime = gpGlobals->time;
+	po.dieTime = gpGlobals->time + life;
+	po.nextUse = gpGlobals->time + ((portal2_cooldown.value > 0.0f) ? portal2_cooldown.value : 0.0f);
+	po.next = 0;
+
+	EMIT_SOUND(pPlayer->edict(), CHAN_WEAPON, g_p2Snd1 ? PORTAL2_GUN_SND1 : "debris/beamstart1.wav", 0.8f, ATTN_NORM);
+	EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, g_p2Snd2 ? PORTAL2_GUN_SND2 : "debris/beamstart2.wav", 0.7f, ATTN_NORM);
+}
+
 static bool Portal2_CanUse(CBasePlayer *pPlayer)
 {
 	if (portal2_allow.value == 0.0f)
@@ -521,6 +736,9 @@ static void Portal2_GunSet(CBasePlayer *pPlayer, bool on)
 
 	g_p2Gun[idx] = on;
 	Portal2_GunSend(pPlayer, on ? 1 : 0);
+
+	if (g_p2Thru[idx])
+		Portal2_ThruHud(pPlayer, on && portal2_thru.value != 0.0f);
 
 	if (on)
 	{
@@ -584,8 +802,23 @@ static void Portal2_GunThink(CBasePlayer *pPlayer)
 		pPlayer->pev->weaponmodel = MAKE_STRING(PORTAL2_GUN_P);
 	}
 
-	if (pPlayer->m_afButtonPressed & (IN_ATTACK | IN_ATTACK2))
-		Portal2_Shoot(pPlayer);
+	// attack2 = through-wall mode on / off, attack = shoot
+	if (pPlayer->m_afButtonPressed & IN_ATTACK2)
+		Portal2_ThruToggle(pPlayer);
+
+	if (g_p2Thru[idx] && portal2_thru.value == 0.0f)
+	{
+		g_p2Thru[idx] = false; // the server turned it off
+		Portal2_ThruHud(pPlayer, false);
+	}
+
+	if (pPlayer->m_afButtonPressed & IN_ATTACK)
+	{
+		if (g_p2Thru[idx])
+			Portal2_ShootThru(pPlayer);
+		else
+			Portal2_Shoot(pPlayer);
+	}
 }
 
 // a direction through the gates: X frame -> Y frame, turned around
@@ -897,7 +1130,9 @@ if s is not None:
               ('portal2_w', 'mp_portal2_w', '56', 'gate width'),
               ('portal2_h', 'mp_portal2_h', '96', 'gate height'),
               ('portal2_range', 'mp_portal2_range', '4096', 'how far the gun shoots'),
-              ('portal2_bullets', 'mp_portal2_bullets', '1', '1 = bullets go through the gates')]
+              ('portal2_bullets', 'mp_portal2_bullets', '1', '1 = bullets go through the gates'),
+              ('portal2_thru', 'mp_portal2_thru', '1', '1 = attack2 switches the through-wall mode'),
+              ('portal2_thru_max', 'mp_portal2_thru_max', '512', 'thickest wall the through-wall shot goes through')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
         reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
