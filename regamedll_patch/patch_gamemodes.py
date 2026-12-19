@@ -15,6 +15,10 @@
 #   mp_gm_buymenu 1    the buy menu opens by itself when a (human) player spawns.
 #   mp_gm_speed X      running speed multiplier (1 = normal, 1.25 = fast). sv_maxspeed is
 #                      raised when it would cut the speed.
+#   mp_gm_randomspawn 1  spawn at a random spawn point of the map (T and CT points), far from
+#                      the enemies (no info_spawn_point / .nav file needed).
+#   mp_gm_gunonkill 1  gun random: every kill of an enemy gives the killer a new random
+#                      primary weapon and pistol (full ammo).
 #
 # Run after the other patches:
 #   python3 regamedll_patch/patch_gamemodes.py 3rdparty/ReGameDLL_CS
@@ -50,6 +54,76 @@ extern cvar_t gm_teamfrags;
 extern cvar_t gm_freebuy;
 extern cvar_t gm_buymenu;
 extern cvar_t gm_speed;
+extern cvar_t gm_randomspawn;
+extern cvar_t gm_gunonkill;
+''' % MARK
+
+
+GUN_HELPERS = '''// %s gun random: new random primary weapon + pistol for the killer
+static float g_flGmGunSwap[MAX_CLIENTS + 1];
+
+static void GM_QueueGunSwap(CBasePlayer *pPlayer)
+{
+	int i = pPlayer->entindex();
+	if (i >= 1 && i <= MAX_CLIENTS)
+		g_flGmGunSwap[i] = gpGlobals->time + 0.15f;
+}
+
+static void GM_GiveRandomGun(CBasePlayer *pPlayer)
+{
+	static const char *s_primary[] = {
+		"weapon_ak47", "weapon_m4a1", "weapon_awp", "weapon_scout", "weapon_aug", "weapon_sg552",
+		"weapon_famas", "weapon_galil", "weapon_mp5navy", "weapon_p90", "weapon_ump45", "weapon_mac10",
+		"weapon_tmp", "weapon_xm1014", "weapon_m3", "weapon_m249" };
+	static const char *s_pistol[] = {
+		"weapon_deagle", "weapon_usp", "weapon_glock18", "weapon_elite", "weapon_fiveseven", "weapon_p228" };
+
+	// what the player has now in the primary and pistol slots
+	char old[2][32] = { "", "" };
+	for (int slot = PRIMARY_WEAPON_SLOT; slot <= PISTOL_SLOT; slot++)
+	{
+		CBasePlayerItem *pItem = pPlayer->m_rgpPlayerItems[slot];
+		if (pItem)
+			Q_strlcpy(old[slot - PRIMARY_WEAPON_SLOT], STRING(pItem->pev->classname));
+	}
+
+	// another gun than the one he has
+	const char *prim = s_primary[RANDOM_LONG(0, ARRAYSIZE(s_primary) - 1)];
+	for (int t = 0; t < 4 && !Q_strcmp(prim, old[0]); t++)
+		prim = s_primary[RANDOM_LONG(0, ARRAYSIZE(s_primary) - 1)];
+	const char *pist = s_pistol[RANDOM_LONG(0, ARRAYSIZE(s_pistol) - 1)];
+
+	for (int k = 0; k < 2; k++)
+		if (old[k][0])
+			pPlayer->CSPlayer()->RemovePlayerItemEx(old[k], true);
+
+	CBasePlayerItem *pNew = nullptr;
+	const char *give[2] = { pist, prim };
+	for (int k = 0; k < 2; k++)
+	{
+		CBasePlayerItem *pItem = static_cast<CBasePlayerItem *>(pPlayer->GiveNamedItemEx(give[k]));
+		if (pItem && pItem->pszAmmo1())
+			pPlayer->GiveAmmo(pItem->iMaxAmmo1(), pItem->pszAmmo1(), pItem->iMaxAmmo1());
+		if (pItem && k == 1)
+			pNew = pItem;
+	}
+	if (pNew)
+		pPlayer->SwitchWeapon(pNew);
+}
+
+static void GM_DoGunSwaps()
+{
+	for (int i = 1; i <= gpGlobals->maxClients && i <= MAX_CLIENTS; i++)
+	{
+		if (g_flGmGunSwap[i] <= 0.0f || gpGlobals->time < g_flGmGunSwap[i])
+			continue;
+		g_flGmGunSwap[i] = 0.0f;
+		CBasePlayer *pPlayer = UTIL_PlayerByIndex(i);
+		if (UTIL_IsValidPlayer(pPlayer) && pPlayer->IsAlive())
+			GM_GiveRandomGun(pPlayer);
+	}
+}
+
 ''' % MARK
 
 
@@ -79,11 +153,15 @@ else:
              + 'cvar_t gm_freebuy   = { "mp_gm_freebuy", "0", FCVAR_SERVER, 0.0f, nullptr };   // %s weapons cost nothing\n' % MARK
              + 'cvar_t gm_buymenu   = { "mp_gm_buymenu", "0", FCVAR_SERVER, 0.0f, nullptr };   // %s buy menu at spawn\n' % MARK
              + 'cvar_t gm_speed     = { "mp_gm_speed", "1", FCVAR_SERVER, 1.0f, nullptr };     // %s running speed\n' % MARK
+             + 'cvar_t gm_randomspawn = { "mp_gm_randomspawn", "0", FCVAR_SERVER, 0.0f, nullptr }; // %s random spawn points\n' % MARK
+             + 'cvar_t gm_gunonkill = { "mp_gm_gunonkill", "0", FCVAR_SERVER, 0.0f, nullptr }; // %s new random gun per kill\n' % MARK
              + s[m.end():m2.end()]
              + '%sCVAR_REGISTER(&gm_teamfrags); // %s\n' % (ind, MARK)
              + '%sCVAR_REGISTER(&gm_freebuy);\n' % ind
              + '%sCVAR_REGISTER(&gm_buymenu);\n' % ind
              + '%sCVAR_REGISTER(&gm_speed);\n' % ind
+             + '%sCVAR_REGISTER(&gm_randomspawn);\n' % ind
+             + '%sCVAR_REGISTER(&gm_gunonkill);\n' % ind
              + s[m2.end():])
         write(p, s, crlf)
         print('patched (cvars): dlls/game.cpp')
@@ -127,8 +205,29 @@ else:
 %(i)s		}
 %(i)s	}
 %(i)s}
+%(i)s// %(M)s gun random: the killer gets a new random gun (a moment later, not inside the shot)
+%(i)sif (gm_gunonkill.value != 0.0f && !m_bGameOver && pKiller)
+%(i)s{
+%(i)s	CBaseEntity *pGmKiller = CBaseEntity::Instance(pKiller);
+%(i)s	if (pGmKiller && pGmKiller->IsPlayer() && pGmKiller != pVictim)
+%(i)s	{
+%(i)s		CBasePlayer *pGmPlayer = static_cast<CBasePlayer *>(pGmKiller);
+%(i)s		if (freeforall.value || pGmPlayer->m_iTeam != pVictim->m_iTeam)
+%(i)s			GM_QueueGunSwap(pGmPlayer);
+%(i)s	}
+%(i)s}
 ''' % {'i': i, 'M': MARK}
         s = s[:dn.end()] + code.lstrip('\n') + s[dn.end():]
+
+    # 2c. helpers before Think + the swap in Think
+    ft = re.search(r'void\s+EXT_FUNC\s+CHalfLifeMultiplay::__API_HOOK\(Think\)\s*\(\s*\)\s*\{\n', s)
+    if not ft:
+        FAILED.append('multiplay_gamerules.cpp: Think not found')
+        ok = False
+    else:
+        helpers = GUN_HELPERS
+        call = '\t// %s gun random: give the new guns of the killers\n\tGM_DoGunSwaps();\n\n' % MARK
+        s = s[:ft.start()] + helpers + s[ft.start():ft.end()] + call + s[ft.end():]
 
     # 2b. PlayerSpawn: free money + buy menu (before the end of the function)
     fs = re.search(r'void\s+EXT_FUNC\s+CHalfLifeMultiplay::__API_HOOK\(PlayerSpawn\)\s*\(\s*CBasePlayer\s*\*\s*pPlayer\s*\)\s*\{', s)
@@ -197,6 +296,61 @@ else:
 %(i)s		CVAR_SET_FLOAT("sv_maxspeed", speed);
 %(i)s}''' % {'i': i, 'M': MARK}
         s = s[:m2.start()] + code + s[m2.start():]
+
+    # 3c. EntSelectSpawnPoint: random spawn point far from the enemies
+    m = re.search(r'edict_t\s*\*\s*EXT_FUNC\s+CBasePlayer::__API_HOOK\(EntSelectSpawnPoint\)\s*\(\s*\)\s*\{\n([ \t]*)CBaseEntity\s*\*\s*pSpot\s*;\n', s)
+    if not m:
+        FAILED.append('player.cpp: EntSelectSpawnPoint not found')
+        ok = False
+    else:
+        code = '''
+	// %s random spawn: any T or CT spawn point that is free, the one farthest from the enemies
+	// of a few random tries
+	if (gm_randomspawn.value != 0.0f && g_pGameRules->IsDeathmatch() && !m_bIsVIP)
+	{
+		CBaseEntity *spots[128];
+		int numSpots = 0;
+		const char *classes[2] = { "info_player_start", "info_player_deathmatch" };
+		for (int c = 0; c < 2; c++)
+		{
+			CBaseEntity *pEnt = nullptr;
+			while ((pEnt = UTIL_FindEntityByClassname(pEnt, classes[c])) && numSpots < 128)
+			{
+				if (!FNullEnt(pEnt) && pEnt->pev->origin != Vector(0, 0, 0) && IsSpawnPointValid(this, pEnt, 64.0f))
+					spots[numSpots++] = pEnt;
+			}
+		}
+		if (numSpots > 0)
+		{
+			CBaseEntity *pBest = nullptr;
+			float bestDist = -1.0f;
+			for (int t = 0; t < 4; t++)
+			{
+				CBaseEntity *pTry = spots[RANDOM_LONG(0, numSpots - 1)];
+				float nearest = 999999.0f;
+				for (int i = 1; i <= gpGlobals->maxClients; i++)
+				{
+					CBasePlayer *pOther = UTIL_PlayerByIndex(i);
+					if (!UTIL_IsValidPlayer(pOther) || pOther == this || !pOther->IsAlive())
+						continue;
+					if (!freeforall.value && pOther->m_iTeam == m_iTeam)
+						continue;
+					float d = (pOther->pev->origin - pTry->pev->origin).Length();
+					if (d < nearest)
+						nearest = d;
+				}
+				if (nearest > bestDist)
+				{
+					bestDist = nearest;
+					pBest = pTry;
+				}
+			}
+			if (pBest)
+				return pBest->edict();
+		}
+	}
+''' % MARK
+        s = s[:m.end()] + code + s[m.end():]
 
     if ok:
         s = add_externs(s, first)
