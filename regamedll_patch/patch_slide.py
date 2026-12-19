@@ -15,9 +15,15 @@
 #   - stays ducked for the whole slide (also when the key is only tapped)
 #   - stops   : leaving the ground, water, too slow
 #   - state   : pmove->fuser1 (sent to the owner's client in clientdata, so prediction works):
-#               1/100 s left of slide + cooldown, > 50 = sliding
-#   - on/off  : physinfo key "sld" = 1 (server cvar mp_slide 1/0, applied on spawn); a client
-#               on a server without this patch never slides (no key = no prediction error)
+#               1/100 s left of slide + cooldown
+#               (> mp_slide_cooldown x 100 = sliding)
+#   - on/off  : physinfo key "sld" = 1 (server cvar mp_slide 1/0); a client on a server
+#               without this patch never slides (no key = no prediction error)
+#   - settings: server cvars, can be changed in the console during the game (sent to the
+#               players in physinfo, so the client prediction uses the same numbers):
+#               mp_slide 1, mp_slide_time 0.75, mp_slide_cooldown 0.5, mp_slide_boost 1.25,
+#               mp_slide_maxboost 1.35, mp_slide_friction 0.22, mp_slide_stopspeed 0.36,
+#               mp_slide_runspeed 0.75
 #
 # Run after the other patches:
 #   python3 regamedll_patch/patch_slide.py 3rdparty/ReGameDLL_CS
@@ -32,14 +38,30 @@ CRLF = {}
 PM_BLOCK = r'''
 // %(M)s ---- run + duck = slide -------------------------------------------------------------
 // state in pmove->fuser1, 1/100 s: (slide time + cooldown) counting down, > SLIDE_COOLDOWN = sliding
-#define SLIDE_TIME          75.0f   // 0.75 s of sliding
-#define SLIDE_COOLDOWN      50.0f   // 0.5 s before the next slide
-#define SLIDE_START_RATIO   0.75f   // must run at >= 75%% of the max speed ...
+// The numbers can be changed on the server with cvars (mp_slide_time, mp_slide_cooldown,
+// mp_slide_boost, mp_slide_maxboost, mp_slide_friction, mp_slide_stopspeed, mp_slide_runspeed).
+// The server puts them in the physinfo string, so the client predicts with the same numbers.
+// No key (old server) = the default below.
+float g_flSlideCooldownPM = 50.0f; // last SLIDE_COOLDOWN used (the client renderer reads it)
+
+static float PM_SlideKey(const char *key, float def, float lo, float hi)
+{
+	const char *v = pmove->PM_Info_ValueForKey(pmove->physinfo, key);
+	float f = (v && v[0]) ? (float)atof(v) : def;
+
+	if (!(f >= lo)) f = lo; // also NaN
+	if (f > hi) f = hi;
+	return f;
+}
+
+#define SLIDE_TIME          PM_SlideKey("sdt", 75.0f, 10.0f, 300.0f)  // 1/100 s of sliding (mp_slide_time 0.75)
+#define SLIDE_COOLDOWN      PM_SlideKey("sdc", 50.0f, 0.0f, 200.0f)   // 1/100 s before the next slide (mp_slide_cooldown 0.5)
+#define SLIDE_START_RATIO   PM_SlideKey("sds", 0.75f, 0.0f, 2.0f)     // run + duck: must run at >= this part of the max speed (mp_slide_runspeed)
 #define SLIDE_START_MIN     140.0f  // ... and at least this fast
-#define SLIDE_END_RATIO     0.36f   // stops when slower than this part of the max speed
-#define SLIDE_BOOST         1.25f   // speed x1.25 when the slide starts
-#define SLIDE_BOOST_MAX     1.35f   // but at most 1.35 x max speed
-#define SLIDE_FRICTION      0.22f   // ground friction x0.22 while sliding
+#define SLIDE_END_RATIO     PM_SlideKey("sde", 0.36f, 0.0f, 1.0f)     // stops when slower than this part of the max speed (mp_slide_stopspeed)
+#define SLIDE_BOOST         PM_SlideKey("sdb", 1.25f, 0.5f, 3.0f)     // speed x this when the slide starts (mp_slide_boost)
+#define SLIDE_BOOST_MAX     PM_SlideKey("sdm", 1.35f, 0.5f, 3.0f)     // but at most this x max speed (mp_slide_maxboost)
+#define SLIDE_FRICTION      PM_SlideKey("sdf", 0.22f, 0.0f, 1.0f)     // ground friction x this while sliding (mp_slide_friction)
 #define SLIDE_KEY_MIN       1.0f    // slide key: slides when moving faster than this
 #define IN_SLIDE            IN_ALT1 // slide key bit (client: +slide / +truot)
 
@@ -51,13 +73,16 @@ int PM_SlideAllowed()
 
 int PM_SlideActive()
 {
-	return (pmove->fuser1 > SLIDE_COOLDOWN) ? 1 : 0;
+	g_flSlideCooldownPM = SLIDE_COOLDOWN;
+	return (pmove->fuser1 > g_flSlideCooldownPM) ? 1 : 0;
 }
 
 static void PM_SlideStop()
 {
-	if (pmove->fuser1 > SLIDE_COOLDOWN)
-		pmove->fuser1 = SLIDE_COOLDOWN;
+	const float cooldown = SLIDE_COOLDOWN;
+
+	if (pmove->fuser1 > cooldown)
+		pmove->fuser1 = cooldown;
 }
 
 // called from PM_Duck before the duck code; duckpressed = the duck key went down this frame
@@ -124,8 +149,10 @@ void PM_SlideCheck(int duckpressed)
 		newspeed = speed * SLIDE_BOOST;
 	}
 
-	if (newspeed > maxspeed * SLIDE_BOOST_MAX)
-		newspeed = maxspeed * SLIDE_BOOST_MAX;
+	const float boostmax = SLIDE_BOOST_MAX;
+
+	if (newspeed > maxspeed * boostmax)
+		newspeed = maxspeed * boostmax;
 
 	if (newspeed > speed)
 	{
@@ -152,6 +179,72 @@ static void PM_SlideReduceTimer()
 }
 // %(M)s ---------------------------------------------------------------------------------------
 
+'''
+
+
+# cvars (game.cpp): variable, name, default, comment
+SLIDE_CVARS = [
+    ('slide_allow', 'mp_slide', '1', '1 = run + duck / slide key slides'),
+    ('slide_time', 'mp_slide_time', '0.75', 'seconds of sliding (0.1 - 3)'),
+    ('slide_cooldown', 'mp_slide_cooldown', '0.5', 'seconds before the next slide (0 - 2)'),
+    ('slide_boost', 'mp_slide_boost', '1.25', 'speed x this when the slide starts'),
+    ('slide_maxboost', 'mp_slide_maxboost', '1.35', 'slide speed at most this x max speed'),
+    ('slide_friction', 'mp_slide_friction', '0.22', 'ground friction x this while sliding (0 = ice, 1 = normal)'),
+    ('slide_stopspeed', 'mp_slide_stopspeed', '0.36', 'the slide stops below this part of the max speed'),
+    ('slide_runspeed', 'mp_slide_runspeed', '0.75', 'run + duck: needs at least this part of the max speed'),
+]
+
+# player.cpp: puts the numbers in the physinfo string (pm_shared.cpp reads them on the server
+# AND on the client, so the prediction uses the same numbers). Sent again when a cvar changes.
+PHYSINFO_CODE = r'''
+// %(M)s ---- slide settings -> physinfo ---------------------------------------------------------
+extern cvar_t slide_allow, slide_time, slide_cooldown, slide_boost, slide_maxboost;
+extern cvar_t slide_friction, slide_stopspeed, slide_runspeed;
+static float g_flSlideSent[MAX_CLIENTS + 1][8];
+
+static float Slide_Clamp(float v, float lo, float hi)
+{
+	if (!(v >= lo)) return lo;
+	return (v > hi) ? hi : v;
+}
+
+void Slide_PhysInfo(CBasePlayer *pPlayer, bool force)
+{
+	int idx = pPlayer->entindex();
+
+	if (idx < 1 || idx > MAX_CLIENTS)
+		return;
+
+	// fuser1 (the slide timer) is sent to the client with few bits: time + cooldown <= 5 s
+	const float v[8] = {
+		(slide_allow.value > 0.0f) ? 1.0f : 0.0f,
+		Slide_Clamp(slide_time.value, 0.1f, 3.0f),
+		Slide_Clamp(slide_cooldown.value, 0.0f, 2.0f),
+		Slide_Clamp(slide_boost.value, 0.5f, 3.0f),
+		Slide_Clamp(slide_maxboost.value, 0.5f, 3.0f),
+		Slide_Clamp(slide_friction.value, 0.0f, 1.0f),
+		Slide_Clamp(slide_stopspeed.value, 0.0f, 1.0f),
+		Slide_Clamp(slide_runspeed.value, 0.0f, 2.0f),
+	};
+
+	if (!force && !memcmp(v, g_flSlideSent[idx], sizeof(v)))
+		return;
+
+	memcpy(g_flSlideSent[idx], v, sizeof(v));
+
+	char buf[32];
+	edict_t *ed = pPlayer->edict();
+
+	SET_PHYSICS_KEY_VALUE(ed, "sld", v[0] > 0.0f ? "1" : "0");
+	Q_snprintf(buf, sizeof(buf), "%%d", (int)(v[1] * 100.0f + 0.5f)); SET_PHYSICS_KEY_VALUE(ed, "sdt", buf);
+	Q_snprintf(buf, sizeof(buf), "%%d", (int)(v[2] * 100.0f + 0.5f)); SET_PHYSICS_KEY_VALUE(ed, "sdc", buf);
+	Q_snprintf(buf, sizeof(buf), "%%.3g", v[3]); SET_PHYSICS_KEY_VALUE(ed, "sdb", buf);
+	Q_snprintf(buf, sizeof(buf), "%%.3g", v[4]); SET_PHYSICS_KEY_VALUE(ed, "sdm", buf);
+	Q_snprintf(buf, sizeof(buf), "%%.3g", v[5]); SET_PHYSICS_KEY_VALUE(ed, "sdf", buf);
+	Q_snprintf(buf, sizeof(buf), "%%.3g", v[6]); SET_PHYSICS_KEY_VALUE(ed, "sde", buf);
+	Q_snprintf(buf, sizeof(buf), "%%.3g", v[7]); SET_PHYSICS_KEY_VALUE(ed, "sds", buf);
+}
+// %(M)s ------------------------------------------------------------------------------------------
 '''
 
 
@@ -248,8 +341,10 @@ def main():
         if not m or not m2:
             FAILED.append('game.cpp: fraglimit cvar not found')
         else:
-            s = (s[:m2.end()] + '%sCVAR_REGISTER(&slide_allow); // %s\n' % (m2.group(1), MARK) + s[m2.end():])
-            s = (s[:m.end()] + 'cvar_t slide_allow = { "mp_slide", "1", FCVAR_SERVER, 0.0f, nullptr }; // %s 1 = run + duck slides\n' % MARK + s[m.end():])
+            reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in SLIDE_CVARS)
+            decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in SLIDE_CVARS)
+            s = s[:m2.end()] + reg + s[m2.end():]
+            s = s[:m.end()] + decl + s[m.end():]
             out[p] = s
 
     # 3. player.cpp: physinfo key "sld" on spawn
@@ -263,12 +358,17 @@ def main():
             FAILED.append('player.cpp: SET_PHYSICS_KEY_VALUE(edict(), "hl", "1") not found')
         else:
             i = m.group(1)
-            s = s[:m.end()] + '%sSET_PHYSICS_KEY_VALUE(edict(), "sld", (slide_allow.value > 0.0f) ? "1" : "0"); // %s\n' % (i, MARK) + s[m.end():]
+            s = s[:m.end()] + '%sSlide_PhysInfo(this, true); // %s\n' % (i, MARK) + s[m.end():]
+            m = re.search(r'void\s+EXT_FUNC\s+CBasePlayer::__API_HOOK\(PostThink\)\(\)\s*\{[^\n]*\n', s)
+            if not m:
+                FAILED.append('player.cpp: PostThink not found')
+            else:
+                s = s[:m.end()] + '\tSlide_PhysInfo(this, false); // %s mp_slide_* changed in the console: send the new numbers\n' % MARK + s[m.end():]
             m = re.search(r'#include\s+"precompiled\.h"[^\n]*\n', s)
             if not m:
                 FAILED.append('player.cpp: #include "precompiled.h" not found')
             else:
-                s = s[:m.end()] + '\nextern cvar_t slide_allow; // %s mp_slide (game.cpp)\n' % MARK + s[m.end():]
+                s = s[:m.end()] + (PHYSINFO_CODE % {'M': MARK}) + s[m.end():]
                 out[p] = s
 
     if FAILED:

@@ -9,7 +9,8 @@
 #     knife (line, then hull): hit = damage mp_kick_damage (hit groups / armor like the knife:
 #     a kick to the head does more), the victim is pushed back (mp_kick_push);
 #     walls / breakables get hit too (glass breaks)
-#   - the kicker cannot shoot for 0.6 s and cannot move for mp_kick_lock seconds
+#   - the kicker cannot shoot for mp_kick_noshoot s; mp_kick_lock > 0 = cannot move for that
+#     long (default 0: the player keeps running while kicking)
 #
 # Gun shove (like Left 4 Dead 2): the client sends "shove_sv" (client commands shove / vay_sung,
 # touch button touch/shove). Everybody gets the user message "ShoveAnim" (player index).
@@ -17,10 +18,13 @@
 # +-mp_shove_angle degrees, not behind a wall) takes mp_shove_damage and is pushed back
 # (mp_shove_push). Team mates are left alone when mp_friendlyfire is 0. Walls / glass get hit.
 # Friendly fire follows mp_friendlyfire, like every other weapon.
-# Cvars: mp_kick 1, mp_kick_damage 35, mp_kick_range 64, mp_kick_push 320,
-#        mp_kick_cooldown 1.0, mp_kick_delay 0.34, mp_kick_lock 0.8
-#        mp_shove 1, mp_shove_damage 15, mp_shove_range 72, mp_shove_angle 50,
-#        mp_shove_push 280, mp_shove_cooldown 0.7, mp_shove_delay 0.1
+# Cvars (server, can be changed in the console during the game):
+#   mp_kick 1, mp_kick_damage 90, mp_kick_range 64, mp_kick_push 320, mp_kick_pushup 0.35,
+#   mp_kick_cooldown 1.0, mp_kick_delay 0.34, mp_kick_lock 0 (0 = kick while running),
+#   mp_kick_noshoot 0.6, mp_kick_hitgroups 0 (0 = the same damage everywhere, 1 = like the knife)
+#   mp_shove 1, mp_shove_damage 50, mp_shove_range 72, mp_shove_angle 50, mp_shove_push 650,
+#   mp_shove_pushup 0.3, mp_shove_cooldown 0.7, mp_shove_delay 0.1, mp_shove_noshoot 0.45,
+#   mp_shove_hitgroups 0
 #
 # Run after the other patches:
 #   python3 regamedll_patch/patch_kick.py 3rdparty/ReGameDLL_CS
@@ -96,6 +100,12 @@ extern cvar_t kick_push;
 extern cvar_t kick_cooldown;
 extern cvar_t kick_delay;
 extern cvar_t kick_lock;
+extern cvar_t kick_pushup;
+extern cvar_t kick_noshoot;
+extern cvar_t kick_hitgroups;
+extern cvar_t shove_pushup;
+extern cvar_t shove_noshoot;
+extern cvar_t shove_hitgroups;
 extern cvar_t shove_allow;
 extern cvar_t shove_damage;
 extern cvar_t shove_range;
@@ -103,6 +113,40 @@ extern cvar_t shove_angle;
 extern cvar_t shove_push;
 extern cvar_t shove_cooldown;
 extern cvar_t shove_delay;
+
+// knock back: the part of the victim's speed that goes against the push is taken away first
+// (somebody running at you still flies back), then the push and a little up is added
+static void Kick_Knockback(CBaseEntity *pEnt, Vector dir, float speed, float up)
+{
+	dir.z = 0.0f;
+
+	if (speed <= 0.0f || dir.Length() < 0.01f)
+		return;
+
+	dir = dir.Normalize();
+
+	Vector vel = pEnt->pev->velocity;
+	float along = vel.x * dir.x + vel.y * dir.y;
+
+	if (along < 0.0f)
+	{
+		vel.x -= dir.x * along;
+		vel.y -= dir.y * along;
+	}
+
+	vel.x += dir.x * speed;
+	vel.y += dir.y * speed;
+
+	if (vel.z < 0.0f)
+		vel.z = 0.0f;
+
+	if (up < 0.0f)
+		up = 0.0f;
+
+	vel.z += speed * up;
+	pEnt->pev->velocity = vel;
+	pEnt->pev->flags &= ~FL_ONGROUND;
+}
 
 static void Kick_Reset(edict_t *pEntity)
 {
@@ -147,7 +191,8 @@ static void Kick_Command(CBasePlayer *pPlayer)
 	g_flKickHit[idx] = gpGlobals->time + delay + 0.001f;
 
 	// no shooting while the leg is out
-	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.6f;
+	if (kick_noshoot.value > 0.0f)
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + kick_noshoot.value;
 
 	// no moving while kicking (stand still on the ground, keep falling in the air)
 	if (kick_lock.value > 0.0f)
@@ -214,6 +259,10 @@ static void Kick_Hit(CBasePlayer *pPlayer)
 	if (!pEntity)
 		return;
 
+	// mp_kick_hitgroups 0: the same damage wherever the foot lands (head / legs x1)
+	if (kick_hitgroups.value == 0.0f && pEntity->IsPlayer())
+		tr.iHitgroup = HITGROUP_GENERIC;
+
 	ClearMultiDamage();
 	pEntity->TraceAttack(pPlayer->pev, kick_damage.value, gpGlobals->v_forward, &tr, (DMG_NEVERGIB | DMG_BULLET));
 	ApplyMultiDamage(pPlayer->pev, pPlayer->pev);
@@ -228,20 +277,13 @@ static void Kick_Hit(CBasePlayer *pPlayer)
 			default: EMIT_SOUND(pPlayer->edict(), CHAN_ITEM, "weapons/knife_hit4.wav", VOL_NORM, ATTN_NORM); break;
 		}
 
-		// push the victim back (and a little up so the ground does not stop it)
-		if (pEntity->IsAlive() && kick_push.value > 0.0f)
-		{
-			Vector dir = gpGlobals->v_forward;
-			dir.z = 0.0f;
+		// push the victim back (and a little up so the ground does not stop it);
+		// team mates are not pushed when mp_friendlyfire is 0
+		bool mate = pEntity->IsPlayer() && CVAR_GET_FLOAT("mp_friendlyfire") == 0.0f
+			&& g_pGameRules->PlayerRelationship(pPlayer, pEntity) == GR_TEAMMATE;
 
-			if (dir.Length() > 0.01f)
-			{
-				dir = dir.Normalize();
-				pEntity->pev->velocity = pEntity->pev->velocity + dir * kick_push.value;
-				pEntity->pev->velocity.z += kick_push.value * 0.35f;
-				pEntity->pev->flags &= ~FL_ONGROUND;
-			}
-		}
+		if (pEntity->IsAlive() && !mate)
+			Kick_Knockback(pEntity, gpGlobals->v_forward, kick_push.value, kick_pushup.value);
 	}
 	else
 	{
@@ -283,12 +325,17 @@ static void Shove_Command(CBasePlayer *pPlayer)
 	g_flShoveHit[idx] = gpGlobals->time + delay + 0.001f;
 
 	// no shooting while the gun swings
-	pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + 0.45f;
+	if (shove_noshoot.value > 0.0f)
+		pPlayer->m_flNextAttack = UTIL_WeaponTimeBase() + shove_noshoot.value;
 
 	if (gmsgShoveAnim)
 	{
+		// 2nd byte: cooldown in 1/20 s, so the client knows when it may swing again
+		int cd = (int)(cooldown * 20.0f + 0.5f);
+
 		MESSAGE_BEGIN(MSG_ALL, gmsgShoveAnim);
 		WRITE_BYTE(idx);
+		WRITE_BYTE(cd > 255 ? 255 : cd);
 		MESSAGE_END();
 	}
 }
@@ -354,25 +401,18 @@ static void Shove_Hit(CBasePlayer *pPlayer)
 
 		Vector dir = d * (1.0f / len);
 
+		// mp_shove_hitgroups 0: always the full mp_shove_damage (no x0.75 legs / x1.25 stomach)
+		if (shove_hitgroups.value == 0.0f && pEnt->IsPlayer())
+			tr.iHitgroup = HITGROUP_GENERIC;
+
 		ClearMultiDamage();
 		pEnt->TraceAttack(pPlayer->pev, shove_damage.value, dir, &tr, (DMG_NEVERGIB | DMG_BULLET));
 		ApplyMultiDamage(pPlayer->pev, pPlayer->pev);
 		hitAny = true;
 
-		// push back, away from the shover, a little up so the ground does not stop it
-		if (pEnt->IsAlive() && shove_push.value > 0.0f)
-		{
-			Vector push = dir + fwd;
-			push.z = 0.0f;
-
-			if (push.Length() > 0.01f)
-			{
-				push = push.Normalize();
-				pEnt->pev->velocity = pEnt->pev->velocity + push * shove_push.value;
-				pEnt->pev->velocity.z += shove_push.value * 0.25f;
-				pEnt->pev->flags &= ~FL_ONGROUND;
-			}
-		}
+		// push back hard, away from the shover, a little up so the ground does not stop it
+		if (pEnt->IsAlive())
+			Kick_Knockback(pEnt, dir + fwd, shove_push.value, shove_pushup.value);
 	}
 
 	if (hitAny)
@@ -499,19 +539,25 @@ if s is not None:
         fail('game.cpp: fraglimit cvar not found')
     else:
         cv = [('kick_allow', 'mp_kick', '1', '0 = no kick'),
-              ('kick_damage', 'mp_kick_damage', '35', 'damage (body; head x4 like the knife)'),
+              ('kick_damage', 'mp_kick_damage', '90', 'kick damage'),
               ('kick_range', 'mp_kick_range', '64', 'reach in units (knife 48)'),
               ('kick_push', 'mp_kick_push', '320', 'push back speed, 0 = none'),
               ('kick_cooldown', 'mp_kick_cooldown', '1.0', 'seconds between kicks'),
               ('kick_delay', 'mp_kick_delay', '0.34', 'seconds from the start to the hit'),
-              ('kick_lock', 'mp_kick_lock', '0.8', 'seconds the kicker cannot move, 0 = can move'),
+              ('kick_lock', 'mp_kick_lock', '0', 'seconds the kicker cannot move, 0 = can kick while running'),
+              ('kick_pushup', 'mp_kick_pushup', '0.35', 'kick: upward push = mp_kick_push x this'),
+              ('kick_noshoot', 'mp_kick_noshoot', '0.6', 'kick: seconds the kicker cannot shoot'),
+              ('kick_hitgroups', 'mp_kick_hitgroups', '0', 'kick: 0 = same damage everywhere, 1 = like the knife (head x4)'),
               ('shove_allow', 'mp_shove', '1', '0 = no gun shove'),
-              ('shove_damage', 'mp_shove_damage', '15', 'shove damage (body)'),
+              ('shove_damage', 'mp_shove_damage', '50', 'shove damage'),
               ('shove_range', 'mp_shove_range', '72', 'shove reach in units'),
               ('shove_angle', 'mp_shove_angle', '50', 'shove arc, degrees to each side'),
-              ('shove_push', 'mp_shove_push', '280', 'shove push back speed, 0 = none'),
+              ('shove_push', 'mp_shove_push', '650', 'shove push back speed, 0 = none'),
+              ('shove_pushup', 'mp_shove_pushup', '0.3', 'shove: upward push = mp_shove_push x this'),
               ('shove_cooldown', 'mp_shove_cooldown', '0.7', 'seconds between shoves'),
-              ('shove_delay', 'mp_shove_delay', '0.1', 'seconds from the press to the hit')]
+              ('shove_delay', 'mp_shove_delay', '0.1', 'seconds from the press to the hit'),
+              ('shove_noshoot', 'mp_shove_noshoot', '0.45', 'shove: seconds the shover cannot shoot'),
+              ('shove_hitgroups', 'mp_shove_hitgroups', '0', 'shove: 0 = same damage everywhere, 1 = hit groups')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
         reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
