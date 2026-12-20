@@ -28,6 +28,7 @@
 #include "com_weapons.h"
 
 float Giant_InputScale( void ); // view.cpp
+#include "gyro.h" // [gyro] con quay hoi chuyen
 
 extern int g_weaponselect;
 extern cl_enginefunc_t gEngfuncs;
@@ -666,6 +667,9 @@ void DLLEXPORT CL_CreateMove ( float frametime, struct usercmd_s *cmd, int activ
 
 		CL_AdjustAngles ( frametime, viewangles );
 
+		// [gyro] nghieng / xoay dien thoai de ngam (gyro.cpp)
+		Gyro_AdjustAngles( frametime, viewangles );
+
 		memset (cmd, 0, sizeof(*cmd));
 		
 		gEngfuncs.SetViewAngles( (float *)viewangles );
@@ -1018,6 +1022,7 @@ void InitInput (void)
 	CAM_Init();
 	// Initialize inputs
 	IN_Init();
+	Gyro_Init(); // [gyro]
 	// Initialize keyboard
 	KB_Init();
 	// Initialize view system

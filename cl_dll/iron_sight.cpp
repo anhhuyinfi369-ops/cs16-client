@@ -559,6 +559,12 @@ static float ADS_ActiveFrac( void )
 	return ADS_Smooth( g_flFrac );
 }
 
+// [gyro] muc do dang ngam tam ruoi, dung cho gyro.cpp
+float IronSight_GetFrac( void )
+{
+	return ADS_ActiveFrac();
+}
+
 // goi trong CHud::UpdateClientData sau "cdata->fov = m_iFOV"
 // tra ve he so nhan do nhay chuot / vuot (1 = khong doi)
 float IronSight_UpdateClientData( struct client_data_s *cdata )
