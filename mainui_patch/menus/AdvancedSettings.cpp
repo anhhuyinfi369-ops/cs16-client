@@ -1,7 +1,7 @@
 /*
 AdvancedSettings.cpp -- [cs16-advmenu] "Advanced Settings" window for the
 features added to cs16-client (minimap, viewmodel, shadows, legs, ragdoll,
-HL2 flashlight, map brightness, menu).
+HL2 flashlight, map brightness, menu, gyroscope).
 
 Opened from Configuration -> Advanced Settings, or console: menu_advsettings
 Language: ui_adv_lang 0 = Tieng Viet, 1 = English, 2 = Simplified Chinese ([cs16-zh],
@@ -684,6 +684,46 @@ static const advOpt_t s_optNameTags[] = {
 };
 #define ADV_NAMETAGS_RIGHT 6 // options from this index go to the right column (PC window)
 
+// ---- [gyro] con quay hoi chuyen (cl_dll/gyro.cpp)
+static const advChoice_t s_gyroMode[] = {
+	{ "Luôn bật", "Always", "0" }, { "Khi ngắm", "When aiming", "1" }, { "Giữ nút GYRO", "Hold GYRO button", "2" } };
+static const advChoice_t s_gyroAxis[] = {
+	{ "Xoay (yaw)", "Turn (yaw)", "0" }, { "Nghiêng (roll)", "Tilt (roll)", "1" }, { "Cả hai", "Both", "2" } };
+
+static const advOpt_t s_optGyro[] = {
+	OPT_TOGGLE( "cl_gyro", "0", "Bật con quay", "Enable gyroscope" ),
+	OPT_SEG( "cl_gyro_mode", "0", "Khi nào hoạt động", "Active", s_gyroMode ),
+	OPT_SLIDER( "cl_gyro_sens_x", "1.5", "Độ nhạy ngang", "Horizontal sensitivity", 0, 10, 0.1f, 1 ),
+	OPT_SLIDER( "cl_gyro_sens_y", "1.2", "Độ nhạy dọc", "Vertical sensitivity", 0, 10, 0.1f, 1 ),
+	OPT_SLIDER( "cl_gyro_ads", "0.6", "Hệ số khi ngắm", "Aiming multiplier", 0, 2, 0.05f, 2 ),
+	OPT_SEG( "cl_gyro_yaw_axis", "0", "Xoay ngang bằng trục", "Turn with axis", s_gyroAxis ),
+	OPT_TOGGLE( "cl_gyro_invert_x", "0", "Đảo trục ngang", "Invert horizontal" ),
+	OPT_TOGGLE( "cl_gyro_invert_y", "0", "Đảo trục dọc", "Invert vertical" ),
+	OPT_SLIDER( "cl_gyro_deadzone", "0.5", "Vùng chết (lọc rung tay)", "Deadzone (hand shake)", 0, 5, 0.1f, 1 ),
+	OPT_SLIDER( "cl_gyro_smooth", "0.3", "Làm mượt", "Smoothing", 0, 1, 0.05f, 2 ),
+};
+
+// ---- [aimassist] ho tro ngam ban (cl_dll/aim_assist.cpp)
+static const advChoice_t s_aimMode[] = {
+	{ "Khi đang lia tâm (khuyên dùng)", "While turning (recommended)", "0" }, { "Luôn bật", "Always", "1" },
+	{ "Chỉ khi ngắm (ống ngắm / tâm ruồi)", "Only when aiming (scope / sights)", "2" } };
+static const advChoice_t s_aimTarget[] = {
+	{ "Ngực", "Chest", "0" }, { "Giữa thân", "Body center", "1" }, { "Đầu", "Head", "2" } };
+
+static const advOpt_t s_optAim[] = {
+	OPT_TOGGLE( "cl_aimassist", "0", "Bật hỗ trợ ngắm", "Enable aim assist" ),
+	OPT_SEG( "cl_aimassist_mode", "0", "Khi nào hoạt động", "Active", s_aimMode ),
+	OPT_SLIDER( "cl_aimassist_strength", "0.35", "Lực kéo", "Pull strength", 0, 1, 0.05f, 2 ),
+	OPT_SLIDER( "cl_aimassist_radius", "4", "Bán kính vòng hút (độ)", "Pull circle radius (degrees)", 1, 10, 0.5f, 1 ),
+	OPT_SLIDER( "cl_aimassist_slow", "0.5", "Giảm độ nhạy khi tâm trên địch", "Slow down on target", 0, 0.9f, 0.05f, 2 ),
+	OPT_SEG( "cl_aimassist_target", "0", "Kéo tâm về", "Pull towards", s_aimTarget ),
+	OPT_TOGGLE( "cl_aimassist_botonly", "1", "Chỉ khi chơi với bot / server của mình", "Only vs bots / on my own server" ),
+	OPT_TOGGLE( "cl_aimassist_wall", "1", "Bỏ qua địch sau tường", "Ignore enemies behind walls" ),
+	OPT_TOGGLE( "cl_aimassist_show", "0", "Hiện vòng hút trên màn hình (để chỉnh)", "Show the pull circle (for tuning)" ),
+	OPT_SLIDER( "cl_aimassist_range", "40", "Tầm xa tối đa (m)", "Max range (m)", 5, 100, 5, 0 ),
+};
+#define ADV_AIM_RIGHT 6 // options from this index go to the right column (PC window)
+
 // ---- menu
 static const advOpt_t s_optMenu[] = {
 	OPT_TOGGLE( "ui_text_buttons", "1", "Nút menu dạng chữ", "Text menu buttons" ),
@@ -724,11 +764,421 @@ static const advTab_t s_tabs[] = {
 	  "Chữ tự nhỏ dần khi nhân vật ở xa. Lệnh console: cl_nametags_size 2",
 	  "Text gets smaller far away. Console command: cl_nametags_size 2",
 	  s_optNameTags, ADV_COUNT( s_optNameTags ) },
+	{ "Con quay", "Gyroscope", "Nghiêng / xoay điện thoại để ngắm (cảm biến con quay - gyroscope)",
+	  "Tilt / turn the phone to aim (gyroscope sensor)",
+	  "Cộng thêm vào thao tác vuốt. \"Giữ nút GYRO\": thêm nút cảm ứng lệnh +gyro. Bị trôi tâm: đặt máy yên rồi bấm Hiệu chỉnh.",
+	  "Adds to touch look. \"Hold GYRO button\": add a touch button with +gyro. Drifting: lay the phone still, press Calibrate.",
+	  s_optGyro, ADV_COUNT( s_optGyro ) },
+	// [aimassist] in the classic window this tab and "Con quay" share one tab "Ngắm bắn" (ADV_TAB_GYRO)
+	{ "Hỗ trợ ngắm", "Aim assist", "Lia tâm lại gần kẻ địch, tâm tự kéo nhẹ về thân địch (không tự bắn)",
+	  "Turn the crosshair near an enemy and it is pulled gently to the body (never shoots)",
+	  "Tâm chỉ bị kéo nhẹ, bạn vẫn phải tự ngắm và bắn. Nhiều server online coi đây là gian lận nên mặc định chỉ bật khi chơi với bot hoặc server do bạn tạo.",
+	  "Only a gentle pull, you still aim and shoot yourself. Many online servers treat this as cheating, so by default it only works vs bots or on your own server.",
+	  s_optAim, ADV_COUNT( s_optAim ) },
 };
 
 #define ADV_NUM_TABS ADV_COUNT( s_tabs )
-#define ADV_MAX_OPTS 96
+#define ADV_TAB_GYRO 8 // [aimassist] "Con quay" and "Hỗ trợ ngắm" (ADV_TAB_GYRO + 1) are one tab "Ngắm bắn" in the classic window
+#define ADV_TAB_AIM  9
+#define ADV_SIDE_ROW ( ADV_NUM_TABS > 9 ? 42 : 44 ) // sidebar row height of the orange window
+static int Adv_TabIcon( int tab ) { return tab < 8 ? tab : 8; } // atlas has 8 tab icons, 8 = circle
+#define ADV_MAX_OPTS 128
 #define ADV_MAX_FONTS 32
+
+// ---------------------------------------------------------------------------
+// [gyro] live test of the gyroscope tab: the menu reads the sensor itself
+// (same reader as cl_dll/gyro_sensor.h) to show the rates and to calibrate
+// ---------------------------------------------------------------------------
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#define GYRO_SDL_INIT_SENSOR 0x00008000u
+#define GYRO_SDL_SENSOR_GYRO 2
+#define GYRO_SDL_LANDSCAPE_FLIPPED 2
+
+struct gyroSensor_t
+{
+	int sdl; // 0 = chua tim thay, 2 = SDL2, 3 = SDL3
+	void *sensor;
+	bool tried;
+	int tries;
+	float nextTry;
+
+	// SDL2
+	int ( *InitSubSystem2 )( unsigned int );
+	int ( *NumSensors )( void );
+	int ( *SensorGetDeviceType )( int );
+	void *( *SensorOpen )( int );
+	int ( *SensorGetData )( void *, float *, int );
+	int ( *GetDisplayOrientation )( int );
+
+	// SDL3
+	bool ( *InitSubSystem3 )( unsigned int );
+	unsigned int *( *GetSensors )( int * );
+	int ( *GetSensorTypeForID )( unsigned int );
+	void *( *OpenSensor )( unsigned int );
+	bool ( *GetSensorData )( void *, float *, int );
+	unsigned int ( *GetPrimaryDisplay )( void );
+	int ( *GetCurrentDisplayOrientation )( unsigned int );
+	void ( *SDLFree )( void * );
+};
+
+static void *GyroSDL_Sym( void *lib, const char *name )
+{
+#ifdef _WIN32
+	return lib ? (void *)GetProcAddress( (HMODULE)lib, name ) : NULL;
+#else
+	return dlsym( lib ? lib : RTLD_DEFAULT, name );
+#endif
+}
+
+static void *GyroSDL_FindLib( const char *probe )
+{
+#ifdef _WIN32
+	static const char *names[] = { "SDL2.dll", "SDL3.dll" };
+	for( size_t i = 0; i < sizeof( names ) / sizeof( names[0] ); i++ )
+	{
+		HMODULE h = GetModuleHandleA( names[i] );
+		if( h && GetProcAddress( h, probe ))
+			return (void *)h;
+	}
+	return NULL;
+#else
+	// thu vien da nap san trong tien trinh
+	if( dlsym( RTLD_DEFAULT, probe ))
+		return NULL; // NULL = RTLD_DEFAULT
+	static const char *names[] = { "libSDL2.so", "libSDL2-2.0.so.0", "libSDL3.so", "libSDL3.so.0" };
+	for( size_t i = 0; i < sizeof( names ) / sizeof( names[0] ); i++ )
+	{
+		void *h = dlopen( names[i], RTLD_NOW | RTLD_NOLOAD );
+		if( !h ) h = dlopen( names[i], RTLD_NOW );
+		if( h && dlsym( h, probe ))
+			return h;
+	}
+	return (void *)-1;
+#endif
+}
+
+#define GYRO_SYM( lib, field, name ) *(void **)&s.field = GyroSDL_Sym( lib, name )
+
+// mo cam bien; tra ve true neu da co cam bien con quay
+static bool GyroSensor_Open( gyroSensor_t &s )
+{
+	if( s.sensor )
+		return true;
+
+	if( !s.sdl )
+	{
+		void *lib = GyroSDL_FindLib( "SDL_SensorOpen" );
+#ifndef _WIN32
+		if( lib != (void *)-1 )
+#else
+		if( lib )
+#endif
+		{
+			GYRO_SYM( lib, InitSubSystem2, "SDL_InitSubSystem" );
+			GYRO_SYM( lib, NumSensors, "SDL_NumSensors" );
+			GYRO_SYM( lib, SensorGetDeviceType, "SDL_SensorGetDeviceType" );
+			GYRO_SYM( lib, SensorOpen, "SDL_SensorOpen" );
+			GYRO_SYM( lib, SensorGetData, "SDL_SensorGetData" );
+			GYRO_SYM( lib, GetDisplayOrientation, "SDL_GetDisplayOrientation" );
+			if( s.InitSubSystem2 && s.NumSensors && s.SensorGetDeviceType && s.SensorOpen && s.SensorGetData )
+				s.sdl = 2;
+		}
+
+		if( !s.sdl )
+		{
+			lib = GyroSDL_FindLib( "SDL_OpenSensor" );
+#ifndef _WIN32
+			if( lib != (void *)-1 )
+#else
+			if( lib )
+#endif
+			{
+				GYRO_SYM( lib, InitSubSystem3, "SDL_InitSubSystem" );
+				GYRO_SYM( lib, GetSensors, "SDL_GetSensors" );
+				GYRO_SYM( lib, GetSensorTypeForID, "SDL_GetSensorTypeForID" );
+				GYRO_SYM( lib, OpenSensor, "SDL_OpenSensor" );
+				GYRO_SYM( lib, GetSensorData, "SDL_GetSensorData" );
+				GYRO_SYM( lib, GetPrimaryDisplay, "SDL_GetPrimaryDisplay" );
+				GYRO_SYM( lib, GetCurrentDisplayOrientation, "SDL_GetCurrentDisplayOrientation" );
+				GYRO_SYM( lib, SDLFree, "SDL_free" );
+				if( s.InitSubSystem3 && s.GetSensors && s.GetSensorTypeForID && s.OpenSensor && s.GetSensorData )
+					s.sdl = 3;
+			}
+		}
+
+		if( !s.sdl )
+			return false;
+	}
+
+	if( s.sdl == 2 )
+	{
+		// engine moi da bat san he thong cam bien; goi them chi tang bo dem
+		if( s.InitSubSystem2( GYRO_SDL_INIT_SENSOR ) != 0 )
+			return false;
+		int n = s.NumSensors();
+		for( int i = 0; i < n && !s.sensor; i++ )
+		{
+			if( s.SensorGetDeviceType( i ) == GYRO_SDL_SENSOR_GYRO )
+				s.sensor = s.SensorOpen( i );
+		}
+	}
+	else
+	{
+		if( !s.InitSubSystem3( GYRO_SDL_INIT_SENSOR ))
+			return false;
+		int n = 0;
+		unsigned int *ids = s.GetSensors( &n );
+		for( int i = 0; ids && i < n && !s.sensor; i++ )
+		{
+			if( s.GetSensorTypeForID( ids[i] ) == GYRO_SDL_SENSOR_GYRO )
+				s.sensor = s.OpenSensor( ids[i] );
+		}
+		if( ids && s.SDLFree )
+			s.SDLFree( ids );
+	}
+	return s.sensor != NULL;
+}
+
+// thu mo lai moi 3 giay, toi da 5 lan (now = thoi gian hien tai, giay)
+static bool GyroSensor_TryOpen( gyroSensor_t &s, float now )
+{
+	if( s.sensor )
+		return true;
+	if( s.tries >= 5 )
+		return false;
+	if( s.tried && now < s.nextTry && now >= s.nextTry - 10.0f )
+		return false;
+	s.tried = true;
+	s.tries++;
+	s.nextTry = now + 3.0f;
+	return GyroSensor_Open( s );
+}
+
+// toc do xoay (do / giay) theo truc man hinh ngang; bias = do troi da do (rad/s, truc cua may)
+static bool GyroSensor_Read( gyroSensor_t &s, float out[3], const float *bias, float *raw )
+{
+	float d[3] = { 0, 0, 0 };
+	if( !s.sensor )
+		return false;
+
+	bool ok = ( s.sdl == 2 ) ? s.SensorGetData( s.sensor, d, 3 ) == 0 : s.GetSensorData( s.sensor, d, 3 );
+	if( !ok )
+		return false;
+
+	if( raw )
+	{
+		raw[0] = d[0];
+		raw[1] = d[1];
+		raw[2] = d[2];
+	}
+	if( bias )
+	{
+		d[0] -= bias[0];
+		d[1] -= bias[1];
+		d[2] -= bias[2];
+	}
+
+	const float r2d = 57.29577951f;
+	float o = 1.0f;
+	int orient = 0;
+	if( s.sdl == 2 && s.GetDisplayOrientation )
+		orient = s.GetDisplayOrientation( 0 );
+	else if( s.sdl == 3 && s.GetCurrentDisplayOrientation && s.GetPrimaryDisplay )
+		orient = s.GetCurrentDisplayOrientation( s.GetPrimaryDisplay( ));
+	if( orient == GYRO_SDL_LANDSCAPE_FLIPPED )
+		o = -1.0f;
+
+#if defined( __ANDROID__ ) || defined( __APPLE__ )
+	// man hinh ngang: truc Y cua may thanh pitch, truc X thanh yaw
+	out[0] = -o * d[1] * r2d;
+	out[1] = o * d[0] * r2d;
+	out[2] = o * d[2] * r2d;
+#else
+	out[0] = o * d[0] * r2d;
+	out[1] = o * d[1] * r2d;
+	out[2] = o * d[2] * r2d;
+#endif
+	return true;
+}
+
+#define ADV_GYRO_TRAIL 48
+
+struct advGyroTest_t
+{
+	gyroSensor_t s;
+	float rate[3];
+	float px, py;   // simulated crosshair, -1..1
+	float trail[ADV_GYRO_TRAIL][2];
+	int trailN, trailHead;
+	int lastTime;
+	bool calib;
+	int calibEnd;
+	double sum[3];
+	int cnt;
+	int calibDoneTime;
+};
+static advGyroTest_t g_advGyro;
+
+static bool AdvGyro_IsTab( const advOpt_t *opts ) { return opts == s_optGyro; }
+
+// 1 = sensor read by the game, 2 = only the engine's own gyroscope, 0 = none
+static int AdvGyro_State( void )
+{
+	if( g_advGyro.s.sensor )
+		return 1;
+	if( EngFuncs::GetCvarFloat( "gyro_available" ) != 0.0f )
+		return 2;
+	return 0;
+}
+
+static void AdvGyro_StartCalib( void )
+{
+	g_advGyro.calib = true;
+	g_advGyro.calibEnd = uiStatic.realTime + 2000;
+	g_advGyro.sum[0] = g_advGyro.sum[1] = g_advGyro.sum[2] = 0.0;
+	g_advGyro.cnt = 0;
+}
+
+// once per frame while the gyroscope tab is shown
+static void AdvGyro_Update( void )
+{
+	advGyroTest_t &g = g_advGyro;
+	int now = uiStatic.realTime;
+	float dt = ( g.lastTime && now > g.lastTime ) ? ( now - g.lastTime ) * 0.001f : 0.0f;
+	if( dt > 0.1f ) dt = 0.1f;
+	g.lastTime = now;
+
+	GyroSensor_TryOpen( g.s, now * 0.001f );
+
+	float bias[3] = { 0, 0, 0 };
+	const char *b = EngFuncs::GetCvarString( "cl_gyro_bias" );
+	if( b ) sscanf( b, "%f %f %f", &bias[0], &bias[1], &bias[2] );
+
+	float raw[3];
+	if( !GyroSensor_Read( g.s, g.rate, bias, raw ))
+	{
+		g.rate[0] = g.rate[1] = g.rate[2] = 0.0f;
+		g.calib = false;
+		return;
+	}
+
+	if( g.calib )
+	{
+		g.sum[0] += raw[0];
+		g.sum[1] += raw[1];
+		g.sum[2] += raw[2];
+		g.cnt++;
+		if( now >= g.calibEnd && g.cnt > 10 )
+		{
+			char buf[96];
+			snprintf( buf, sizeof( buf ), "%.5f %.5f %.5f", g.sum[0] / g.cnt, g.sum[1] / g.cnt, g.sum[2] / g.cnt );
+			EngFuncs::CvarSetString( "cl_gyro_bias", buf );
+			g.calib = false;
+			g.calibDoneTime = now;
+		}
+		return;
+	}
+
+	// crosshair driven with the same settings as the game
+	float r[3] = { g.rate[0], g.rate[1], g.rate[2] };
+	float dz = EngFuncs::GetCvarFloat( "cl_gyro_deadzone" );
+	for( int i = 0; i < 3; i++ )
+		if( fabs( r[i] ) < dz ) r[i] = 0.0f;
+	int axis = (int)EngFuncs::GetCvarFloat( "cl_gyro_yaw_axis" );
+	float yaw = ( axis != 1 ? r[1] : 0.0f ) + ( axis != 0 ? r[2] : 0.0f );
+	float sx = EngFuncs::GetCvarFloat( "cl_gyro_sens_x" ) * ( EngFuncs::GetCvarFloat( "cl_gyro_invert_x" ) != 0.0f ? -1.0f : 1.0f );
+	float sy = EngFuncs::GetCvarFloat( "cl_gyro_sens_y" ) * ( EngFuncs::GetCvarFloat( "cl_gyro_invert_y" ) != 0.0f ? -1.0f : 1.0f );
+
+	// 45 degrees = edge of the box, turning right moves the aim right
+	g.px -= sx * yaw * dt / 45.0f;
+	g.py -= sy * r[0] * dt / 45.0f;
+	float k = expf( -dt * 1.5f ); // slowly back to the middle
+	g.px *= k;
+	g.py *= k;
+	if( g.px < -1 ) g.px = -1;
+	if( g.px > 1 ) g.px = 1;
+	if( g.py < -1 ) g.py = -1;
+	if( g.py > 1 ) g.py = 1;
+
+	g.trail[g.trailHead][0] = g.px;
+	g.trail[g.trailHead][1] = g.py;
+	g.trailHead = ( g.trailHead + 1 ) % ADV_GYRO_TRAIL;
+	if( g.trailN < ADV_GYRO_TRAIL ) g.trailN++;
+}
+
+// sky + ground + trail + crosshair inside x, y, w, h (screen pixels)
+static void AdvGyro_DrawScene( int x, int y, int w, int h, unsigned int trailCol )
+{
+	const advGyroTest_t &g = g_advGyro;
+	UI_FillRect( x, y, w, h * 55 / 100, PackRGBA( 96, 112, 128, 255 ));
+	UI_FillRect( x, y + h * 55 / 100, w, h - h * 55 / 100, PackRGBA( 120, 98, 66, 255 ));
+	UI_FillRect( x + w / 10, y + h * 25 / 100, w / 5, h * 30 / 100, PackRGBA( 84, 78, 66, 255 ));
+	UI_FillRect( x + w * 6 / 10, y + h * 20 / 100, w / 4, h * 35 / 100, PackRGBA( 84, 78, 66, 255 ));
+
+	int cx = x + w / 2, cy = y + h / 2;
+	int ax = w / 2 - 6, ay = h / 2 - 6;
+	int d = h / 60 + 2;
+	int r = ( trailCol >> 16 ) & 255, gg = ( trailCol >> 8 ) & 255, b = trailCol & 255;
+	for( int i = 0; i < g.trailN; i++ )
+	{
+		int idx = ( g.trailHead - g.trailN + i + ADV_GYRO_TRAIL ) % ADV_GYRO_TRAIL;
+		int a = 40 + 200 * i / ADV_GYRO_TRAIL;
+		UI_FillRect( cx + (int)( g.trail[idx][0] * ax ) - d / 2, cy + (int)( g.trail[idx][1] * ay ) - d / 2, d, d, PackRGBA( r, gg, b, a ));
+	}
+
+	int hx = cx + (int)( g.px * ax ), hy = cy + (int)( g.py * ay );
+	int len = h / 14 + 3, gap = h / 40 + 2, t = h / 90 + 1;
+	unsigned int green = PackRGBA( 120, 255, 120, 255 );
+	UI_FillRect( hx - gap - len, hy - t / 2, len, t, green );
+	UI_FillRect( hx + gap, hy - t / 2, len, t, green );
+	UI_FillRect( hx - t / 2, hy - gap - len, t, len, green );
+	UI_FillRect( hx - t / 2, hy + gap, t, len, green );
+}
+
+// one rate bar centred on 0 (value in degrees / second, full bar = 180)
+static void AdvGyro_DrawBar( int x, int y, int w, int h, float v, unsigned int track, unsigned int fill )
+{
+	UI_FillRect( x, y, w, h, track );
+	float t = v / 180.0f;
+	if( t < -1 ) t = -1;
+	if( t > 1 ) t = 1;
+	int c = x + w / 2, len = (int)( t * w / 2 );
+	if( len > 0 ) UI_FillRect( c, y, len, h, fill );
+	else if( len < 0 ) UI_FillRect( c + len, y, -len, h, fill );
+	UI_FillRect( c, y - 2, 1, h + 4, PackRGBA( 180, 180, 180, 255 ));
+}
+
+static const char *AdvGyro_CalibText( void )
+{
+	if( g_advGyro.calib )
+		return Adv_T( "Đang đo... để máy yên", "Measuring... keep still" );
+	if( g_advGyro.calibDoneTime && uiStatic.realTime - g_advGyro.calibDoneTime < 2500 )
+		return Adv_T( "Đã hiệu chỉnh", "Calibrated" );
+	return Adv_T( "Hiệu chỉnh", "Calibrate" );
+}
+
+static const char *AdvGyro_StateText( void )
+{
+	switch( AdvGyro_State( ))
+	{
+	case 1: return Adv_T( "Cảm biến: có", "Sensor: yes" );
+	case 2: return Adv_T( "Cảm biến: có (engine)", "Sensor: yes (engine)" );
+	default: return Adv_T( "Không có cảm biến", "No gyroscope" );
+	}
+}
 
 // atlas cells (64x64 each, 8 per row)
 enum
@@ -873,6 +1323,16 @@ public:
 	int m_iTab;
 	int m_iDrag;        // option being dragged (slider), -1 = none
 	int m_iPressBtn;    // footer / header button under the finger
+	bool m_bGyroPress;  // [gyro] Calibrate button under the finger
+
+	// [gyro] Calibrate button of the live test (screen)
+	void GyroCalibRect( int r[4] ) const
+	{
+		r[0] = AX( PREV_X ) + AS( 12 );
+		r[1] = AY( PREV_Y ) + AS( PREV_H ) - AS( 34 );
+		r[2] = AS( 150 );
+		r[3] = AS( 26 );
+	}
 
 	// fonts
 	float m_flFontScale;
@@ -959,6 +1419,7 @@ CAdvPanel::CAdvPanel() : CMenuBaseItem()
 	m_iTab = 2; // open on the shadow tab like the mockup
 	m_iDrag = -1;
 	m_iPressBtn = -1;
+	m_bGyroPress = false;
 	m_flFontScale = 0.0f;
 	fTitle = fSub = fTab = fCount = fHead = fLabel = fCvar = fCtl = fVal = fBtn = fTip = 0;
 	hAtlas = 0;
@@ -1556,7 +2017,7 @@ void CAdvPanel::Draw( void )
 
 	for( int i = 0; i < ADV_NUM_TABS; i++ )
 	{
-		int ty = AY( 62 + i * 44 ), tht = AS( 44 );
+		int ty = AY( 62 + i * ADV_SIDE_ROW ), tht = AS( ADV_SIDE_ROW );
 		bool on = ( i == m_iTab );
 		if( on )
 		{
@@ -1564,7 +2025,7 @@ void CAdvPanel::Draw( void )
 			UI_FillRect( px + 1, ty, AS( 3 ), tht, COL_ORANGE );
 		}
 		int isz = AS( 24 );
-		Icon( i, AX( 18 ), ty + ( tht - isz ) / 2, isz, isz, on ? COL_ORANGE_LT : PackRGBA( 201, 154, 74, 255 ));
+		Icon( Adv_TabIcon( i ), AX( 18 ), ty + ( tht - isz ) / 2, isz, isz, on ? COL_ORANGE_LT : PackRGBA( 201, 154, 74, 255 ));
 		Text( fTab, AX( 54 ), ty, AS( 160 ), tht, T( s_tabs[i].vi, s_tabs[i].en ), on ? COL_TEXT_HI : COL_TAB, QM_LEFT );
 		char n[8];
 		snprintf( n, sizeof( n ), "%d", s_tabs[i].numOpts );
@@ -1574,7 +2035,7 @@ void CAdvPanel::Draw( void )
 	// ---- section heading
 	int hsz = AS( 30 );
 	int hy = AY( 68 + 17 );
-	Icon( m_iTab, AX( 276 ), hy - hsz / 2, hsz, hsz, COL_ORANGE_LT );
+	Icon( Adv_TabIcon( m_iTab ), AX( 276 ), hy - hsz / 2, hsz, hsz, COL_ORANGE_LT );
 	const char *hname = T( tab.vi, tab.en );
 	Text( fHead, AX( 318 ), hy - FontH( fHead ) / 2, AS( 300 ), FontH( fHead ), hname, COL_TEXT_HI, QM_LEFT );
 	int hw = TextW( fHead, hname );
@@ -1590,6 +2051,48 @@ void CAdvPanel::Draw( void )
 
 	// ---- preview box (the model view item draws the model on top)
 	int bx = AX( PREV_X ), by = AY( PREV_Y ), bw = AS( PREV_W ), bh = AS( PREV_H );
+	const bool gyroTab = AdvGyro_IsTab( tab.opts );
+	if( owner )
+		owner->view.SetVisibility( !gyroTab && tab.opts != s_optAim ); // [aimassist] no player model there
+	if( gyroTab )
+	{
+		// [gyro] live test instead of the player model
+		AdvGyro_Update();
+		GradV( bx, by, bw, bh, PackRGBA( 30, 34, 40, 255 ), PackRGBA( 14, 15, 18, 255 ));
+		Text( fCvar, bx + AS( 8 ), by + AS( 5 ), AS( 220 ), FontH( fCvar ), T( "KIỂM TRA TRỰC TIẾP", "LIVE TEST" ), PackRGBA( 216, 201, 168, 255 ), QM_LEFT );
+		int sx0 = bx + AS( 14 ), sy0 = by + AS( 24 ), sw = bw - AS( 28 ), sh = AS( 150 );
+		AdvGyro_DrawScene( sx0, sy0, sw, sh, COL_ORANGE_LT );
+		UI_DrawRectangleExt( sx0, sy0, sw, sh, COL_LINE, 1 );
+
+		static const char *axVi[3] = { "Xoay (yaw)", "Ngẩng (pitch)", "Nghiêng (roll)" };
+		static const char *axEn[3] = { "Turn (yaw)", "Pitch", "Tilt (roll)" };
+		static const int order[3] = { 1, 0, 2 };
+		int my = sy0 + sh + AS( 10 );
+		for( int i = 0; i < 3; i++ )
+		{
+			int yy = my + i * AS( 20 );
+			float v = g_advGyro.rate[order[i]];
+			Text( fCvar, bx + AS( 14 ), yy, AS( 96 ), AS( 14 ), T( axVi[i], axEn[i] ), COL_TAB, QM_LEFT );
+			AdvGyro_DrawBar( bx + AS( 110 ), yy + AS( 4 ), bw - AS( 186 ), AS( 6 ), v, COL_TRACK, COL_ORANGE );
+			char n[32];
+			snprintf( n, sizeof( n ), "%+.1f°/s", v );
+			Text( fCvar, bx + bw - AS( 74 ), yy, AS( 62 ), AS( 14 ), n, COL_ORANGE_LT, QM_RIGHT );
+		}
+
+		UI_FillRect( bx, by + bh - AS( 42 ), bw, AS( 42 ), PackRGBA( 0, 0, 0, 200 ));
+		int cr[4];
+		GyroCalibRect( cr );
+		int cbx = cr[0], cby = cr[1], cbw = cr[2], cbh = cr[3];
+		if( m_bGyroPress )
+			UI_FillRect( cbx, cby, cbw, cbh, PackRGBA( 240, 160, 48, 60 ));
+		UI_DrawRectangleExt( cbx, cby, cbw, cbh, AdvGyro_State() == 1 ? COL_ORANGE : COL_BORDER, 1 );
+		Text( fCvar, cbx, cby, cbw, cbh, AdvGyro_CalibText(), AdvGyro_State() == 1 ? COL_ORANGE : COL_DIMMER, QM_CENTER );
+		Text( fCvar, bx + AS( 170 ), cby, bw - AS( 182 ), cbh, AdvGyro_StateText(),
+			AdvGyro_State() ? PackRGBA( 140, 220, 120, 255 ) : PackRGBA( 230, 110, 90, 255 ), QM_RIGHT );
+		UI_DrawRectangleExt( bx, by, bw, bh, COL_LINE, 1 );
+	}
+	else
+	{
 	GradV( bx, by, bw, bh, PackRGBA( 70, 64, 54, 255 ), PackRGBA( 150, 146, 138, 255 ));
 	// floor
 	GradV( bx, by + bh * 3 / 5, bw, bh * 2 / 5, PackRGBA( 175, 172, 166, 255 ), PackRGBA( 215, 212, 206, 255 ));
@@ -1609,6 +2112,7 @@ void CAdvPanel::Draw( void )
 	Text( fTip, bx + AS( 10 ), by + bh - AS( 34 ), bw - AS( 20 ), AS( 34 ),
 		T( "Model người chơi (gsg9) - kéo để xoay", "Player model (gsg9) - drag to rotate" ), COL_TEXT, QM_LEFT );
 	UI_DrawRectangleExt( bx, by, bw, bh, COL_LINE, 1 );
+	}
 
 	// tip
 	int tipY = by + bh + AS( 12 );
@@ -1668,10 +2172,22 @@ bool CAdvPanel::KeyDown( int key )
 		}
 	}
 
+	// [gyro] Calibrate button of the live test
+	if( AdvGyro_IsTab( s_tabs[m_iTab].opts ))
+	{
+		int cr[4];
+		GyroCalibRect( cr );
+		if( In( cr[0], cr[1], cr[2], cr[3] ))
+		{
+			m_bGyroPress = true;
+			return true;
+		}
+	}
+
 	// tabs
 	for( int i = 0; i < ADV_NUM_TABS; i++ )
 	{
-		if( In( g_advL.px, AY( 62 + i * 44 ), AS( 250 ), AS( 44 )))
+		if( In( g_advL.px, AY( 62 + i * ADV_SIDE_ROW ), AS( 250 ), AS( ADV_SIDE_ROW )))
 		{
 			if( m_iTab != i )
 			{
@@ -1708,6 +2224,18 @@ bool CAdvPanel::KeyUp( int key )
 			SetSlider( &tab.opts[m_iDrag], CtlX0(), CtlX1() );
 		m_iDrag = -1;
 		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	}
+
+	if( m_bGyroPress )
+	{
+		m_bGyroPress = false;
+		int cr[4];
+		GyroCalibRect( cr );
+		if( In( cr[0], cr[1], cr[2], cr[3] ) && AdvGyro_State() == 1 && !g_advGyro.calib )
+		{
+			AdvGyro_StartCalib();
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		}
 	}
 
 	if( m_iPressBtn >= 0 )
@@ -1875,6 +2403,7 @@ static void Adv_RegisterCvars( void )
 	s_bAdvRegistered = true;
 
 	Adv_RegisterKeep( "ui_adv_lang", "0" );
+	Adv_RegisterKeep( "cl_gyro_bias", "0 0 0" ); // [gyro] written by Calibrate
 	Adv_RegisterKeep( "ui_vietnamese", "0" ); // mainui language (Options -> Video)
 
 	// the Menu tab was removed, its cvars are still used by the menu
@@ -1908,6 +2437,7 @@ public:
 	CMenuPCAdvSettings() : CPCWindow( "CMenuPCAdvSettings", "Advanced Settings", 740, 500 )
 	{
 		m_iTab = 0;
+		m_iAimSub = ADV_TAB_GYRO;
 		m_iNumFonts = 0;
 		m_bDirect = false;
 	}
@@ -1941,11 +2471,15 @@ private:
 	float OptHeight( const advOpt_t *o ) const { return o->type == CT_TOGGLE ? 28.0f : 52.0f; }
 	void DrawOpt( int id, const advOpt_t *o, float x, float y, float w );
 	void DrawNameTagPreview( float x, float y, float w, float h );
+	void DrawGyroTest( float x, float y, float w, float h ); // [gyro]
+	void DrawAimPreview( float x, float y, float w, float h ); // [aimassist]
+	int  SubTabs( float x, float y, const char *const *names, int count, int current ); // [aimassist]
 	void DrawTag( int slot, int cx, int cy, float size, bool bot, bool t, const char *name, int bgAlpha );
 
 	pcFont_t m_fTags[5];
 
 	int m_iTab;
+	int m_iAimSub; // [aimassist] last page of the "Ngắm bắn" tab: ADV_TAB_GYRO or ADV_TAB_AIM
 	const char *m_szLabels[PCADV_MAX_SLOTS][PCADV_MAX_CHOICES];
 	const char *m_szFontList[ADV_MAX_FONTS + 1];
 	char m_szFonts[ADV_MAX_FONTS][64];
@@ -2157,19 +2691,173 @@ void CMenuPCAdvSettings::DrawNameTagPreview( float x, float y, float w, float h 
 	}
 }
 
+// [gyro] live test of the gyroscope tab: scene with the aim trail, rate bars, Calibrate
+void CMenuPCAdvSettings::DrawGyroTest( float x, float y, float w, float h )
+{
+	const pcScheme_t &s = g_pcScheme;
+	if( h < 70 )
+		return;
+
+	AdvGyro_Update();
+	const int st = AdvGyro_State();
+
+	Label( x, y, T( "Kiểm tra trực tiếp", "Live test" ));
+	PC_Text( Font(), X( x ), Y( y ), U( w ), U( 16 ), AdvGyro_StateText(),
+		st ? PackRGBA( 150, 200, 120, 255 ) : PackRGBA( 230, 120, 100, 255 ), QM_RIGHT );
+
+	float by = y + 20, bh = h - 20;
+	PC_Box( X( x ), Y( by ), U( w ), U( bh ), PackRGBA( 58, 52, 42, 255 ), true );
+	float sw = w * 0.58f;
+	AdvGyro_DrawScene( X( x ) + 2, Y( by ) + 2, U( sw ), U( bh ) - 4, s.accent );
+
+	static const char *axVi[3] = { "Xoay", "Ngẩng", "Nghiêng" };
+	static const char *axEn[3] = { "Turn", "Pitch", "Tilt" };
+	static const int order[3] = { 1, 0, 2 };
+	float mx = x + sw + 10, mx1 = x + w - 8;
+	for( int i = 0; i < 3; i++ )
+	{
+		float yy = by + 6 + i * 22;
+		PC_Text( Font(), X( mx ), Y( yy ), U( 60 ), U( 14 ), T( axVi[i], axEn[i] ), s.textDim, QM_LEFT );
+		AdvGyro_DrawBar( X( mx + 54 ), Y( yy + 5 ), U( mx1 - mx - 54 ), U( 5 ) < 3 ? 3 : U( 5 ),
+			g_advGyro.rate[order[i]], s.bgDark, s.accent );
+	}
+
+	if( Button( 910, mx, by + bh - 30, mx1 - mx, 22, AdvGyro_CalibText(), false, st == 1 && !g_advGyro.calib ))
+		AdvGyro_StartCalib();
+}
+
+// [aimassist] two buttons side by side, the selected one is raised and bright (like a tab)
+int CMenuPCAdvSettings::SubTabs( float fx, float fy, const char *const *names, int count, int current )
+{
+	const pcScheme_t &s = g_pcScheme;
+	int result = current;
+	const float bw = 118, bh = 22;
+	for( int i = 0; i < count; i++ )
+	{
+		int x = X( fx + i * ( bw + 2 )), y = Y( fy ), w = U( bw ), h = U( bh );
+		const bool on = i == current;
+		PC_Box( x, y, w, h, on ? s.bg : s.bgDark, !on );
+		PC_Text( Font(), x, y, w, h, names[i], on ? s.textBright : s.textDim, QM_CENTER );
+		if( !Modal() && ClickedIn( x, y, w, h ) && !on )
+		{
+			in.released = false;
+			result = i;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		}
+	}
+	return result;
+}
+
+// [aimassist] small scene: an enemy, the pull circle (size from cl_aimassist_radius) and a crosshair
+// that is swiped into the circle and then pulled to the aim point
+void CMenuPCAdvSettings::DrawAimPreview( float x, float y, float w, float h )
+{
+	if( h < 70 )
+		return;
+
+	char buf[32];
+	snprintf( buf, sizeof( buf ), T( "vòng = %.1f°", "circle = %.1f°" ), EngFuncs::GetCvarFloat( "cl_aimassist_radius" ));
+	Label( x, y, T( "Xem trước", "Preview" ));
+	PC_Text( Font(), X( x ), Y( y ), U( w ), U( 16 ), buf, g_pcScheme.text, QM_RIGHT );
+
+	float by = y + 20, bh = h - 20;
+	PC_Box( X( x ), Y( by ), U( w ), U( bh ), PackRGBA( 50, 50, 50, 255 ), true );
+	int sx = X( x ) + 2, sy = Y( by ) + 2, sw = U( w ) - 4, sh = U( bh ) - 4;
+	if( sw < 20 || sh < 20 )
+		return;
+
+	// sky, ground, a wall and a crate
+	UI_FillRect( sx, sy, sw, sh / 2, PackRGBA( 132, 150, 166, 255 ));
+	UI_FillRect( sx, sy + sh / 2, sw, sh - sh / 2, PackRGBA( 150, 126, 88, 255 ));
+	UI_FillRect( sx, sy + sh * 22 / 100, sw * 18 / 100, sh * 48 / 100, PackRGBA( 168, 160, 140, 255 ));
+	UI_FillRect( sx + sw * 70 / 100, sy + sh * 30 / 100, sw * 30 / 100, sh * 42 / 100, PackRGBA( 176, 150, 104, 255 ));
+
+	// enemy (height 78 % of the box)
+	const float u = sh * 0.78f / 100.0f;
+	const int ex = sx + sw / 2, foot = sy + sh * 92 / 100, top = foot - (int)( 100 * u );
+	const unsigned int body = PackRGBA( 160, 70, 55, 255 ), legs = PackRGBA( 95, 42, 36, 255 );
+	UI_FillRect( ex - (int)( 8 * u ), top + (int)( 1 * u ), (int)( 16 * u ), (int)( 16 * u ), PackRGBA( 196, 160, 130, 255 )); // head
+	UI_FillRect( ex - (int)( 15 * u ), top + (int)( 19 * u ), (int)( 30 * u ), (int)( 39 * u ), body );                       // torso
+	UI_FillRect( ex - (int)( 13 * u ), top + (int)( 58 * u ), (int)( 11 * u ), (int)( 42 * u ), legs );
+	UI_FillRect( ex + (int)( 2 * u ), top + (int)( 58 * u ), (int)( 11 * u ), (int)( 42 * u ), legs );
+	UI_FillRect( ex + (int)( 15 * u ), top + (int)( 32 * u ), (int)( 36 * u ), (int)( 5 * u ), PackRGBA( 40, 40, 40, 255 )); // rifle
+
+	// aim point from cl_aimassist_target: 0 chest, 1 body center, 2 head
+	int target = (int)EngFuncs::GetCvarFloat( "cl_aimassist_target" );
+	const int ty = top + (int)(( target == 2 ? 9 : ( target == 1 ? 50 : 35 )) * u );
+	const int tx = ex;
+
+	// circle: radius 4° = 26 % of the box height, scales with the cvar
+	float rdeg = EngFuncs::GetCvarFloat( "cl_aimassist_radius" );
+	if( rdeg < 0.5f ) rdeg = 0.5f;
+	const float R = sh * 0.26f * rdeg / 4.0f;
+	const int dot = U( 2 ) < 2 ? 2 : U( 2 );
+	for( int i = 0; i < 72; i++ )
+	{
+		float a = i * 2.0f * (float)M_PI / 72.0f;
+		int px = tx + (int)( cosf( a ) * R ), py = ty + (int)( sinf( a ) * R );
+		if( px > sx && px < sx + sw - dot && py > sy && py < sy + sh - dot )
+			UI_FillRect( px, py, dot, dot, PackRGBA( 255, 230, 120, 220 ));
+	}
+
+	// animated crosshair: 0 - 1.2 s swiped in from the left, then pulled to the aim point, pause, repeat
+	const float strength = EngFuncs::GetCvarFloat( "cl_aimassist_strength" );
+	const float t = ( uiStatic.realTime % 3000 ) / 1000.0f;
+	float cx, cy;
+	const float startX = sx + sw * 0.08f, startY = ty - R * 0.9f;
+	const float edgeX = tx - R * 0.8f, edgeY = ty - R * 0.5f;
+	if( t < 1.2f )
+	{
+		float f = t / 1.2f;
+		cx = startX + ( edgeX - startX ) * f;
+		cy = startY + ( edgeY - startY ) * f;
+	}
+	else
+	{
+		float k = strength * 8.0f;
+		float f = 1.0f - expf( -k * ( t - 1.2f ));
+		cx = edgeX + ( tx - edgeX ) * f;
+		cy = edgeY + ( ty - edgeY ) * f;
+	}
+	const unsigned int ch = PackRGBA( 120, 255, 120, 255 );
+	const int g = U( 3 ), l = U( 8 ), th = U( 2 ) < 2 ? 2 : U( 2 );
+	UI_FillRect( (int)cx - l, (int)cy - th / 2, l - g, th, ch );
+	UI_FillRect( (int)cx + g, (int)cy - th / 2, l - g, th, ch );
+	UI_FillRect( (int)cx - th / 2, (int)cy - l, th, l - g, ch );
+	UI_FillRect( (int)cx - th / 2, (int)cy + g, th, l - g, ch );
+	// aim point
+	UI_FillRect( tx - dot, ty - dot, dot * 2, dot * 2, PackRGBA( 255, 60, 60, 255 ));
+}
+
 void CMenuPCAdvSettings::DrawContents( void )
 {
 	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
 
 	// tabs + page
+	// [aimassist] the row is full: "Con quay" and "Hỗ trợ ngắm" are one tab "Ngắm bắn" with two sub buttons
+	const int numShown = ADV_TAB_GYRO + 1;
 	const char *names[ADV_NUM_TABS];
-	for( int i = 0; i < (int)ADV_NUM_TABS; i++ )
+	for( int i = 0; i < numShown; i++ )
 		names[i] = T( s_tabs[i].vi, s_tabs[i].en );
+	names[ADV_TAB_GYRO] = T( "Ngắm bắn", "Aiming" );
 	PC_Bevel( X( 10 ), Y( 57 ), U( 720 ), U( 395 ), false );
-	m_iTab = Tabs( 12, 32, names, ADV_NUM_TABS, m_iTab );
+	const int shown = m_iTab >= ADV_TAB_GYRO ? ADV_TAB_GYRO : m_iTab;
+	const int picked = Tabs( 12, 32, names, numShown, shown );
+	if( picked != shown )
+		m_iTab = picked == ADV_TAB_GYRO ? m_iAimSub : picked;
+
+	if( m_iTab >= ADV_TAB_GYRO )
+	{
+		// sub buttons instead of the description line
+		Label( 28, 68, T( "Ngắm bắn:", "Aiming:" ), true, 80 );
+		const char *subs[2] = { T( s_tabs[ADV_TAB_GYRO].vi, s_tabs[ADV_TAB_GYRO].en ), T( s_tabs[ADV_TAB_AIM].vi, s_tabs[ADV_TAB_AIM].en ) };
+		m_iTab = ADV_TAB_GYRO + SubTabs( 100, 64, subs, 2, m_iTab - ADV_TAB_GYRO );
+		m_iAimSub = m_iTab;
+	}
 
 	const advTab_t &tab = s_tabs[m_iTab];
-	Label( 28, 68, T( tab.descVi, tab.descEn ), false, 680 );
+	if( m_iTab < ADV_TAB_GYRO )
+		Label( 28, 68, T( tab.descVi, tab.descEn ), false, 680 );
 
 	// options: two columns, filled top to bottom
 	int n;
@@ -2182,7 +2870,7 @@ void CMenuPCAdvSettings::DrawContents( void )
 	for( int i = 0; i < n; i++ )
 	{
 		float h = OptHeight( &opts[i] );
-		if( col == 0 && (( opts == s_optNameTags && i == ADV_NAMETAGS_RIGHT ) || ( opts == s_optRagdoll && i == ADV_RAGDOLL_RIGHT )))
+		if( col == 0 && (( opts == s_optNameTags && i == ADV_NAMETAGS_RIGHT ) || ( opts == s_optAim && i == ADV_AIM_RIGHT ) || ( opts == s_optRagdoll && i == ADV_RAGDOLL_RIGHT )))
 		{
 			col = 1;
 			y = top;
@@ -2198,6 +2886,10 @@ void CMenuPCAdvSettings::DrawContents( void )
 
 	if( opts == s_optNameTags )
 		DrawNameTagPreview( colX[1], y + 6, colW, bottom - y - 6 );
+	if( AdvGyro_IsTab( opts ))
+		DrawGyroTest( colX[1], y + 6, colW, bottom - y - 6 );
+	if( opts == s_optAim )
+		DrawAimPreview( colX[1], y + 6, colW, bottom - y - 6 );
 
 	// hint at the bottom of the page
 	if( !tallPage )
