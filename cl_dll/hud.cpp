@@ -279,6 +279,8 @@ int __MsgFunc_ReceiveW(const char *pszName, int iSize, void *pbuf)
 }
 
 // This is called every time the DLL is loaded
+void Grab_Init(void); // [grab]
+
 void CHud :: Init( void )
 {
 	SetGameType(); // call it first, so we will know gamedir at very early stage
@@ -306,6 +308,7 @@ void CHud :: Init( void )
 	// gEngfuncs.pfnHookUserMsg( "ReqState", __MsgFunc_ReqState );
 	gEngfuncs.pfnHookUserMsg( "ForceCam", __MsgFunc_ForceCam );
 	gEngfuncs.pfnHookUserMsg( "Spectator", __MsgFunc_Spectator );
+	Grab_Init(); // [grab] +use pick up (grab_object.cpp)
 
 	HOOK_MESSAGE( gHUD, Fog );
 
