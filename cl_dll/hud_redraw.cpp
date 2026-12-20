@@ -83,6 +83,7 @@ void CHud::Think(void)
 // returns 1 if they've changed, 0 otherwise
 void CL_UpdateMenuTeamInfo( void ); // [nametags]
 void NameTags_Draw( void );        // [nametags]
+void AimAssist_Draw( void );       // [aimassist] vong hut (aim_assist.cpp)
 void IronSight_Draw( void );       // [ironsight] bang chinh ngam (iron_sight.cpp)
 
 int CHud :: Redraw( float flTime, int intermission )
@@ -111,7 +112,10 @@ int CHud :: Redraw( float flTime, int intermission )
 
 	// [nametags] names above the players, under the HUD (nametags.cpp)
 	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+	{
 		NameTags_Draw();
+		AimAssist_Draw(); // [aimassist]
+	}
 
 	if ( m_pCvarDraw->value && (intermission || !(m_iHideHUDDisplay & HIDEHUD_ALL) ) )
 	{

@@ -29,6 +29,7 @@
 
 float Giant_InputScale( void ); // view.cpp
 #include "gyro.h" // [gyro] con quay hoi chuyen
+#include "aim_assist.h" // [aimassist]
 
 extern int g_weaponselect;
 extern cl_enginefunc_t gEngfuncs;
@@ -1023,6 +1024,7 @@ void InitInput (void)
 	// Initialize inputs
 	IN_Init();
 	Gyro_Init(); // [gyro]
+	AimAssist_Init(); // [aimassist]
 	// Initialize keyboard
 	KB_Init();
 	// Initialize view system
