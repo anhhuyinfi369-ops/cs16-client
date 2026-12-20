@@ -6,8 +6,9 @@
 # air, friction on the floor, sliding / rolling down slopes, tipping over a ledge when the middle
 # is past the edge, weapons pushing each other, running players kicking them, explosions
 # throwing them around.
-# +use while looking at a weapon / grenade on the floor = pick it up and carry it in front of you;
-# +use again or +attack2 = put it down, +attack = throw it (no shooting while carrying).
+# Hold +use while looking at a weapon / grenade = pick it up and carry it in front of you,
+# let go of +use (or +attack2) = it falls, +attack = throw it (no shooting while carrying).
+# mp_grab_hold 0 = old way: press +use to pick up, press again to put down.
 # A planted bomb or a hostage in front still gets the normal +use.
 # The client gets the user message "GrabState" (byte: 0 nothing, 1 holding, 2 thrown) so its
 # weapon prediction does not shoot while carrying (cl_dll/grab_object.cpp).
@@ -23,10 +24,12 @@
 #   mp_phys_spin 1          spinning in the air / after hits
 #   mp_phys_tip 1           tip over ledges
 #   mp_phys_push 1          weapons / grenades push each other
-#   mp_phys_playerpush 1    running players kick them
+#   mp_phys_playerpush 0.35 players walking over them nudge them (0 = no push, 1+ = kick hard)
+#   mp_phys_staytime 0      seconds a dropped weapon stays on the floor, 0 = mp_item_staytime (300)
 #   mp_phys_blast 1         explosions throw them (multiplier)
 #   mp_grab 1, mp_grab_nades 1 (live grenades can be picked up and thrown back),
-#   mp_grab_range 96, mp_grab_dist 50, mp_grab_throw 700
+#   mp_grab_range 96, mp_grab_dist 50, mp_grab_throw 700, mp_grab_hold 1
+# The same cvars are in the menu: Advanced Settings -> Ragdoll (mainui_patch/menus/AdvancedSettings.cpp).
 #
 #   python3 regamedll_patch/patch_physics.py 3rdparty/ReGameDLL_CS
 import os
@@ -101,6 +104,50 @@ extern cvar_t grab_nades;
 extern cvar_t grab_range;
 extern cvar_t grab_dist;
 extern cvar_t grab_throw;
+extern cvar_t grab_hold;
+extern cvar_t phys_staytime;
+
+// The Advanced Settings menu (mainui) creates the mp_phys* / mp_grab* cvars itself when it starts,
+// often before this library is loaded. The engine then refuses our registration, so the values
+// are read from whatever cvar exists under that name.
+#define PHYS_MAXCV 32
+static cvar_t *g_physCvDecl[PHYS_MAXCV];
+static cvar_t *g_physCvReal[PHYS_MAXCV];
+static int g_physCvCount = 0;
+
+void Phys_RegisterCvar(cvar_t *cv)
+{
+	cvar_t *real = CVAR_GET_POINTER(cv->name);
+
+	if (!real)
+	{
+		CVAR_REGISTER(cv);
+		real = CVAR_GET_POINTER(cv->name);
+	}
+
+	if (!real)
+		real = cv;
+
+	if (g_physCvCount < PHYS_MAXCV)
+	{
+		g_physCvDecl[g_physCvCount] = cv;
+		g_physCvReal[g_physCvCount] = real;
+		g_physCvCount++;
+	}
+}
+
+static float Phys_Val(cvar_t *cv)
+{
+	for (int i = 0; i < g_physCvCount; i++)
+	{
+		if (g_physCvDecl[i] == cv)
+			return g_physCvReal[i]->value;
+	}
+
+	return cv->value;
+}
+
+#define PV(cv) Phys_Val(&(cv))
 
 int gmsgGrabState = 0;
 
@@ -237,12 +284,16 @@ static void Phys_Adopt(edict_t *ed, int type)
 		o.radius = Phys_Clamp(o.halfLen * 0.6f, 3.0f, 10.0f);
 		o.mass = 1.0f + o.halfLen * 0.1f;
 
-		if (phys_spin.value > 0.0f)
+		// how long it stays on the floor (the box's think is CWeaponBox::Kill); never for the bomb
+		if (pBox && !pBox->m_bIsBomb && PV(phys_staytime) > 0.0f)
+			pev->nextthink = gpGlobals->time + PV(phys_staytime);
+
+		if (PV(phys_spin) > 0.0f)
 		{
 			float sp = Phys_Clamp(o.vel.Length() / 300.0f, 0.3f, 2.0f);
 			o.avel.y = RANDOM_FLOAT(-360.0f, 360.0f) * sp;
-			o.avel.x = RANDOM_FLOAT(-200.0f, 200.0f) * sp * phys_spin.value;
-			o.avel.z = RANDOM_FLOAT(-300.0f, 300.0f) * sp * phys_spin.value;
+			o.avel.x = RANDOM_FLOAT(-200.0f, 200.0f) * sp * PV(phys_spin);
+			o.avel.z = RANDOM_FLOAT(-300.0f, 300.0f) * sp * PV(phys_spin);
 		}
 	}
 	else
@@ -251,8 +302,8 @@ static void Phys_Adopt(edict_t *ed, int type)
 		o.radius = 3.0f;
 		o.mass = 0.5f;
 
-		if (phys_nade_gravity.value > 0.0f)
-			pev->gravity = phys_nade_gravity.value;
+		if (PV(phys_nade_gravity) > 0.0f)
+			pev->gravity = PV(phys_nade_gravity);
 	}
 
 	pev->velocity = g_vecZero;
@@ -300,6 +351,8 @@ static edict_t *Phys_IgnoreEnt(PhysObj_t &o)
 	return o.ed->v.owner ? o.ed->v.owner : o.ed;
 }
 
+static void Phys_Settle(PhysObj_t &o, float dt);
+
 // set ground state from a floor plane
 static void Phys_Land(PhysObj_t &o, const TraceResult &tr)
 {
@@ -311,9 +364,9 @@ static void Phys_Land(PhysObj_t &o, const TraceResult &tr)
 	o.vel = o.vel - o.normal * vn;
 	o.avel.x = o.avel.z = 0.0f;
 
-	// lie on the side it was closer to
-	float roll = Phys_AngleNorm(o.ed->v.angles.z);
-	o.rollBase = (fabs(roll) > 90.0f) ? 180.0f : 0.0f;
+	// always lie the right way up: w_ models have their origin at the bottom, upside down
+	// they went into the floor
+	o.rollBase = 0.0f;
 }
 
 // move with collisions; returns false when stuck in a wall
@@ -374,9 +427,9 @@ static bool Phys_Move(PhysObj_t &o, Vector move, float bounce, float impactFrict
 			{
 				Phys_PlayHit(o, impact);
 
-				if (o.type == PHYS_WEAPON && phys_spin.value > 0.0f && impact > 80.0f)
+				if (o.type == PHYS_WEAPON && PV(phys_spin) > 0.0f && impact > 80.0f)
 				{
-					float k = Phys_Clamp(impact / 300.0f, 0.2f, 2.0f) * phys_spin.value;
+					float k = Phys_Clamp(impact / 300.0f, 0.2f, 2.0f) * PV(phys_spin);
 					o.avel.x += RANDOM_FLOAT(-250.0f, 250.0f) * k;
 					o.avel.z += RANDOM_FLOAT(-350.0f, 350.0f) * k;
 					o.avel.y += RANDOM_FLOAT(-200.0f, 200.0f) * k;
@@ -387,6 +440,8 @@ static bool Phys_Move(PhysObj_t &o, Vector move, float bounce, float impactFrict
 			if (canLand && n.z > 0.7f && impact * e < 60.0f && (!pHit || !pHit->IsPlayer()))
 			{
 				Phys_Land(o, tr);
+				UTIL_SetOrigin(pev, pos);
+				Phys_Settle(o, 1.0f); // flat at once, a tilted model would stick into the floor
 				move = Vector(0, 0, 0);
 				break;
 			}
@@ -407,7 +462,7 @@ static void Phys_TipOff(PhysObj_t &o)
 	entvars_t *pev = &o.ed->v;
 	o.state = PHYS_AIR;
 
-	if (phys_tip.value <= 0.0f || o.type != PHYS_WEAPON)
+	if (PV(phys_tip) <= 0.0f || o.type != PHYS_WEAPON)
 		return;
 
 	UTIL_MakeVectors(Vector(0, pev->angles.y, 0));
@@ -438,11 +493,11 @@ static void Phys_TipOff(PhysObj_t &o)
 		return;
 
 	away = away.Normalize();
-	float push = 40.0f * phys_tip.value;
+	float push = 40.0f * PV(phys_tip);
 	if (DotProduct(o.vel, away) < push)
 		o.vel = o.vel + away * push;
 
-	float rate = 260.0f * phys_tip.value;
+	float rate = 260.0f * PV(phys_tip);
 	o.avel.x = -DotProduct(away, f) * rate;	// nose goes down toward the drop
 	o.avel.z = DotProduct(away, r) * rate;	// side goes down toward the drop
 }
@@ -501,7 +556,7 @@ static void Phys_Settle(PhysObj_t &o, float dt)
 	if (o.rollBase > 90.0f)
 		roll = 180.0f - roll;
 
-	float k = Phys_Clamp(dt * 12.0f, 0.0f, 1.0f);
+	float k = Phys_Clamp(dt * 25.0f, 0.0f, 1.0f);
 	pev->angles.x = pev->angles.x + Phys_AngleNorm(pitch - pev->angles.x) * k;
 	pev->angles.z = pev->angles.z + Phys_AngleNorm(roll - pev->angles.z) * k;
 }
@@ -511,8 +566,8 @@ static void Phys_Step(PhysObj_t &o, float dt)
 	entvars_t *pev = &o.ed->v;
 	const bool nade = (o.type == PHYS_NADE);
 	float g = (g_psv_gravity ? g_psv_gravity->value : 800.0f) * (pev->gravity > 0.0f ? pev->gravity : 1.0f);
-	float bounce = nade ? phys_nade_bounce.value : phys_bounce.value;
-	float mu = nade ? phys_nade_friction.value : phys_friction.value;
+	float bounce = nade ? PV(phys_nade_bounce) : PV(phys_bounce);
+	float mu = nade ? PV(phys_nade_friction) : PV(phys_friction);
 	bool water = (UTIL_PointContents(pev->origin) == CONTENTS_WATER);
 
 	if (water)
@@ -684,7 +739,7 @@ static void Phys_Wake(PhysObj_t &o)
 // objects push each other, players kick them
 static void Phys_Collide()
 {
-	if (phys_push.value > 0.0f)
+	if (PV(phys_push) > 0.0f)
 	{
 		for (int i = 0; i < g_physCount; i++)
 		{
@@ -727,7 +782,7 @@ static void Phys_Collide()
 					continue;
 
 				// separate (not into walls)
-				float overlap = (minDist - dist) * phys_push.value;
+				float overlap = (minDist - dist) * PV(phys_push);
 				TraceResult tr;
 				if (ima > 0.0f)
 				{
@@ -747,7 +802,7 @@ static void Phys_Collide()
 				if (vn < 0.0f)
 				{
 					float e = 0.3f;
-					float jimp = -(1.0f + e) * vn / (ima + imb) * phys_push.value;
+					float jimp = -(1.0f + e) * vn / (ima + imb) * PV(phys_push);
 					a.vel = a.vel - n * (jimp * ima);
 					b.vel = b.vel + n * (jimp * imb);
 
@@ -765,7 +820,7 @@ static void Phys_Collide()
 		}
 	}
 
-	if (phys_playerpush.value > 0.0f)
+	if (PV(phys_playerpush) > 0.0f)
 	{
 		for (int p = 1; p <= gpGlobals->maxClients; p++)
 		{
@@ -798,17 +853,17 @@ static void Phys_Collide()
 				d.z = 0.0f;
 				d = (d.Length() > 0.01f) ? d.Normalize() : pv * (1.0f / pspeed);
 
-				// the foot kicks it forward and a bit to the side it was on
-				Vector dir = (pv * (1.0f / pspeed) + d).Normalize();
-				float want = pspeed * 1.1f * phys_playerpush.value;
-				if (DotProduct(o.vel, dir) < want)
+				// the foot nudges it aside (gently, heavy guns move less)
+				Vector dir = (pv * (0.5f / pspeed) + d).Normalize();
+				float want = pspeed * 0.6f * PV(phys_playerpush) / o.mass;
+				if (want > 1.0f && DotProduct(o.vel, dir) < want)
 				{
 					o.vel = dir * want;
-					o.vel.z = (pspeed > 200.0f) ? 50.0f * phys_playerpush.value : 0.0f;
+					o.vel.z = (PV(phys_playerpush) > 1.0f && pspeed > 200.0f) ? 30.0f * (PV(phys_playerpush) - 1.0f) : 0.0f;
 					if (o.type == PHYS_WEAPON)
-						o.avel.y = RANDOM_FLOAT(-400.0f, 400.0f);
+						o.avel.y = RANDOM_FLOAT(-120.0f, 120.0f) * PV(phys_playerpush);
 					o.state = (o.vel.z > 0.0f) ? PHYS_AIR : PHYS_GROUND;
-					Phys_PlayHit(o, want * 0.5f);
+					Phys_PlayHit(o, want);
 				}
 			}
 		}
@@ -818,7 +873,7 @@ static void Phys_Collide()
 // an explosion (RadiusDamage) throws the objects around
 void Phys_Blast(const Vector &src, float damage, float radius, entvars_t *pevInflictor)
 {
-	if (phys_allow.value <= 0.0f || phys_blast.value <= 0.0f || radius <= 0.0f)
+	if (PV(phys_allow) <= 0.0f || PV(phys_blast) <= 0.0f || radius <= 0.0f)
 		return;
 
 	for (int i = 0; i < g_physCount; i++)
@@ -838,7 +893,7 @@ void Phys_Blast(const Vector &src, float damage, float radius, entvars_t *pevInf
 			continue;
 
 		float f = 1.0f - dist / radius;
-		float speed = damage * 7.0f * f * phys_blast.value / o.mass;
+		float speed = damage * 7.0f * f * PV(phys_blast) / o.mass;
 		Vector dir = (dist > 1.0f) ? d * (1.0f / dist) : Vector(0, 0, 1);
 		dir.z += 0.6f;
 		dir = dir.Normalize();
@@ -902,7 +957,7 @@ void Phys_Frame()
 	float dt = now - g_physLastTime;
 	g_physLastTime = now;
 
-	if (phys_allow.value <= 0.0f)
+	if (PV(phys_allow) <= 0.0f)
 	{
 		if (g_physCount)
 		{
@@ -935,7 +990,7 @@ void Phys_Frame()
 			Phys_Adopt(ed, PHYS_WEAPON);
 	}
 
-	if (phys_nades.value > 0.0f)
+	if (PV(phys_nades) > 0.0f)
 	{
 		pEnt = nullptr;
 		while ((pEnt = UTIL_FindEntityByClassname(pEnt, "grenade")))
@@ -982,7 +1037,7 @@ static int Grab_Find(CBasePlayer *pPlayer)
 	UTIL_MakeVectors(pPlayer->pev->v_angle);
 	Vector eye = pPlayer->pev->origin + pPlayer->pev->view_ofs;
 	Vector fwd = gpGlobals->v_forward;
-	float range = Phys_Clamp(grab_range.value, 32.0f, 400.0f);
+	float range = Phys_Clamp(PV(grab_range), 32.0f, 400.0f);
 
 	int best = -1;
 	float bestT = range + 1.0f;
@@ -993,7 +1048,7 @@ static int Grab_Find(CBasePlayer *pPlayer)
 		if (!Phys_Valid(o) || o.state == PHYS_HELD)
 			continue;
 
-		if (o.type == PHYS_NADE && grab_nades.value <= 0.0f)
+		if (o.type == PHYS_NADE && PV(grab_nades) <= 0.0f)
 			continue;
 
 		if (o.type == PHYS_WEAPON)
@@ -1045,6 +1100,16 @@ static int Grab_Find(CBasePlayer *pPlayer)
 	return best;
 }
 
+static int g_grabPrevBtn[MAX_CLIENTS + 1];	// real buttons of the last frame (pev->button gets cut below)
+static bool g_grabBlockUse[MAX_CLIENTS + 1];	// after letting go: +use does nothing until it is released
+static bool g_grabBlockAttack2[MAX_CLIENTS + 1];
+
+static void Grab_Strip(CBasePlayer *pPlayer, int bits)
+{
+	pPlayer->pev->button &= ~bits;
+	pPlayer->m_afButtonPressed &= ~bits;
+}
+
 // every frame for every player, before the weapons (top of CBasePlayer::PostThink)
 void Grab_Think(CBasePlayer *pPlayer)
 {
@@ -1052,67 +1117,89 @@ void Grab_Think(CBasePlayer *pPlayer)
 	if (idx < 1 || idx > MAX_CLIENTS)
 		return;
 
+	// own edge detection: the engine's m_afButtonPressed is spoiled by the cut buttons
+	const int btn = pPlayer->pev->button;
+	const int pressed = btn & ~g_grabPrevBtn[idx];
+	g_grabPrevBtn[idx] = btn;
+
 	if (g_grabBlockAttack[idx])
 	{
-		if (pPlayer->pev->button & IN_ATTACK)
-			pPlayer->pev->button &= ~IN_ATTACK;
-		else
-			g_grabBlockAttack[idx] = false;
+		if (btn & IN_ATTACK) Grab_Strip(pPlayer, IN_ATTACK);
+		else g_grabBlockAttack[idx] = false;
 	}
 
-	if (!pPlayer->IsAlive() || phys_allow.value <= 0.0f || grab_allow.value <= 0.0f)
+	if (g_grabBlockAttack2[idx])
+	{
+		if (btn & IN_ATTACK2) Grab_Strip(pPlayer, IN_ATTACK2);
+		else g_grabBlockAttack2[idx] = false;
+	}
+
+	if (g_grabBlockUse[idx])
+	{
+		if (btn & IN_USE) Grab_Strip(pPlayer, IN_USE);
+		else g_grabBlockUse[idx] = false;
+	}
+
+	if (!pPlayer->IsAlive() || PV(phys_allow) <= 0.0f || PV(grab_allow) <= 0.0f)
 	{
 		if (g_grabHeld[idx])
 			Grab_Drop(idx, false);
 		return;
 	}
 
+	const bool holdMode = PV(grab_hold) > 0.0f; // 1 = carry while +use is held, 0 = press to pick up / press to drop
 	int h = g_grabHeld[idx];
 
 	if (h)
 	{
 		PhysObj_t &o = g_phys[h - 1];
 
-		if (pPlayer->m_afButtonPressed & IN_USE)
+		if (holdMode ? !(btn & IN_USE) : (pressed & IN_USE) != 0)
 		{
 			// put it down
-			pPlayer->m_afButtonPressed &= ~IN_USE;
-			pPlayer->pev->button &= ~IN_USE;
 			o.vel = pPlayer->pev->velocity;
 			Grab_Drop(idx, false);
+			if (btn & IN_USE)
+			{
+				g_grabBlockUse[idx] = true;
+				Grab_Strip(pPlayer, IN_USE);
+			}
 			return;
 		}
 
-		if (pPlayer->m_afButtonPressed & IN_ATTACK)
+		if (pressed & IN_ATTACK)
 		{
 			// throw it
 			UTIL_MakeVectors(pPlayer->pev->v_angle);
-			o.vel = pPlayer->pev->velocity + gpGlobals->v_forward * Phys_Clamp(grab_throw.value, 0.0f, 3000.0f) / (o.type == PHYS_NADE ? 1.0f : Phys_Clamp(o.mass * 0.7f, 1.0f, 3.0f));
+			o.vel = pPlayer->pev->velocity + gpGlobals->v_forward * Phys_Clamp(PV(grab_throw), 0.0f, 3000.0f) / (o.type == PHYS_NADE ? 1.0f : Phys_Clamp(o.mass * 0.7f, 1.0f, 3.0f));
 			o.ed->v.owner = pPlayer->edict(); // does not hit the thrower
-			if (o.type == PHYS_WEAPON && phys_spin.value > 0.0f)
-				o.avel = Vector(RANDOM_FLOAT(-300, 300), RANDOM_FLOAT(-500, 500), RANDOM_FLOAT(-300, 300)) * phys_spin.value;
+			if (o.type == PHYS_WEAPON && PV(phys_spin) > 0.0f)
+				o.avel = Vector(RANDOM_FLOAT(-300, 300), RANDOM_FLOAT(-500, 500), RANDOM_FLOAT(-300, 300)) * PV(phys_spin);
 			o.bounces = 0;
-			pPlayer->pev->button &= ~(IN_ATTACK | IN_ATTACK2);
 			g_grabBlockAttack[idx] = true;
+			g_grabBlockUse[idx] = (btn & IN_USE) != 0;
+			Grab_Strip(pPlayer, IN_ATTACK | IN_ATTACK2 | IN_USE);
 			EMIT_SOUND_DYN(pPlayer->edict(), CHAN_ITEM, "weapons/knife_slash1.wav", 0.6f, ATTN_NORM, 0, 110);
 			Grab_Drop(idx, true);
 			return;
 		}
 
-		if (pPlayer->m_afButtonPressed & IN_ATTACK2)
+		if (pressed & IN_ATTACK2)
 		{
 			o.vel = pPlayer->pev->velocity;
-			pPlayer->pev->button &= ~IN_ATTACK2;
+			g_grabBlockAttack2[idx] = true;
+			g_grabBlockUse[idx] = (btn & IN_USE) != 0;
+			Grab_Strip(pPlayer, IN_ATTACK2 | IN_USE);
 			Grab_Drop(idx, false);
 			return;
 		}
 
-		// no shooting while the hands are busy
-		pPlayer->pev->button &= ~(IN_ATTACK | IN_ATTACK2);
+		// hands busy: no shooting, no other +use
+		Grab_Strip(pPlayer, IN_ATTACK | IN_ATTACK2 | IN_USE);
 		return;
 	}
 
-	if (!(pPlayer->m_afButtonPressed & IN_USE))
+	if (!(pressed & IN_USE) || g_grabBlockUse[idx])
 		return;
 
 	int i = Grab_Find(pPlayer);
@@ -1130,17 +1217,14 @@ void Grab_Think(CBasePlayer *pPlayer)
 
 	o.state = PHYS_HELD;
 	o.holder = idx;
-	o.holdDist = Phys_Clamp(grab_dist.value, 24.0f, 200.0f) + o.halfLen * 0.5f;
+	o.holdDist = Phys_Clamp(PV(grab_dist), 24.0f, 200.0f) + o.halfLen * 0.5f;
 	o.holdYaw = Phys_AngleNorm(o.ed->v.angles.y - pPlayer->pev->v_angle.y);
-	float roll = Phys_AngleNorm(o.ed->v.angles.z);
-	o.rollBase = (fabs(roll) > 90.0f) ? 180.0f : 0.0f;
+	o.rollBase = 0.0f;
 	o.ed->v.owner = pPlayer->edict();
 	Phys_SetFlags(o);
 
 	g_grabHeld[idx] = i + 1;
-	pPlayer->m_afButtonPressed &= ~IN_USE;
-	pPlayer->pev->button &= ~IN_USE;
-	pPlayer->pev->button &= ~(IN_ATTACK | IN_ATTACK2);
+	Grab_Strip(pPlayer, IN_USE | IN_ATTACK | IN_ATTACK2);
 	EMIT_SOUND_DYN(pPlayer->edict(), CHAN_ITEM, "items/weapondrop1.wav", 0.5f, ATTN_NORM, 0, 130);
 	Grab_Send(idx, 1);
 }
@@ -1155,6 +1239,9 @@ void Grab_Reset(edict_t *pEntity)
 		Grab_Drop(idx, false);
 
 	g_grabBlockAttack[idx] = false;
+	g_grabBlockAttack2[idx] = false;
+	g_grabBlockUse[idx] = false;
+	g_grabPrevBtn[idx] = 0;
 }
 ''' % {'M': MARK}
 
@@ -1213,15 +1300,18 @@ if s is not None:
               ('phys_spin', 'mp_phys_spin', '1', 'spinning in the air / after hits'),
               ('phys_tip', 'mp_phys_tip', '1', 'weapons tip over ledges'),
               ('phys_push', 'mp_phys_push', '1', 'objects push each other'),
-              ('phys_playerpush', 'mp_phys_playerpush', '1', 'running players kick objects'),
+              ('phys_playerpush', 'mp_phys_playerpush', '0.35', 'players walking over objects nudge them (0 = no push)'),
+              ('phys_staytime', 'mp_phys_staytime', '0', 'seconds a dropped weapon stays, 0 = mp_item_staytime'),
               ('phys_blast', 'mp_phys_blast', '1', 'explosions throw objects (multiplier)'),
               ('grab_allow', 'mp_grab', '1', '+use picks up weapons / grenades like Half-Life 2'),
               ('grab_nades', 'mp_grab_nades', '1', 'live grenades can be picked up'),
               ('grab_range', 'mp_grab_range', '96', 'reach of +use pick up'),
               ('grab_dist', 'mp_grab_dist', '50', 'carry distance in front of the eyes'),
-              ('grab_throw', 'mp_grab_throw', '700', 'throw speed')]
+              ('grab_throw', 'mp_grab_throw', '700', 'throw speed'),
+              ('grab_hold', 'mp_grab_hold', '1', '1 = carry while +use is held, 0 = press +use to pick up / again to drop')]
         decl = ''.join('cvar_t %s = { "%s", "%s", FCVAR_SERVER, 0.0f, nullptr }; // %s %s\n' % (v, n, d, MARK, c) for v, n, d, c in cv)
-        reg = ''.join('%sCVAR_REGISTER(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
+        decl += 'void Phys_RegisterCvar(cvar_t *cv); // %s client.cpp: also works when the menu made the cvar first\n' % MARK
+        reg = ''.join('%sPhys_RegisterCvar(&%s); // %s\n' % (m2.group(1), v, MARK) for v, n, d, c in cv)
         s = s[:m.end()] + decl + s[m.end():m2.end()] + reg + s[m2.end():]
         write(p, s)
         print('patched (mp_phys*, mp_grab*): dlls/game.cpp')
