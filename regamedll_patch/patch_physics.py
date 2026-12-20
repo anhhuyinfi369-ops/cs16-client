@@ -5,7 +5,7 @@
 # instead of the engine: gravity, bounces (mp_phys_bounce / mp_phys_nade_bounce), spinning in the
 # air, friction on the floor, sliding / rolling down slopes, tipping over a ledge when the middle
 # is past the edge, weapons pushing each other, running players kicking them, explosions
-# throwing them around.
+# throwing them around, bullets knocking them.
 # Hold +use while looking at a weapon / grenade = pick it up and carry it in front of you,
 # let go of +use (or +attack2) = it falls, +attack = throw it (no shooting while carrying).
 # mp_grab_hold 0 = old way: press +use to pick up, press again to put down.
@@ -25,7 +25,10 @@
 #   mp_phys_tip 1           tip over ledges
 #   mp_phys_push 1          weapons / grenades push each other
 #   mp_phys_playerpush 0.35 players walking over them nudge them (0 = no push, 1+ = kick hard)
-#   mp_phys_staytime 0      seconds a dropped weapon stays on the floor, 0 = mp_item_staytime (300)
+#   mp_phys_lifetime 300    seconds a dropped weapon stays on the floor (0 = gone right away, 1, 2 ...,
+#                           -1 = mp_item_staytime)
+#   mp_phys_bullet 1        bullets knock weapons / grenades on the floor (multiplier)
+#   mp_phys_hit 1           bullets + explosions together (multiplier, the menu slider)
 #   mp_phys_blast 1         explosions throw them (multiplier)
 #   mp_grab 1, mp_grab_nades 1 (live grenades can be picked up and thrown back),
 #   mp_grab_range 96, mp_grab_dist 50, mp_grab_throw 700, mp_grab_hold 1
@@ -105,7 +108,9 @@ extern cvar_t grab_range;
 extern cvar_t grab_dist;
 extern cvar_t grab_throw;
 extern cvar_t grab_hold;
-extern cvar_t phys_staytime;
+extern cvar_t phys_lifetime;
+extern cvar_t phys_bullet;
+extern cvar_t phys_hit;
 
 // The Advanced Settings menu (mainui) creates the mp_phys* / mp_grab* cvars itself when it starts,
 // often before this library is loaded. The engine then refuses our registration, so the values
@@ -285,8 +290,9 @@ static void Phys_Adopt(edict_t *ed, int type)
 		o.mass = 1.0f + o.halfLen * 0.1f;
 
 		// how long it stays on the floor (the box's think is CWeaponBox::Kill); never for the bomb
-		if (pBox && !pBox->m_bIsBomb && PV(phys_staytime) > 0.0f)
-			pev->nextthink = gpGlobals->time + PV(phys_staytime);
+		// (0 = gone right away, 1, 2, ... seconds; below 0 = keep mp_item_staytime)
+		if (pBox && !pBox->m_bIsBomb && PV(phys_lifetime) >= 0.0f)
+			pev->nextthink = gpGlobals->time + Q_max(PV(phys_lifetime), 0.05f);
 
 		if (PV(phys_spin) > 0.0f)
 		{
@@ -888,12 +894,12 @@ void Phys_Blast(const Vector &src, float damage, float radius, entvars_t *pevInf
 			continue;
 
 		TraceResult tr;
-		UTIL_TraceLine(src, o.ed->v.origin + Vector(0, 0, 2), ignore_monsters, o.ed, &tr);
+		UTIL_TraceLine(src + Vector(0, 0, 8), o.ed->v.origin + Vector(0, 0, 4), ignore_monsters, o.ed, &tr);
 		if (tr.flFraction < 0.95f && tr.pHit != o.ed)
 			continue;
 
 		float f = 1.0f - dist / radius;
-		float speed = damage * 7.0f * f * PV(phys_blast) / o.mass;
+		float speed = damage * 10.0f * f * PV(phys_blast) * PV(phys_hit) / o.mass;
 		Vector dir = (dist > 1.0f) ? d * (1.0f / dist) : Vector(0, 0, 1);
 		dir.z += 0.6f;
 		dir = dir.Normalize();
@@ -907,6 +913,65 @@ void Phys_Blast(const Vector &src, float damage, float radius, entvars_t *pevInf
 			o.avel = Vector(RANDOM_FLOAT(-600, 600), RANDOM_FLOAT(-600, 600), RANDOM_FLOAT(-600, 600)) * (0.3f + f);
 		Phys_SetFlags(o);
 	}
+}
+
+// a bullet (CBaseEntity::FireBullets3) that passes by / hits a weapon or grenade on its way
+// knocks it: the first object along the shot gets pushed and bounces up
+void Phys_Bullet(const Vector &src, const Vector &end, const Vector &dir, float damage)
+{
+	if (PV(phys_allow) <= 0.0f || PV(phys_bullet) <= 0.0f || PV(phys_hit) <= 0.0f)
+		return;
+
+	Vector seg = end - src;
+	float len = seg.Length();
+	if (len < 1.0f)
+		return;
+
+	Vector fwd = seg * (1.0f / len);
+	int best = -1;
+	float bestT = len + 1.0f;
+
+	for (int i = 0; i < g_physCount; i++)
+	{
+		PhysObj_t &o = g_phys[i];
+		if (!Phys_Valid(o) || o.state == PHYS_HELD)
+			continue;
+
+		// the middle of the model is a bit above its origin (the floor)
+		Vector c = o.ed->v.origin + Vector(0, 0, 2);
+		float t = Phys_Clamp(DotProduct(c - src, fwd), 0.0f, len);
+		float dist = (src + fwd * t - c).Length();
+
+		if (dist > o.radius + 3.0f || t >= bestT)
+			continue;
+
+		best = i;
+		bestT = t;
+	}
+
+	if (best < 0)
+		return;
+
+	PhysObj_t &o = g_phys[best];
+	float speed = Phys_Clamp(damage, 5.0f, 150.0f) * 5.0f * PV(phys_bullet) * PV(phys_hit) / o.mass;
+
+	Vector push = dir;
+	push.z = 0.0f;
+	push = (push.Length() > 0.01f) ? push.Normalize() : Vector(0, 0, 0);
+
+	o.vel = o.vel + push * speed;
+	o.vel.z = Q_max(o.vel.z, 0.0f) + 60.0f + speed * 0.45f; // jumps up off the floor
+	o.state = PHYS_AIR;
+
+	if (o.type == PHYS_WEAPON && PV(phys_spin) > 0.0f)
+	{
+		float k = Phys_Clamp(speed / 300.0f, 0.3f, 2.0f) * PV(phys_spin);
+		o.avel = o.avel + Vector(RANDOM_FLOAT(-400, 400), RANDOM_FLOAT(-600, 600), RANDOM_FLOAT(-400, 400)) * k;
+	}
+
+	Phys_SetFlags(o);
+	o.nextSound = 0.0f;
+	Phys_PlayHit(o, 200.0f);
 }
 
 static void Grab_Send(int idx, int state)
@@ -1301,7 +1366,9 @@ if s is not None:
               ('phys_tip', 'mp_phys_tip', '1', 'weapons tip over ledges'),
               ('phys_push', 'mp_phys_push', '1', 'objects push each other'),
               ('phys_playerpush', 'mp_phys_playerpush', '0.35', 'players walking over objects nudge them (0 = no push)'),
-              ('phys_staytime', 'mp_phys_staytime', '0', 'seconds a dropped weapon stays, 0 = mp_item_staytime'),
+              ('phys_lifetime', 'mp_phys_lifetime', '300', 'seconds a dropped weapon stays (0 = gone right away, -1 = mp_item_staytime)'),
+              ('phys_bullet', 'mp_phys_bullet', '1', 'bullets knock objects (multiplier, 0 = off)'),
+              ('phys_hit', 'mp_phys_hit', '1', 'bullets + explosions knock objects (multiplier, menu slider)'),
               ('phys_blast', 'mp_phys_blast', '1', 'explosions throw objects (multiplier)'),
               ('grab_allow', 'mp_grab', '1', '+use picks up weapons / grenades like Half-Life 2'),
               ('grab_nades', 'mp_grab_nades', '1', 'live grenades can be picked up'),
@@ -1349,6 +1416,26 @@ if s is not None:
         s = s[:m.start()] + '\nvoid Phys_Blast(const Vector &src, float damage, float radius, entvars_t *pevInflictor); // %s\n' % MARK + s[m.start():]
     write(p, s)
     print('patched (Phys_Blast): dlls/combat.cpp')
+
+# ---------------------------------------------------------------------------------------
+# 5. cbase.cpp: bullets knock weapons / grenades (FireBullets3, after the trace)
+# ---------------------------------------------------------------------------------------
+p = path('dlls', 'cbase.cpp')
+s = begin(p)
+if s is not None:
+    m = re.search(r'\nVectorRef\s+CBaseEntity::__API_HOOK\(FireBullets3\)\(', s)
+    if not m:
+        fail('cbase.cpp: FireBullets3 not found')
+    else:
+        m2 = re.compile(r'\n([ \t]*)char\s+cTextureType\s*=\s*UTIL_TextureHit\s*\(\s*&tr\s*,\s*vecSrc\s*,\s*vecEnd\s*\)\s*;').search(s, m.end())
+        if not m2:
+            fail('cbase.cpp: UTIL_TextureHit in FireBullets3 not found')
+        else:
+            s = (s[:m2.start()] + '\n%sPhys_Bullet(vecSrc, tr.vecEndPos, vecDir, (float)iCurrentDamage); // %s' % (m2.group(1), MARK)
+                 + s[m2.start():])
+            s = s[:m.start()] + '\nvoid Phys_Bullet(const Vector &src, const Vector &end, const Vector &dir, float damage); // %s\n' % MARK + s[m.start():]
+            write(p, s)
+            print('patched (Phys_Bullet): dlls/cbase.cpp')
 
 if FAILED:
     print('physics patch FAILED:', len(FAILED), 'error(s)')
