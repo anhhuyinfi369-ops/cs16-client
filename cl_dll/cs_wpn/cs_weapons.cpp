@@ -1003,6 +1003,8 @@ HUD_WeaponsPostThink
 Run Weapon firing code on client
 =====================
 */
+bool Grab_ClientFilter( const usercmd_t *cmd, usercmd_t *out ); // [grab]
+
 void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cmd, double time, unsigned int random_seed )
 {
 	int i;
@@ -1012,6 +1014,11 @@ void HUD_WeaponsPostThink( local_state_s *from, local_state_s *to, usercmd_t *cm
 	int flags;
 
 	HUD_InitClientWeapons();
+
+	// [grab] no shots while carrying an object (+use pick up, grab_object.cpp)
+	usercmd_t grabCmd;
+	if ( Grab_ClientFilter( cmd, &grabCmd ) )
+		cmd = &grabCmd;
 
 	// Get current clock
 	gpGlobals->time = time;
