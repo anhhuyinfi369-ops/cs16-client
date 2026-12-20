@@ -461,9 +461,21 @@ int CPCWindow::Tabs( float fx, float fy, const char *const *names, int count, in
 	const pcScheme_t &s = g_pcScheme;
 	int x = X( fx );
 	int result = current;
+
+	// many tabs: shrink the side padding so the row stays inside the window
+	int pad = U( 24 ), textSum = 0;
+	for( int i = 0; i < count; i++ )
+		textSum += PC_TextW( Font(), names[i] ) + U( 2 );
+	int avail = wx + ww - x - U( 10 );
+	if( count > 0 && textSum + pad * count > avail )
+	{
+		pad = ( avail - textSum ) / count;
+		if( pad < U( 6 )) pad = U( 6 );
+	}
+
 	for( int i = 0; i < count; i++ )
 	{
-		int tw = PC_TextW( Font(), names[i] ) + U( 24 );
+		int tw = PC_TextW( Font(), names[i] ) + pad;
 		int ty = Y( fy ), th = U( 25 );
 		bool on = ( i == current );
 		int y = ty, h = th;
