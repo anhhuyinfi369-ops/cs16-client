@@ -1,7 +1,7 @@
 # Builds for Android arm64, with the patches:
 #   libmenu_android_arm64.so   (menu, mainui_patch)
 #   libclient_android_arm64.so (client)
-#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes)
+#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab)
 # Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
 name: Build libmenu + libclient + libcs arm64
 on:
@@ -113,6 +113,14 @@ jobs:
             python3 regamedll_patch/patch_gamemodes.py 3rdparty/ReGameDLL_CS
           else
             echo "No regamedll_patch/patch_gamemodes.py, server without game modes"
+          fi
+
+      - name: Apply ReGameDLL patches (weapon / grenade physics + HL2 grab)
+        run: |
+          if [ -f regamedll_patch/patch_physics.py ]; then
+            python3 regamedll_patch/patch_physics.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_physics.py, server without weapon physics"
           fi
 
       - name: Configure (client + menu + server)
