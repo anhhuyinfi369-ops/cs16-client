@@ -4,6 +4,7 @@
 #include "kbutton.h"
 #include "keydefs.h"
 #include "input.h"
+#include "aim_assist.h" // [aimassist]
 
 #define	PITCH	0
 #define	YAW		1
@@ -182,6 +183,10 @@ void IN_Move( float frametime, usercmd_t *cmd )
 	}
 	else
 	{
+		// [aimassist] keo nhe tam ve ke dich gan tam, giam do nhay khi tam tren dich (aim_assist.cpp)
+		if( !CL_IsDead( ))
+			AimAssist_Apply( frametime, viewangles, rel_yaw, rel_pitch );
+
 		viewangles[PITCH] += rel_pitch;
 		viewangles[YAW] += rel_yaw;
 		if( bLadder )
