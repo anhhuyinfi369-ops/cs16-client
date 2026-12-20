@@ -640,15 +640,16 @@ static const advOpt_t s_optRagdoll[] = {
 	OPT_SLIDER( "cl_ragdoll_spin", "1", "Xoay khi ngã", "Fall spin", 0, 2, 0.1f, 1 ),
 	// [phys] dropped weapons / grenades physics + +use carry (server cvars, regamedll_patch/patch_physics.py)
 	OPT_TOGGLE( "mp_phys", "1", "Vật lý súng / lựu đạn rơi", "Dropped weapon / grenade physics" ),
-	OPT_TOGGLE( "mp_phys_tip", "1", "Lật rơi ở mép vực", "Tip over ledges" ),
-	OPT_SLIDERZ( "mp_phys_staytime", "0", "Súng rơi biến mất sau (giây)", "Dropped weapon stays (s)", 0, 600, 10, 0, "Mặc định (300)", "Default (300)" ),
+	OPT_TOGGLE( "mp_grab", "1", "Nhặt / mang đồ bằng +use", "Carry objects with +use" ),
+	OPT_TOGGLE( "mp_grab_hold", "1", "Giữ +use để mang, thả tay là rơi", "Hold +use to carry, release to drop" ),
+	OPT_SLIDERZ( "mp_phys_lifetime", "300", "Súng rơi biến mất sau (giây)", "Dropped weapon stays (s)", 0, 300, 1, 0, "Biến mất ngay", "Gone at once" ),
 	OPT_SLIDER( "mp_phys_bounce", "0.3", "Độ nảy của súng", "Weapon bounce", 0, 1, 0.05f, 2 ),
 	OPT_SLIDER( "mp_phys_nade_bounce", "0.45", "Độ nảy của lựu đạn", "Grenade bounce", 0, 1, 0.05f, 2 ),
 	OPT_SLIDERZ( "mp_phys_playerpush", "0.35", "Lực đẩy khi đi qua súng", "Push when walking over", 0, 2, 0.05f, 2, "Không đẩy", "No push" ),
-	OPT_TOGGLE( "mp_grab", "1", "Nhặt / mang đồ bằng +use", "Carry objects with +use" ),
-	OPT_TOGGLE( "mp_grab_hold", "1", "Giữ +use để mang, thả tay là rơi", "Hold +use to carry, release to drop" ),
+	OPT_SLIDERZ( "mp_phys_hit", "1", "Đạn bắn / lựu nổ hất văng súng", "Bullets / blasts knock weapons", 0, 3, 0.1f, 1, "Không hất", "Off" ),
+	OPT_TOGGLE( "mp_phys_tip", "1", "Lật rơi ở mép vực", "Tip over ledges" ),
 };
-#define ADV_RAGDOLL_RIGHT 7 // [phys] options from this index go to the right column (PC window)
+#define ADV_RAGDOLL_RIGHT 8 // [phys] options from this index go to the right column (PC window)
 
 // ---- flashlight
 static const advChoice_t s_flColor[] = {
@@ -2173,7 +2174,9 @@ void CMenuPCAdvSettings::DrawContents( void )
 	// options: two columns, filled top to bottom
 	int n;
 	const advOpt_t *opts = TabOpts( m_iTab, n );
-	const float colX[2] = { 28, 388 }, colW = 320, top = 96, bottom = 392;
+	// [phys] the Ragdoll page has more rows: it uses the room of the hint box too
+	const bool tallPage = ( opts == s_optRagdoll );
+	const float colX[2] = { 28, 388 }, colW = 320, top = 96, bottom = tallPage ? 446.0f : 392.0f;
 	int col = 0;
 	float y = top;
 	for( int i = 0; i < n; i++ )
@@ -2197,8 +2200,11 @@ void CMenuPCAdvSettings::DrawContents( void )
 		DrawNameTagPreview( colX[1], y + 6, colW, bottom - y - 6 );
 
 	// hint at the bottom of the page
-	PC_Box( X( 20 ), Y( 396 ), U( 700 ), U( 48 ), g_pcScheme.bgDark, true );
-	LabelWrap( 28, 400, 684, 42, T( tab.tipVi, tab.tipEn ));
+	if( !tallPage )
+	{
+		PC_Box( X( 20 ), Y( 396 ), U( 700 ), U( 48 ), g_pcScheme.bgDark, true );
+		LabelWrap( 28, 400, 684, 42, T( tab.tipVi, tab.tipEn ));
+	}
 
 	// language + buttons
 	// [cs16-zh] "Chinese" is translated by L() (简体中文 / Tiếng Trung)
