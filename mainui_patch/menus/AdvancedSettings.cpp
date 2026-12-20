@@ -692,6 +692,27 @@ static const advOpt_t s_optGyro[] = {
 	OPT_SLIDER( "cl_gyro_smooth", "0.3", "Làm mượt", "Smoothing", 0, 1, 0.05f, 2 ),
 };
 
+// ---- [aimassist] ho tro ngam ban (cl_dll/aim_assist.cpp)
+static const advChoice_t s_aimMode[] = {
+	{ "Khi đang lia tâm (khuyên dùng)", "While turning (recommended)", "0" }, { "Luôn bật", "Always", "1" },
+	{ "Chỉ khi ngắm (ống ngắm / tâm ruồi)", "Only when aiming (scope / sights)", "2" } };
+static const advChoice_t s_aimTarget[] = {
+	{ "Ngực", "Chest", "0" }, { "Giữa thân", "Body center", "1" }, { "Đầu", "Head", "2" } };
+
+static const advOpt_t s_optAim[] = {
+	OPT_TOGGLE( "cl_aimassist", "0", "Bật hỗ trợ ngắm", "Enable aim assist" ),
+	OPT_SEG( "cl_aimassist_mode", "0", "Khi nào hoạt động", "Active", s_aimMode ),
+	OPT_SLIDER( "cl_aimassist_strength", "0.35", "Lực kéo", "Pull strength", 0, 1, 0.05f, 2 ),
+	OPT_SLIDER( "cl_aimassist_radius", "4", "Bán kính vòng hút (độ)", "Pull circle radius (degrees)", 1, 10, 0.5f, 1 ),
+	OPT_SLIDER( "cl_aimassist_slow", "0.5", "Giảm độ nhạy khi tâm trên địch", "Slow down on target", 0, 0.9f, 0.05f, 2 ),
+	OPT_SEG( "cl_aimassist_target", "0", "Kéo tâm về", "Pull towards", s_aimTarget ),
+	OPT_TOGGLE( "cl_aimassist_botonly", "1", "Chỉ khi chơi với bot / server của mình", "Only vs bots / on my own server" ),
+	OPT_TOGGLE( "cl_aimassist_wall", "1", "Bỏ qua địch sau tường", "Ignore enemies behind walls" ),
+	OPT_TOGGLE( "cl_aimassist_show", "0", "Hiện vòng hút trên màn hình (để chỉnh)", "Show the pull circle (for tuning)" ),
+	OPT_SLIDER( "cl_aimassist_range", "40", "Tầm xa tối đa (m)", "Max range (m)", 5, 100, 5, 0 ),
+};
+#define ADV_AIM_RIGHT 6 // options from this index go to the right column (PC window)
+
 // ---- menu
 static const advOpt_t s_optMenu[] = {
 	OPT_TOGGLE( "ui_text_buttons", "1", "Nút menu dạng chữ", "Text menu buttons" ),
@@ -737,9 +758,19 @@ static const advTab_t s_tabs[] = {
 	  "Cộng thêm vào thao tác vuốt. \"Giữ nút GYRO\": thêm nút cảm ứng lệnh +gyro. Bị trôi tâm: đặt máy yên rồi bấm Hiệu chỉnh.",
 	  "Adds to touch look. \"Hold GYRO button\": add a touch button with +gyro. Drifting: lay the phone still, press Calibrate.",
 	  s_optGyro, ADV_COUNT( s_optGyro ) },
+	// [aimassist] in the classic window this tab and "Con quay" share one tab "Ngắm bắn" (ADV_TAB_GYRO)
+	{ "Hỗ trợ ngắm", "Aim assist", "Lia tâm lại gần kẻ địch, tâm tự kéo nhẹ về thân địch (không tự bắn)",
+	  "Turn the crosshair near an enemy and it is pulled gently to the body (never shoots)",
+	  "Tâm chỉ bị kéo nhẹ, bạn vẫn phải tự ngắm và bắn. Nhiều server online coi đây là gian lận nên mặc định chỉ bật khi chơi với bot hoặc server do bạn tạo.",
+	  "Only a gentle pull, you still aim and shoot yourself. Many online servers treat this as cheating, so by default it only works vs bots or on your own server.",
+	  s_optAim, ADV_COUNT( s_optAim ) },
 };
 
 #define ADV_NUM_TABS ADV_COUNT( s_tabs )
+#define ADV_TAB_GYRO 8 // [aimassist] "Con quay" and "Hỗ trợ ngắm" (ADV_TAB_GYRO + 1) are one tab "Ngắm bắn" in the classic window
+#define ADV_TAB_AIM  9
+#define ADV_SIDE_ROW ( ADV_NUM_TABS > 9 ? 42 : 44 ) // sidebar row height of the orange window
+static int Adv_TabIcon( int tab ) { return tab < 8 ? tab : 8; } // atlas has 8 tab icons, 8 = circle
 #define ADV_MAX_OPTS 96
 #define ADV_MAX_FONTS 32
 
@@ -1975,7 +2006,7 @@ void CAdvPanel::Draw( void )
 
 	for( int i = 0; i < ADV_NUM_TABS; i++ )
 	{
-		int ty = AY( 62 + i * 44 ), tht = AS( 44 );
+		int ty = AY( 62 + i * ADV_SIDE_ROW ), tht = AS( ADV_SIDE_ROW );
 		bool on = ( i == m_iTab );
 		if( on )
 		{
@@ -1983,7 +2014,7 @@ void CAdvPanel::Draw( void )
 			UI_FillRect( px + 1, ty, AS( 3 ), tht, COL_ORANGE );
 		}
 		int isz = AS( 24 );
-		Icon( i, AX( 18 ), ty + ( tht - isz ) / 2, isz, isz, on ? COL_ORANGE_LT : PackRGBA( 201, 154, 74, 255 ));
+		Icon( Adv_TabIcon( i ), AX( 18 ), ty + ( tht - isz ) / 2, isz, isz, on ? COL_ORANGE_LT : PackRGBA( 201, 154, 74, 255 ));
 		Text( fTab, AX( 54 ), ty, AS( 160 ), tht, T( s_tabs[i].vi, s_tabs[i].en ), on ? COL_TEXT_HI : COL_TAB, QM_LEFT );
 		char n[8];
 		snprintf( n, sizeof( n ), "%d", s_tabs[i].numOpts );
@@ -1993,7 +2024,7 @@ void CAdvPanel::Draw( void )
 	// ---- section heading
 	int hsz = AS( 30 );
 	int hy = AY( 68 + 17 );
-	Icon( m_iTab, AX( 276 ), hy - hsz / 2, hsz, hsz, COL_ORANGE_LT );
+	Icon( Adv_TabIcon( m_iTab ), AX( 276 ), hy - hsz / 2, hsz, hsz, COL_ORANGE_LT );
 	const char *hname = T( tab.vi, tab.en );
 	Text( fHead, AX( 318 ), hy - FontH( fHead ) / 2, AS( 300 ), FontH( fHead ), hname, COL_TEXT_HI, QM_LEFT );
 	int hw = TextW( fHead, hname );
@@ -2011,7 +2042,7 @@ void CAdvPanel::Draw( void )
 	int bx = AX( PREV_X ), by = AY( PREV_Y ), bw = AS( PREV_W ), bh = AS( PREV_H );
 	const bool gyroTab = AdvGyro_IsTab( tab.opts );
 	if( owner )
-		owner->view.SetVisibility( !gyroTab );
+		owner->view.SetVisibility( !gyroTab && tab.opts != s_optAim ); // [aimassist] no player model there
 	if( gyroTab )
 	{
 		// [gyro] live test instead of the player model
@@ -2145,7 +2176,7 @@ bool CAdvPanel::KeyDown( int key )
 	// tabs
 	for( int i = 0; i < ADV_NUM_TABS; i++ )
 	{
-		if( In( g_advL.px, AY( 62 + i * 44 ), AS( 250 ), AS( 44 )))
+		if( In( g_advL.px, AY( 62 + i * ADV_SIDE_ROW ), AS( 250 ), AS( ADV_SIDE_ROW )))
 		{
 			if( m_iTab != i )
 			{
@@ -2395,6 +2426,7 @@ public:
 	CMenuPCAdvSettings() : CPCWindow( "CMenuPCAdvSettings", "Advanced Settings", 740, 500 )
 	{
 		m_iTab = 0;
+		m_iAimSub = ADV_TAB_GYRO;
 		m_iNumFonts = 0;
 		m_bDirect = false;
 	}
@@ -2429,11 +2461,14 @@ private:
 	void DrawOpt( int id, const advOpt_t *o, float x, float y, float w );
 	void DrawNameTagPreview( float x, float y, float w, float h );
 	void DrawGyroTest( float x, float y, float w, float h ); // [gyro]
+	void DrawAimPreview( float x, float y, float w, float h ); // [aimassist]
+	int  SubTabs( float x, float y, const char *const *names, int count, int current ); // [aimassist]
 	void DrawTag( int slot, int cx, int cy, float size, bool bot, bool t, const char *name, int bgAlpha );
 
 	pcFont_t m_fTags[5];
 
 	int m_iTab;
+	int m_iAimSub; // [aimassist] last page of the "Ngắm bắn" tab: ADV_TAB_GYRO or ADV_TAB_AIM
 	const char *m_szLabels[PCADV_MAX_SLOTS][PCADV_MAX_CHOICES];
 	const char *m_szFontList[ADV_MAX_FONTS + 1];
 	char m_szFonts[ADV_MAX_FONTS][64];
@@ -2680,19 +2715,138 @@ void CMenuPCAdvSettings::DrawGyroTest( float x, float y, float w, float h )
 		AdvGyro_StartCalib();
 }
 
+// [aimassist] two buttons side by side, the selected one is raised and bright (like a tab)
+int CMenuPCAdvSettings::SubTabs( float fx, float fy, const char *const *names, int count, int current )
+{
+	const pcScheme_t &s = g_pcScheme;
+	int result = current;
+	const float bw = 118, bh = 22;
+	for( int i = 0; i < count; i++ )
+	{
+		int x = X( fx + i * ( bw + 2 )), y = Y( fy ), w = U( bw ), h = U( bh );
+		const bool on = i == current;
+		PC_Box( x, y, w, h, on ? s.bg : s.bgDark, !on );
+		PC_Text( Font(), x, y, w, h, names[i], on ? s.textBright : s.textDim, QM_CENTER );
+		if( !Modal() && ClickedIn( x, y, w, h ) && !on )
+		{
+			in.released = false;
+			result = i;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		}
+	}
+	return result;
+}
+
+// [aimassist] small scene: an enemy, the pull circle (size from cl_aimassist_radius) and a crosshair
+// that is swiped into the circle and then pulled to the aim point
+void CMenuPCAdvSettings::DrawAimPreview( float x, float y, float w, float h )
+{
+	if( h < 70 )
+		return;
+
+	char buf[32];
+	snprintf( buf, sizeof( buf ), T( "vòng = %.1f°", "circle = %.1f°" ), EngFuncs::GetCvarFloat( "cl_aimassist_radius" ));
+	Label( x, y, T( "Xem trước", "Preview" ));
+	PC_Text( Font(), X( x ), Y( y ), U( w ), U( 16 ), buf, g_pcScheme.text, QM_RIGHT );
+
+	float by = y + 20, bh = h - 20;
+	PC_Box( X( x ), Y( by ), U( w ), U( bh ), PackRGBA( 50, 50, 50, 255 ), true );
+	int sx = X( x ) + 2, sy = Y( by ) + 2, sw = U( w ) - 4, sh = U( bh ) - 4;
+	if( sw < 20 || sh < 20 )
+		return;
+
+	// sky, ground, a wall and a crate
+	UI_FillRect( sx, sy, sw, sh / 2, PackRGBA( 132, 150, 166, 255 ));
+	UI_FillRect( sx, sy + sh / 2, sw, sh - sh / 2, PackRGBA( 150, 126, 88, 255 ));
+	UI_FillRect( sx, sy + sh * 22 / 100, sw * 18 / 100, sh * 48 / 100, PackRGBA( 168, 160, 140, 255 ));
+	UI_FillRect( sx + sw * 70 / 100, sy + sh * 30 / 100, sw * 30 / 100, sh * 42 / 100, PackRGBA( 176, 150, 104, 255 ));
+
+	// enemy (height 78 % of the box)
+	const float u = sh * 0.78f / 100.0f;
+	const int ex = sx + sw / 2, foot = sy + sh * 92 / 100, top = foot - (int)( 100 * u );
+	const unsigned int body = PackRGBA( 160, 70, 55, 255 ), legs = PackRGBA( 95, 42, 36, 255 );
+	UI_FillRect( ex - (int)( 8 * u ), top + (int)( 1 * u ), (int)( 16 * u ), (int)( 16 * u ), PackRGBA( 196, 160, 130, 255 )); // head
+	UI_FillRect( ex - (int)( 15 * u ), top + (int)( 19 * u ), (int)( 30 * u ), (int)( 39 * u ), body );                       // torso
+	UI_FillRect( ex - (int)( 13 * u ), top + (int)( 58 * u ), (int)( 11 * u ), (int)( 42 * u ), legs );
+	UI_FillRect( ex + (int)( 2 * u ), top + (int)( 58 * u ), (int)( 11 * u ), (int)( 42 * u ), legs );
+	UI_FillRect( ex + (int)( 15 * u ), top + (int)( 32 * u ), (int)( 36 * u ), (int)( 5 * u ), PackRGBA( 40, 40, 40, 255 )); // rifle
+
+	// aim point from cl_aimassist_target: 0 chest, 1 body center, 2 head
+	int target = (int)EngFuncs::GetCvarFloat( "cl_aimassist_target" );
+	const int ty = top + (int)(( target == 2 ? 9 : ( target == 1 ? 50 : 35 )) * u );
+	const int tx = ex;
+
+	// circle: radius 4° = 26 % of the box height, scales with the cvar
+	float rdeg = EngFuncs::GetCvarFloat( "cl_aimassist_radius" );
+	if( rdeg < 0.5f ) rdeg = 0.5f;
+	const float R = sh * 0.26f * rdeg / 4.0f;
+	const int dot = U( 2 ) < 2 ? 2 : U( 2 );
+	for( int i = 0; i < 72; i++ )
+	{
+		float a = i * 2.0f * (float)M_PI / 72.0f;
+		int px = tx + (int)( cosf( a ) * R ), py = ty + (int)( sinf( a ) * R );
+		if( px > sx && px < sx + sw - dot && py > sy && py < sy + sh - dot )
+			UI_FillRect( px, py, dot, dot, PackRGBA( 255, 230, 120, 220 ));
+	}
+
+	// animated crosshair: 0 - 1.2 s swiped in from the left, then pulled to the aim point, pause, repeat
+	const float strength = EngFuncs::GetCvarFloat( "cl_aimassist_strength" );
+	const float t = ( uiStatic.realTime % 3000 ) / 1000.0f;
+	float cx, cy;
+	const float startX = sx + sw * 0.08f, startY = ty - R * 0.9f;
+	const float edgeX = tx - R * 0.8f, edgeY = ty - R * 0.5f;
+	if( t < 1.2f )
+	{
+		float f = t / 1.2f;
+		cx = startX + ( edgeX - startX ) * f;
+		cy = startY + ( edgeY - startY ) * f;
+	}
+	else
+	{
+		float k = strength * 8.0f;
+		float f = 1.0f - expf( -k * ( t - 1.2f ));
+		cx = edgeX + ( tx - edgeX ) * f;
+		cy = edgeY + ( ty - edgeY ) * f;
+	}
+	const unsigned int ch = PackRGBA( 120, 255, 120, 255 );
+	const int g = U( 3 ), l = U( 8 ), th = U( 2 ) < 2 ? 2 : U( 2 );
+	UI_FillRect( (int)cx - l, (int)cy - th / 2, l - g, th, ch );
+	UI_FillRect( (int)cx + g, (int)cy - th / 2, l - g, th, ch );
+	UI_FillRect( (int)cx - th / 2, (int)cy - l, th, l - g, ch );
+	UI_FillRect( (int)cx - th / 2, (int)cy + g, th, l - g, ch );
+	// aim point
+	UI_FillRect( tx - dot, ty - dot, dot * 2, dot * 2, PackRGBA( 255, 60, 60, 255 ));
+}
+
 void CMenuPCAdvSettings::DrawContents( void )
 {
 	m_szTitle = T( "Cài đặt nâng cao", "Advanced Settings" );
 
 	// tabs + page
+	// [aimassist] the row is full: "Con quay" and "Hỗ trợ ngắm" are one tab "Ngắm bắn" with two sub buttons
+	const int numShown = ADV_TAB_GYRO + 1;
 	const char *names[ADV_NUM_TABS];
-	for( int i = 0; i < (int)ADV_NUM_TABS; i++ )
+	for( int i = 0; i < numShown; i++ )
 		names[i] = T( s_tabs[i].vi, s_tabs[i].en );
+	names[ADV_TAB_GYRO] = T( "Ngắm bắn", "Aiming" );
 	PC_Bevel( X( 10 ), Y( 57 ), U( 720 ), U( 395 ), false );
-	m_iTab = Tabs( 12, 32, names, ADV_NUM_TABS, m_iTab );
+	const int shown = m_iTab >= ADV_TAB_GYRO ? ADV_TAB_GYRO : m_iTab;
+	const int picked = Tabs( 12, 32, names, numShown, shown );
+	if( picked != shown )
+		m_iTab = picked == ADV_TAB_GYRO ? m_iAimSub : picked;
+
+	if( m_iTab >= ADV_TAB_GYRO )
+	{
+		// sub buttons instead of the description line
+		Label( 28, 68, T( "Ngắm bắn:", "Aiming:" ), true, 80 );
+		const char *subs[2] = { T( s_tabs[ADV_TAB_GYRO].vi, s_tabs[ADV_TAB_GYRO].en ), T( s_tabs[ADV_TAB_AIM].vi, s_tabs[ADV_TAB_AIM].en ) };
+		m_iTab = ADV_TAB_GYRO + SubTabs( 100, 64, subs, 2, m_iTab - ADV_TAB_GYRO );
+		m_iAimSub = m_iTab;
+	}
 
 	const advTab_t &tab = s_tabs[m_iTab];
-	Label( 28, 68, T( tab.descVi, tab.descEn ), false, 680 );
+	if( m_iTab < ADV_TAB_GYRO )
+		Label( 28, 68, T( tab.descVi, tab.descEn ), false, 680 );
 
 	// options: two columns, filled top to bottom
 	int n;
@@ -2703,7 +2857,7 @@ void CMenuPCAdvSettings::DrawContents( void )
 	for( int i = 0; i < n; i++ )
 	{
 		float h = OptHeight( &opts[i] );
-		if( col == 0 && opts == s_optNameTags && i == ADV_NAMETAGS_RIGHT )
+		if( col == 0 && (( opts == s_optNameTags && i == ADV_NAMETAGS_RIGHT ) || ( opts == s_optAim && i == ADV_AIM_RIGHT )))
 		{
 			col = 1;
 			y = top;
@@ -2721,6 +2875,8 @@ void CMenuPCAdvSettings::DrawContents( void )
 		DrawNameTagPreview( colX[1], y + 6, colW, bottom - y - 6 );
 	if( AdvGyro_IsTab( opts ))
 		DrawGyroTest( colX[1], y + 6, colW, bottom - y - 6 );
+	if( opts == s_optAim )
+		DrawAimPreview( colX[1], y + 6, colW, bottom - y - 6 );
 
 	// hint at the bottom of the page
 	PC_Box( X( 20 ), Y( 396 ), U( 700 ), U( 48 ), g_pcScheme.bgDark, true );
