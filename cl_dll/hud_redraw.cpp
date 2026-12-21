@@ -85,6 +85,7 @@ void CL_UpdateMenuTeamInfo( void ); // [nametags]
 void NameTags_Draw( void );        // [nametags]
 void AimAssist_Draw( void );       // [aimassist] vong hut (aim_assist.cpp)
 void IronSight_Draw( void );       // [ironsight] bang chinh ngam (iron_sight.cpp)
+void RespawnHud_Draw( float flTime ); // [respawn] thanh dem hoi sinh (respawn_hud.cpp)
 
 int CHud :: Redraw( float flTime, int intermission )
 {
@@ -140,6 +141,10 @@ int CHud :: Redraw( float flTime, int intermission )
 	// [ironsight] cham do + thong so khi ads_tune
 	if( !intermission )
 		IronSight_Draw();
+
+	// [respawn] RESPAWN + thanh dem thoi gian hoi sinh khi chet (respawn_hud.cpp)
+	if( m_pCvarDraw->value && !intermission )
+		RespawnHud_Draw( flTime );
 
 	// are we in demo mode? do we need to draw the logo in the top corner?
 	if (m_iLogo)

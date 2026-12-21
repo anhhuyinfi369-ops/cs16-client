@@ -174,6 +174,8 @@ int CHudDeathNotice :: Draw( float flTime )
 }
 
 // This message handler may be better off elsewhere
+void RespawnHud_OnDeathMsg( int killer, int victim, const char *weapon ); // [respawn] respawn_hud.cpp
+
 int CHudDeathNotice :: MsgFunc_DeathMsg( const char *pszName, int iSize, void *pbuf )
 {
 	m_iFlags |= HUD_DRAW;
@@ -193,6 +195,7 @@ int CHudDeathNotice :: MsgFunc_DeathMsg( const char *pszName, int iSize, void *p
 	gHUD.m_Scoreboard.DeathMsg( killer, victim );
 
 	gHUD.m_Spectator.DeathMessage(victim);
+	RespawnHud_OnDeathMsg( killer, victim, killedwith + 2 ); // [respawn] countdown bar
 	int i;
 	for ( i = 0; i < MAX_DEATHNOTICES; i++ )
 	{

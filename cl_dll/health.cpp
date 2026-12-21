@@ -142,6 +142,8 @@ int CHudHealth:: MsgFunc_Health(const char *pszName,  int iSize, void *pbuf )
 }
 
 
+void RespawnHud_OnDamage( int armor, int health ); // [respawn] respawn_hud.cpp
+
 int CHudHealth:: MsgFunc_Damage(const char *pszName,  int iSize, void *pbuf )
 {
 	BufferReader reader( pszName, pbuf, iSize );
@@ -156,6 +158,7 @@ int CHudHealth:: MsgFunc_Damage(const char *pszName,  int iSize, void *pbuf )
 		vecFrom[i] = reader.ReadCoord();
 
 	UpdateTiles(gHUD.m_flTime, bitsDamage);
+	RespawnHud_OnDamage( armor, damageTaken ); // [respawn] "Hurt" of the killer info
 
 	// Actually took damage?
 	if ( damageTaken > 0 || armor > 0 )
