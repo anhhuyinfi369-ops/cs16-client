@@ -683,6 +683,17 @@ static bool s_pcKeyMenu = false;
 static bool s_pcLevelshots = false;
 static float s_pcOldLevelshots = 0.0f;
 static int s_pcLoadingStart = 0;
+// "map" waiting for the loading window. The engine does not call the menu anymore in a frame
+// where "map" was executed before drawing: it showed an empty (black) frame, and that frame
+// stayed on screen until the whole server was loaded. So "map" is executed from inside
+// UI_UpdateMenu: the loading window is drawn after it in the same frame and stays visible.
+static char s_pcMapCmd[512];
+static int s_pcMapFrames = 0;
+void UI_PCLoading_StartMap( const char *cmd )
+{
+	Q_strncpy( s_pcMapCmd, cmd, sizeof( s_pcMapCmd ));
+	s_pcMapFrames = 3; // let the loading window open first
+}
 void UI_PCLoading_Begin( void )
 {
 	if( !PC_Active( )) return;
@@ -735,6 +746,7 @@ bool CMenuConnectionProgress::PCOverlayKey( int key, int down )
 		return true; // eat the key: nothing else is open
 
 	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	s_pcMapCmd[0] = 0;
 	UI_PCLoading_End();
 	m_iState = STATE_NONE;
 	EngFuncs::ClientCmd( true, "http_clear\\n" ); // stop HTTP downloads too
@@ -757,6 +769,14 @@ bool UI_PCLoading_Active( void )
 
 bool UI_PCLoading_Update( void )
 {
+	if( s_pcMapCmd[0] && --s_pcMapFrames < 0 )
+	{
+		char cmd[sizeof( s_pcMapCmd )];
+		Q_strncpy( cmd, s_pcMapCmd, sizeof( cmd ));
+		s_pcMapCmd[0] = 0;
+		EngFuncs::ClientCmd( true, cmd );
+	}
+
 	if( !s_pcLoading )
 		return false;
 	if( !PC_Active() || !menu_connectionprogress || CL_IsActive()
@@ -1121,8 +1141,10 @@ for path in cpp_files():
             '{i}\tif( !s_igbReg )\n'
             '{i}\t{{\n'
             '{i}\t\ts_igbReg = true;\n'
-            '{i}\t\tEngFuncs::CvarRegister( "ui_ingame_transparent", "1", FCVAR_ARCHIVE );\n'
-            '{i}\t\tEngFuncs::CvarRegister( "ui_ingame_shade", "70", FCVAR_ARCHIVE );\n'
+            '{i}\t\tconst char *v = EngFuncs::GetCvarString( "ui_ingame_transparent" );\n'
+            '{i}\t\tif( !v || !v[0] ) EngFuncs::CvarRegister( "ui_ingame_transparent", "1", FCVAR_ARCHIVE );\n'
+            '{i}\t\tv = EngFuncs::GetCvarString( "ui_ingame_shade" );\n'
+            '{i}\t\tif( !v || !v[0] ) EngFuncs::CvarRegister( "ui_ingame_shade", "70", FCVAR_ARCHIVE );\n'
             '{i}\t}}\n'
             '{i}\tif( EngFuncs::GetCvarFloat( "ui_ingame_transparent" ) != 0.0f )\n'
             '{i}\t{{\n'
@@ -1146,8 +1168,9 @@ if not done_igb:
 
 # ---- 10. [cs16-bgfit] the WHOLE background picture is shown (like CS 1.6 PC), not cut:
 #          ui_background_fit 1 = whole picture in the middle, the sides are filled with the
-#          same picture stretched and darkened (default); 2 = stretched to the screen;
-#          0 = old look (fills the screen, the top and bottom are cut)
+#          same picture stretched and darkened; 2 = stretched to the screen;
+#          0 = fills the screen, keeps the proportions, the top and bottom are cut (default)
+#          (the cvars are registered at menu start in PCMainMenu.cpp, before config.cfg, so they are saved)
 BGF = '[cs16-bgfit]'
 done_bgf = False
 for path in cpp_files():
@@ -1167,7 +1190,8 @@ for path in cpp_files():
             '{i}\tif( !s_bgfReg )\n'
             '{i}\t{{\n'
             '{i}\t\ts_bgfReg = true;\n'
-            '{i}\t\tEngFuncs::CvarRegister( "ui_background_fit", "1", FCVAR_ARCHIVE );\n'
+            '{i}\t\tconst char *v = EngFuncs::GetCvarString( "ui_background_fit" );\n'
+            '{i}\t\tif( !v || !v[0] ) EngFuncs::CvarRegister( "ui_background_fit", "0", FCVAR_ARCHIVE );\n'
             '{i}\t}}\n'
             '{i}\tint fit = (int)EngFuncs::GetCvarFloat( "ui_background_fit" );\n'
             '{i}\tif( s.w > 0 && s.h > 0 && !ui_background_stretch->value && fit == 1 )\n'
