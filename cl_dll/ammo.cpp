@@ -39,6 +39,11 @@
 #define M_PI		3.14159265358979323846	// matches value in gcc v2 math.h
 #endif
 
+// [cs16-xhairmenu] more shapes for the xhair_* crosshair (menu: Options -> Multiplayer -> Customize crosshair)
+static cvar_t *xhair_lines;
+static cvar_t *xhair_circle;
+static cvar_t *xhair_dotsize;
+
 WEAPON *gpActiveSel;	// NULL means off, 1 means just the menu bar, otherwise
 						// this points to the active weapon menu item
 WEAPON *gpLastSel;		// Last weapon menu selection 
@@ -315,6 +320,9 @@ int CHudAmmo::Init(void)
 
 	xhair_color = CVAR_CREATE( "xhair_color", "0 255 0 255", FCVAR_ARCHIVE );
 	xhair_additive = CVAR_CREATE( "xhair_additive", "0", FCVAR_ARCHIVE );
+	xhair_lines = CVAR_CREATE( "xhair_lines", "1", FCVAR_ARCHIVE );     // 0 none, 1 cross, 2 X
+	xhair_circle = CVAR_CREATE( "xhair_circle", "0", FCVAR_ARCHIVE );   // radius, 0 = no circle
+	xhair_dotsize = CVAR_CREATE( "xhair_dotsize", "0", FCVAR_ARCHIVE ); // 0 = as thick as the lines
 
 	return 1;
 }
@@ -1528,6 +1536,65 @@ void CHudAmmo::DrawCrosshairPadding( int _pad, int _x0, int _y0, int _x1, int _y
 	DrawUtils::Draw2DQuad( x1, y0, x1 + pad, y1 );             // right part
 }
 
+// [cs16-xhairmenu] quad with four free corners (x, y pairs, around the shape)
+static void XhairQuad( const float v[8] )
+{
+	static const float tc[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 0 } };
+
+	gEngfuncs.pTriAPI->Begin( TRI_QUADS );
+	for ( int i = 0; i < 4; i++ )
+	{
+		gEngfuncs.pTriAPI->TexCoord2f( tc[i][0], tc[i][1] );
+		gEngfuncs.pTriAPI->Vertex3f( v[i * 2], v[i * 2 + 1], 0 );
+	}
+	gEngfuncs.pTriAPI->End();
+}
+
+// part of a ring between the radii r0 and r1
+static void XhairRing( float cx, float cy, float r0, float r1 )
+{
+	const int segments = 48;
+
+	if ( r0 < 0.0f )
+		r0 = 0.0f;
+	if ( r1 <= r0 )
+		return;
+
+	for ( int i = 0; i < segments; i++ )
+	{
+		float a0 = i * 2.0f * (float)M_PI / segments;
+		float a1 = ( i + 1 ) * 2.0f * (float)M_PI / segments;
+		float c0 = cos( a0 ), s0 = sin( a0 ), c1 = cos( a1 ), s1 = sin( a1 );
+		float v[8] = {
+			cx + c0 * r0, cy + s0 * r0,
+			cx + c0 * r1, cy + s0 * r1,
+			cx + c1 * r1, cy + s1 * r1,
+			cx + c1 * r0, cy + s1 * r0
+		};
+		XhairQuad( v );
+	}
+}
+
+// the four lines of the X: a0..a1 along the diagonal, b0..b1 across it
+static void XhairDiagonals( float cx, float cy, float a0, float a1, float b0, float b1 )
+{
+	const float d = 0.70710678f;
+
+	for ( int i = 0; i < 4; i++ )
+	{
+		float ux = ( i & 1 ) ? -d : d;
+		float uy = ( i & 2 ) ? -d : d;
+		float nx = -uy, ny = ux;
+		float v[8] = {
+			cx + ux * a0 + nx * b0, cy + uy * a0 + ny * b0,
+			cx + ux * a0 + nx * b1, cy + uy * a0 + ny * b1,
+			cx + ux * a1 + nx * b1, cy + uy * a1 + ny * b1,
+			cx + ux * a1 + nx * b0, cy + uy * a1 + ny * b0
+		};
+		XhairQuad( v );
+	}
+}
+
 void CHudAmmo::DrawCrosshair( int weaponId )
 {
 	int center_x, center_y;
@@ -1540,7 +1607,8 @@ void CHudAmmo::DrawCrosshair( int weaponId )
 	center_x = ( ScreenWidth / 2 ) * gHUD.m_flScale;
 	center_y = ( ScreenHeight / 2 ) * gHUD.m_flScale;
 
-	gap = ScaleForRes( GetCrosshairGap( weaponId ), ScreenHeight * gHUD.m_flScale );
+	float gapUnits = GetCrosshairGap( weaponId );
+	gap = ScaleForRes( gapUnits, ScreenHeight * gHUD.m_flScale );
 	length = ScaleForRes( xhair_size->value, ScreenHeight * gHUD.m_flScale );
 	thickness = ScaleForRes( xhair_thick->value, ScreenHeight * gHUD.m_flScale );
 	thickness = max( 1, thickness );
@@ -1571,15 +1639,52 @@ void CHudAmmo::DrawCrosshair( int weaponId )
 	else
 		gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
 
+	const bool cross = xhair_lines->value == 1.0f && length > 0;
+	const bool diagonal = xhair_lines->value == 2.0f && length > 0;
+
+	/* the dot can have its own size */
+	int dotSize = thickness;
+	if ( xhair_dotsize->value > 0 )
+		dotSize = max( 1, ScaleForRes( xhair_dotsize->value, ScreenHeight * gHUD.m_flScale ) );
+	const int dx0 = center_x - dotSize / 2, dy0 = center_y - dotSize / 2;
+	const int dx1 = dx0 + dotSize, dy1 = dy0 + dotSize;
+
+	/* the circle opens together with the lines */
+	float radius = 0.0f;
+	if ( xhair_circle->value > 0 )
+	{
+		float spread = max( 0.0f, gapUnits - xhair_gap->value - 4.0f );
+		radius = (float)ScaleForRes( xhair_circle->value + spread, ScreenHeight * gHUD.m_flScale );
+	}
+	const float ring0 = radius - thickness * 0.5f, ring1 = ring0 + thickness;
+	const float diag0 = gap + thickness * 0.5f, diag1 = diag0 + length, diagHalf = thickness * 0.5f;
+
 	if ( xhair_dot->value )
-		DrawCrosshairSection( x0, y0, x1, y1 );
+		DrawCrosshairSection( dx0, dy0, dx1, dy1 );
 
-	if ( !xhair_t->value )
-		DrawCrosshairSection( x0, outer.top, x1, inner.top );
+	if ( cross )
+	{
+		if ( !xhair_t->value )
+			DrawCrosshairSection( x0, outer.top, x1, inner.top );
 
-	DrawCrosshairSection( x0, inner.bottom, x1, outer.bottom );
-	DrawCrosshairSection( outer.left, y0, inner.left, y1 );
-	DrawCrosshairSection( inner.right, y0, outer.right, y1 );
+		DrawCrosshairSection( x0, inner.bottom, x1, outer.bottom );
+		DrawCrosshairSection( outer.left, y0, inner.left, y1 );
+		DrawCrosshairSection( inner.right, y0, outer.right, y1 );
+	}
+
+	if ( diagonal || radius > 0 )
+	{
+		int c[4] = { 0, 255, 0, 255 };
+		sscanf( xhair_color->string, "%d %d %d %d", &c[0], &c[1], &c[2], &c[3] );
+		for ( int i = 0; i < 4; i++ )
+			c[i] = bound( 0, c[i], 255 );
+		gEngfuncs.pTriAPI->Color4f( c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, c[3] / 255.0f );
+
+		if ( diagonal )
+			XhairDiagonals( center_x, center_y, diag0, diag1, -diagHalf, diagHalf );
+		if ( radius > 0 )
+			XhairRing( center_x, center_y, ring0, ring1 );
+	}
 
 	if ( xhair_additive->value )
 		gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
@@ -1591,14 +1696,37 @@ void CHudAmmo::DrawCrosshair( int weaponId )
 		int pad = (int)xhair_pad->value;
 
 		if ( xhair_dot->value )
-			DrawCrosshairPadding( pad, x0, y0, x1, y1 );
+			DrawCrosshairPadding( pad, dx0, dy0, dx1, dy1 );
 
-		if ( !xhair_t->value )
-			DrawCrosshairPadding( pad, x0, outer.top, x1, inner.top );
+		if ( cross )
+		{
+			if ( !xhair_t->value )
+				DrawCrosshairPadding( pad, x0, outer.top, x1, inner.top );
 
-		DrawCrosshairPadding( pad, x0, inner.bottom, x1, outer.bottom );
-		DrawCrosshairPadding( pad, outer.left, y0, inner.left, y1 );
-		DrawCrosshairPadding( pad, inner.right, y0, outer.right, y1 );
+			DrawCrosshairPadding( pad, x0, inner.bottom, x1, outer.bottom );
+			DrawCrosshairPadding( pad, outer.left, y0, inner.left, y1 );
+			DrawCrosshairPadding( pad, inner.right, y0, outer.right, y1 );
+		}
+
+		if ( pad > 0 && ( diagonal || radius > 0 ) )
+		{
+			int alpha = 255;
+			sscanf( xhair_color->string, "%*d %*d %*d %d", &alpha );
+			gEngfuncs.pTriAPI->Color4f( 0, 0, 0, bound( 0, alpha, 255 ) / 255.0f );
+
+			if ( diagonal )
+			{
+				XhairDiagonals( center_x, center_y, diag0 - pad, diag0, -diagHalf - pad, diagHalf + pad );
+				XhairDiagonals( center_x, center_y, diag1, diag1 + pad, -diagHalf - pad, diagHalf + pad );
+				XhairDiagonals( center_x, center_y, diag0, diag1, -diagHalf - pad, -diagHalf );
+				XhairDiagonals( center_x, center_y, diag0, diag1, diagHalf, diagHalf + pad );
+			}
+			if ( radius > 0 )
+			{
+				XhairRing( center_x, center_y, ring0 - pad, ring0 );
+				XhairRing( center_x, center_y, ring1, ring1 + pad );
+			}
+		}
 	}
 }
 
