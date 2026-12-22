@@ -1227,3 +1227,42 @@ for path in cpp_files():
 if not done_bgf:
     print('WARNING: CMenuBackgroundBitmap::Draw (DRAW_WON piece) not found, the background stays cut')
 
+
+# ---- 9. [cs16-xhairmenu] / [cs16-touchmenu] new crosshair window and touch button editor
+#         - PCCrosshair.cpp: UI_Crosshair_Menu
+#         - PCTouchEditor.cpp: touch button editor and layouts, opened from Options -> Touch
+#         The old pages are removed, everything they did is in the new windows.
+#         console: ui_crosshair, ui_touchbuttons, ui_touchlayouts (the old names work too)
+XHM = '[cs16-xhairmenu]'
+xh_src = os.path.join(here, 'menus', 'PCCrosshair.cpp')
+te_src = os.path.join(here, 'menus', 'PCTouchEditor.cpp')
+if not os.path.exists(os.path.join(root, 'menus', 'PCWindow.h')):
+    print('NOTE: PC menu not installed, new crosshair / touch menus skipped')
+elif not os.path.exists(xh_src) or not os.path.exists(te_src):
+    sys.exit('mainui patch FAILED: PCCrosshair.cpp or PCTouchEditor.cpp is missing in mainui_patch/menus '
+             '(PCOptions.cpp needs them)')
+else:
+    for name in ('Crosshair.cpp', 'Touch.cpp', 'TouchButtons.cpp', 'TouchEdit.cpp', 'TouchOptions.cpp'):
+        old = os.path.join(root, 'menus', name)
+        if os.path.exists(old):
+            os.remove(old)
+            print('removed (replaced by the new windows): menus/' + name)
+    # the edit button of older layouts opens the new editor
+    bpath = os.path.join(root, 'BaseMenu.cpp')
+    s = read(bpath)
+    if 'UI_PCTouch_Frame' in s:
+        print('already patched: BaseMenu.cpp (touch edit button)')
+    else:
+        m = re.search(r'void\s+UI_UpdateMenu\s*\([^)]*\)\s*\{', s)
+        k = s.find('uiStatic.realTime = flTime * 1000;', m.end()) if m else -1
+        if k < 0:
+            print('WARNING: UI_UpdateMenu not found, old layouts keep the edit button of the engine')
+        else:
+            k = s.find('\n', k)
+            s = s[:k] + '\n\tUI_PCTouch_Frame(); // [cs16-touchmenu]' + s[k:]
+            s = s[:m.start()] + 'void UI_PCTouch_Frame( void ); // [cs16-touchmenu]\n' + s[m.start():]
+            write(bpath, s)
+            print('patched (touch edit button): BaseMenu.cpp')
+    for src in (xh_src, te_src):
+        shutil.copyfile(src, os.path.join(root, 'menus', os.path.basename(src)))
+        print('copied: menus/' + os.path.basename(src))
