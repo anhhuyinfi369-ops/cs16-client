@@ -655,6 +655,163 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Original rules: bomb / hostage rounds.", "Luật gốc: đặt bom / giải cứu con tin theo hiệp." }, // [gamemodes]
 	{ "Round time, money... are in the Game tab.", "Thời gian hiệp, tiền... chỉnh ở tab Trò chơi." }, // [gamemodes]
 	{ "Free: always $16000, buy anywhere.", "Miễn phí: luôn có $16000, mua ở mọi nơi." }, // [gamemodes]
+	{ "Customize crosshair", "Tùy chỉnh tâm ngắm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Customize crosshair...", "Tùy chỉnh tâm ngắm..." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Shape", "Hình dạng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Color", "Màu sắc" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Movement", "Chuyển động" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Classic CS 1.6 crosshair", "Tâm CS 1.6 cổ điển" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Custom crosshair", "Tâm tùy chỉnh" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Cross", "Dấu cộng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "T shape", "Chữ T" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "X shape", "Chữ X" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "No lines", "Không có vạch" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Dark wall", "Tường tối" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Sand wall", "Tường cát" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Bright wall", "Tường sáng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Night", "Ban đêm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Lines", "Kiểu vạch" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Center dot", "Chấm giữa" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Line length", "Độ dài vạch" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Gap", "Khoảng hở" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Thickness", "Độ dày" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Black outline", "Viền đen" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Circle radius", "Vòng tròn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Dot size", "Cỡ chấm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Circle, X shape and dot size need the new client library.", "Vòng tròn, chữ X và cỡ chấm cần thư viện client mới." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Quick colors", "Màu có sẵn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Opacity", "Độ đậm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Glow (add to the background)", "Phát sáng (cộng vào nền)" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Spread while shooting (0 = never moves)", "Nở khi bắn (0 = đứng yên)" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Also spread when running and jumping", "Nở cả khi chạy và nhảy" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Each weapon has its own gap", "Mỗi súng một khoảng hở riêng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "The preview shows the crosshair while standing still.", "Ảnh xem trước là tâm khi đứng yên." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Spread when moving and shooting", "Nở khi di chuyển và bắn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Tap a style below to switch to the custom crosshair.", "Chạm một kiểu bên dưới để chuyển sang tâm tùy chỉnh." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Background", "Nền" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Ready-made styles", "Kiểu có sẵn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Defaults", "Mặc định" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Customize touch buttons", "Tùy chỉnh nút cảm ứng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Choose a touch layout", "Chọn bộ nút cảm ứng" }, // [cs16-touchmenu]
+	{ "Choose a touch layout...", "Chọn bộ nút cảm ứng..." }, // [cs16-touchmenu]
+	{ "Ready-made", "Có sẵn" }, // [cs16-touchmenu]
+	{ "My profiles", "Hồ sơ của tôi" }, // [cs16-touchmenu]
+	{ "Default profile", "Hồ sơ mặc định" }, // [cs16-touchmenu]
+	{ "Phone (ahsim)", "Điện thoại (ahsim)" }, // [cs16-touchmenu]
+	{ "Phone (poverony)", "Điện thoại (poverony)" }, // [cs16-touchmenu]
+	{ "PS Vita (hardware buttons)", "PS Vita (dùng phím cứng)" }, // [cs16-touchmenu]
+	{ "Phone (swank)", "Điện thoại (swank)" }, // [cs16-touchmenu]
+	{ "Tablet (poverony)", "Máy tính bảng (poverony)" }, // [cs16-touchmenu]
+	{ "The new touch layout is in use.", "Đã dùng bộ nút cảm ứng mới." }, // [cs16-touchmenu]
+	{ "Edit...", "Sửa..." }, // [cs16-touchmenu]
+	{ "Type a name for the profile first.", "Hãy nhập tên hồ sơ trước." }, // [cs16-touchmenu]
+	{ "This profile exists already. Replace it?", "Hồ sơ này đã có. Thay thế nó?" }, // [cs16-touchmenu]
+	{ "Tap to go back", "Chạm để quay lại" }, // [cs16-touchmenu]
+	{ "In use", "Đang dùng" }, // [cs16-touchmenu]
+	{ "No layouts were found.", "Không tìm thấy bộ nút nào." }, // [cs16-touchmenu]
+	{ "Keep my skill buttons (kick, slide, iron sight...)", "Giữ nút kỹ năng của tôi (đá, trượt, ngắm...)" }, // [cs16-touchmenu]
+	{ "Keep my look speed", "Giữ độ nhạy xoay của tôi" }, // [cs16-touchmenu]
+	{ "Save the current buttons as:", "Lưu các nút hiện tại thành:" }, // [cs16-touchmenu]
+	{ "View full screen", "Xem toàn màn hình" }, // [cs16-touchmenu]
+	{ "Use", "Dùng" }, // [cs16-touchmenu]
+	{ "Close", "Đóng" }, // [cs16-touchmenu]
+	{ "The touch buttons could not be read.", "Không đọc được các nút cảm ứng." }, // [cs16-touchmenu]
+	{ "More", "Khác" }, // [cs16-touchmenu]
+	{ "Picture", "Ảnh" }, // [cs16-touchmenu]
+	{ "Only in multiplayer", "Chỉ khi chơi mạng" }, // [cs16-touchmenu]
+	{ "Only in single player", "Chỉ khi chơi đơn" }, // [cs16-touchmenu]
+	{ "Bright (additive)", "Sáng (cộng màu)" }, // [cs16-touchmenu]
+	{ "Analog stick (_joy)", "Cần analog (_joy)" }, // [cs16-touchmenu]
+	{ "Grid lines", "Số ô lưới" }, // [cs16-touchmenu]
+	{ "Default buttons", "Nút mặc định" }, // [cs16-touchmenu]
+	{ "Replace all buttons with the default ones? You can still undo it.", "Thay tất cả nút bằng nút mặc định? Bạn vẫn có thể lùi lại." }, // [cs16-touchmenu]
+	{ "Gyroscope...", "Con quay..." }, // [cs16-touchmenu]
+	{ "Reset sensitivity", "Đặt lại độ nhạy" }, // [cs16-touchmenu]
+	{ "Nothing to copy", "Không có gì để sao chép" }, // [cs16-console]
+	{ "Lines copied: %d", "Đã sao chép %d dòng" }, // [cs16-console]
+	{ "This device does not allow copying", "Thiết bị này không cho sao chép" }, // [cs16-console]
+	{ "No matching lines", "Không có dòng nào khớp" }, // [cs16-console]
+	{ "Waiting for console text...", "Đang chờ chữ từ console..." }, // [cs16-console]
+	{ "The game console can't be read on this device", "Không đọc được console gốc trên máy này" }, // [cs16-console]
+	{ "Type a command...", "Nhập lệnh..." }, // [cs16-console]
+	{ "Send", "Gửi" }, // [cs16-console]
+	{ "Clear log", "Xóa log" }, // [cs16-console]
+	{ "Copy line", "Chép dòng" }, // [cs16-console]
+	{ "Text size:", "Cỡ chữ:" }, // [cs16-console]
+	{ "Copy text", "Sao chép" }, // [cs16-console]
+	{ "Customize touch buttons...", "Tùy chỉnh nút cảm ứng..." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Position", "Vị trí" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Look", "Hiển thị" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Layout", "Bố cục" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Choose a button", "Chọn một nút" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Hide panel", "Ẩn bảng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Show panel", "Hiện bảng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Look area", "Vùng xoay nhìn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Walk area", "Vùng di chuyển" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Move a little", "Dịch từng chút" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Hide this button", "Ẩn nút này" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Lock the position", "Khóa vị trí" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Snap to the grid", "Bám theo lưới" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Use for all", "Áp dụng tất cả" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "What the button does", "Nút dùng để làm gì" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Or write a console command", "Hoặc nhập lệnh console" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Tap once to hold, tap again to release", "Chạm để giữ, chạm lần nữa để thả" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Slower aiming while pressed", "Xoay chậm hơn khi đang bấm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Ready-made layouts and your profiles", "Bố cục có sẵn và hồ sơ của bạn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Load", "Tải" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Replace all buttons with this layout? You can still undo it.", "Thay toàn bộ nút bằng bố cục này? Bạn vẫn có thể hoàn tác." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Size of all buttons", "Cỡ của tất cả nút" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Opacity of all buttons", "Độ đậm của tất cả nút" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Swap left and right", "Đảo trái phải" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Show hidden buttons", "Hiện các nút ẩn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Tap a button on the screen to select it. Drag it to move it, drag the square at its corner to change its size.", "Chạm một nút trên màn hình để chọn. Kéo nút để di chuyển, kéo ô vuông ở góc để đổi cỡ." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Add", "Thêm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Copy", "Chép" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Undo", "Lùi lại" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Buttons:", "Số nút:" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Save", "Lưu" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Save the changes?", "Lưu các thay đổi?" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Don't save", "Không lưu" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "This layout has no buttons.", "Bố cục này không có nút nào." }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Fire", "Bắn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Second fire / zoom", "Bắn phụ / ngắm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Iron sight", "Ngắm tâm ruồi" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Reload", "Nạp đạn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Jump", "Nhảy" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Duck (hold)", "Ngồi (giữ)" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Duck (tap on / off)", "Ngồi (chạm bật / tắt)" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Walk slowly", "Đi chậm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Use / open door", "Dùng / mở cửa" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Drop weapon", "Vứt súng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Primary weapon", "Súng chính" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Pistol", "Súng lục" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Grenades", "Lựu đạn" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "C4 bomb", "Bom C4" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Last weapon", "Súng vừa dùng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Next weapon", "Súng kế tiếp" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Previous weapon", "Súng trước đó" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Kick", "Đá chân" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Gun shove", "Vẩy súng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Slide", "Trượt" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Teleport gate", "Cổng dịch chuyển" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Wall portal", "Cổng trên tường" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Third person camera", "Góc nhìn thứ ba" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Gyroscope (hold)", "Con quay (giữ)" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Flashlight", "Đèn pin" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Night vision", "Kính nhìn đêm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Spray logo", "Xịt logo" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Voice chat", "Nói chuyện" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Chat to everyone", "Chat tất cả" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Chat to team", "Chat đồng đội" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Radio", "Radio" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Scoreboard", "Bảng điểm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Change team", "Đổi đội" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Bot menu", "Menu bot" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Command menu", "Menu lệnh" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Game menu", "Menu game" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Edit touch buttons", "Chỉnh nút cảm ứng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Walk joystick", "Cần di chuyển" }, // [cs16-xhairmenu] / [cs16-touchmenu]
+	{ "Direction pad", "Nút bốn hướng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
 };
 
 // ---------------------------------------------------------------------------
@@ -1285,6 +1442,163 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Original rules: bomb / hostage rounds.", "原版规则：爆破 / 解救人质回合。" },
 	{ "Round time, money... are in the Game tab.", "回合时间、金钱等在“游戏”页设置。" },
 	{ "Free: always $16000, buy anywhere.", "免费：始终 $16000，随地都可购买。" },
+	{ "Customize crosshair", "自定义准星" },
+	{ "Customize crosshair...", "自定义准星..." },
+	{ "Shape", "形状" },
+	{ "Color", "颜色" },
+	{ "Movement", "移动" },
+	{ "Classic CS 1.6 crosshair", "CS 1.6 经典准星" },
+	{ "Custom crosshair", "自定义准星" },
+	{ "Cross", "十字" },
+	{ "T shape", "T 形" },
+	{ "X shape", "X 形" },
+	{ "No lines", "无线条" },
+	{ "Dark wall", "暗墙" },
+	{ "Sand wall", "沙色墙" },
+	{ "Bright wall", "亮墙" },
+	{ "Night", "夜晚" },
+	{ "Lines", "线条" },
+	{ "Center dot", "中心点" },
+	{ "Line length", "线条长度" },
+	{ "Gap", "间隙" },
+	{ "Thickness", "粗细" },
+	{ "Black outline", "黑色描边" },
+	{ "Circle radius", "圆圈半径" },
+	{ "Dot size", "点大小" },
+	{ "Circle, X shape and dot size need the new client library.", "圆圈、X 形和点大小需要新的客户端库。" },
+	{ "Quick colors", "快速颜色" },
+	{ "Opacity", "不透明度" },
+	{ "Glow (add to the background)", "发光 (与背景叠加)" },
+	{ "Spread while shooting (0 = never moves)", "射击时扩散 (0 = 不动)" },
+	{ "Also spread when running and jumping", "跑步和跳跃时也扩散" },
+	{ "Each weapon has its own gap", "每种武器有自己的间隙" },
+	{ "The preview shows the crosshair while standing still.", "预览显示的是站立不动时的准星。" },
+	{ "Spread when moving and shooting", "移动和射击时扩散" },
+	{ "Tap a style below to switch to the custom crosshair.", "点按下方的样式即可切换到自定义准星。" },
+	{ "Background", "背景" },
+	{ "Ready-made styles", "现成样式" },
+	{ "Defaults", "默认" },
+	{ "Customize touch buttons", "自定义触摸按钮" },
+	{ "Choose a touch layout", "选择触摸布局" },
+	{ "Choose a touch layout...", "选择触摸布局..." },
+	{ "Ready-made", "现成" },
+	{ "My profiles", "我的配置" },
+	{ "Default profile", "默认配置" },
+	{ "Phone (ahsim)", "手机 (ahsim)" },
+	{ "Phone (poverony)", "手机 (poverony)" },
+	{ "PS Vita (hardware buttons)", "PS Vita (实体按键)" },
+	{ "Phone (swank)", "手机 (swank)" },
+	{ "Tablet (poverony)", "平板 (poverony)" },
+	{ "The new touch layout is in use.", "新的触摸布局已启用。" },
+	{ "Edit...", "编辑..." },
+	{ "Type a name for the profile first.", "请先输入配置名称。" },
+	{ "This profile exists already. Replace it?", "该配置已存在。要替换吗？" },
+	{ "Tap to go back", "点按返回" },
+	{ "In use", "使用中" },
+	{ "No layouts were found.", "没有找到布局。" },
+	{ "Keep my skill buttons (kick, slide, iron sight...)", "保留我的技能按钮 (踢、滑铲、瞄准...)" },
+	{ "Keep my look speed", "保留我的视角速度" },
+	{ "Save the current buttons as:", "将当前按钮保存为：" },
+	{ "View full screen", "全屏查看" },
+	{ "Use", "使用" },
+	{ "Close", "关闭" },
+	{ "The touch buttons could not be read.", "无法读取触摸按钮。" },
+	{ "More", "更多" },
+	{ "Picture", "图片" },
+	{ "Only in multiplayer", "仅多人游戏" },
+	{ "Only in single player", "仅单人游戏" },
+	{ "Bright (additive)", "发光 (叠加)" },
+	{ "Analog stick (_joy)", "模拟摇杆 (_joy)" },
+	{ "Grid lines", "网格数" },
+	{ "Default buttons", "默认按钮" },
+	{ "Replace all buttons with the default ones? You can still undo it.", "用默认按钮替换全部按钮？之后仍可撤销。" },
+	{ "Gyroscope...", "陀螺仪..." },
+	{ "Reset sensitivity", "重置灵敏度" },
+	{ "Nothing to copy", "没有可复制的内容" },
+	{ "Lines copied: %d", "已复制 %d 行" },
+	{ "This device does not allow copying", "此设备不允许复制" },
+	{ "No matching lines", "没有匹配的行" },
+	{ "Waiting for console text...", "正在等待控制台文本..." },
+	{ "The game console can't be read on this device", "无法在此设备上读取游戏控制台" },
+	{ "Type a command...", "输入命令..." },
+	{ "Send", "发送" },
+	{ "Clear log", "清空日志" },
+	{ "Copy line", "复制此行" },
+	{ "Text size:", "字体大小：" },
+	{ "Copy text", "复制文本" },
+	{ "Customize touch buttons...", "自定义触摸按钮..." },
+	{ "Position", "位置" },
+	{ "Look", "外观" },
+	{ "Layout", "布局" },
+	{ "Choose a button", "选择一个按钮" },
+	{ "Hide panel", "隐藏面板" },
+	{ "Show panel", "显示面板" },
+	{ "Look area", "视角区域" },
+	{ "Walk area", "移动区域" },
+	{ "Move a little", "微调位置" },
+	{ "Hide this button", "隐藏此按钮" },
+	{ "Lock the position", "锁定位置" },
+	{ "Snap to the grid", "对齐网格" },
+	{ "Use for all", "应用到全部" },
+	{ "What the button does", "按钮的功能" },
+	{ "Or write a console command", "或输入控制台命令" },
+	{ "Tap once to hold, tap again to release", "点一次按住，再点一次松开" },
+	{ "Slower aiming while pressed", "按住时瞄准变慢" },
+	{ "Ready-made layouts and your profiles", "现成布局和你的配置" },
+	{ "Load", "加载" },
+	{ "Replace all buttons with this layout? You can still undo it.", "用此布局替换所有按钮？之后仍可撤销。" },
+	{ "Size of all buttons", "所有按钮的大小" },
+	{ "Opacity of all buttons", "所有按钮的不透明度" },
+	{ "Swap left and right", "左右互换" },
+	{ "Show hidden buttons", "显示隐藏的按钮" },
+	{ "Tap a button on the screen to select it. Drag it to move it, drag the square at its corner to change its size.", "点按屏幕上的按钮进行选择。拖动按钮可移动，拖动角上的方块可改变大小。" },
+	{ "Add", "添加" },
+	{ "Copy", "复制" },
+	{ "Undo", "撤销" },
+	{ "Buttons:", "按钮数：" },
+	{ "Save", "保存" },
+	{ "Save the changes?", "保存更改？" },
+	{ "Don't save", "不保存" },
+	{ "This layout has no buttons.", "此布局没有按钮。" },
+	{ "Fire", "开火" },
+	{ "Second fire / zoom", "副攻击 / 开镜" },
+	{ "Iron sight", "机械瞄具" },
+	{ "Reload", "换弹" },
+	{ "Jump", "跳跃" },
+	{ "Duck (hold)", "下蹲 (按住)" },
+	{ "Duck (tap on / off)", "下蹲 (点按切换)" },
+	{ "Walk slowly", "慢走" },
+	{ "Use / open door", "使用 / 开门" },
+	{ "Drop weapon", "丢弃武器" },
+	{ "Primary weapon", "主武器" },
+	{ "Pistol", "手枪" },
+	{ "Grenades", "手雷" },
+	{ "C4 bomb", "C4 炸弹" },
+	{ "Last weapon", "上一把武器" },
+	{ "Next weapon", "下一个武器" },
+	{ "Previous weapon", "前一个武器" },
+	{ "Kick", "踢" },
+	{ "Gun shove", "枪托推击" },
+	{ "Slide", "滑铲" },
+	{ "Teleport gate", "传送门" },
+	{ "Wall portal", "墙面传送门" },
+	{ "Third person camera", "第三人称视角" },
+	{ "Gyroscope (hold)", "陀螺仪 (按住)" },
+	{ "Flashlight", "手电筒" },
+	{ "Night vision", "夜视仪" },
+	{ "Spray logo", "喷漆" },
+	{ "Voice chat", "语音聊天" },
+	{ "Chat to everyone", "全体聊天" },
+	{ "Chat to team", "队伍聊天" },
+	{ "Radio", "无线电" },
+	{ "Scoreboard", "计分板" },
+	{ "Change team", "更换队伍" },
+	{ "Bot menu", "机器人菜单" },
+	{ "Command menu", "命令菜单" },
+	{ "Game menu", "游戏菜单" },
+	{ "Edit touch buttons", "编辑触摸按钮" },
+	{ "Walk joystick", "移动摇杆" },
+	{ "Direction pad", "方向键" },
 };
 
 // Advanced Settings window: English text -> Chinese (the window has its own
@@ -1423,54 +1737,59 @@ static const pcLangPair_t s_pcLangZhAdv[] =
 // letters put into the menu fonts while the menu is in Chinese (sorted)
 static const uint32_t s_pcZhChars[] =
 {
-	0x00B7, 0x201C, 0x201D, 0x2026, 0x3001, 0x3002, 0x300A, 0x300B, 0x3010, 0x3011, 0x4E00, 0x4E0A,
-	0x4E0B, 0x4E0D, 0x4E13, 0x4E22, 0x4E2A, 0x4E2D, 0x4E3A, 0x4E3B, 0x4E49, 0x4E4B, 0x4E50, 0x4E5F,
-	0x4E70, 0x4E8E, 0x4E92, 0x4EA1, 0x4EAE, 0x4EBA, 0x4EC5, 0x4ECD, 0x4ECE, 0x4ED8, 0x4EE3, 0x4EE4,
-	0x4EE5, 0x4EEA, 0x4EF0, 0x4EF6, 0x4EFB, 0x4F1A, 0x4F24, 0x4F3C, 0x4F3D, 0x4F4D, 0x4F4E, 0x4F53,
-	0x4F59, 0x4F5C, 0x4F60, 0x4F7F, 0x4F8B, 0x4FA7, 0x4FDD, 0x4FE1, 0x4FEE, 0x4FEF, 0x500D, 0x5012,
-	0x503C, 0x503E, 0x504F, 0x50CF, 0x5141, 0x5149, 0x514D, 0x5165, 0x5168, 0x5173, 0x5178, 0x5185,
-	0x518D, 0x519B, 0x51B2, 0x51B7, 0x51BB, 0x51C6, 0x51FA, 0x51FB, 0x5200, 0x5206, 0x5207, 0x5217,
-	0x5218, 0x5219, 0x521B, 0x521D, 0x5220, 0x522B, 0x5230, 0x5236, 0x5237, 0x524D, 0x5269, 0x526F,
-	0x529B, 0x529F, 0x52A0, 0x52A1, 0x52A8, 0x5305, 0x5316, 0x533A, 0x534A, 0x534F, 0x5353, 0x5355,
-	0x5373, 0x5386, 0x539F, 0x53C2, 0x53CA, 0x53CB, 0x53CD, 0x53D1, 0x53D6, 0x53D7, 0x53D8, 0x53E0,
-	0x53E3, 0x53E6, 0x53EA, 0x53EF, 0x53F0, 0x53F2, 0x53F3, 0x5408, 0x540C, 0x540D, 0x540E, 0x5411,
-	0x5417, 0x542F, 0x544A, 0x5458, 0x547D, 0x548C, 0x55B7, 0x5668, 0x56DE, 0x56E2, 0x56F0, 0x56F4,
-	0x56FE, 0x5706, 0x5728, 0x5730, 0x5740, 0x5750, 0x5782, 0x578B, 0x57DF, 0x586B, 0x5899, 0x589E,
-	0x58F0, 0x5907, 0x590D, 0x5916, 0x591A, 0x5927, 0x5931, 0x5934, 0x5957, 0x5973, 0x5982, 0x59CB,
-	0x5A03, 0x5B50, 0x5B57, 0x5B58, 0x5B89, 0x5B8C, 0x5B9A, 0x5B9E, 0x5BA4, 0x5BB3, 0x5BB6, 0x5BC6,
-	0x5BF8, 0x5BF9, 0x5BFC, 0x5C04, 0x5C06, 0x5C0F, 0x5C38, 0x5C3A, 0x5C40, 0x5C45, 0x5C4F, 0x5DE6,
-	0x5DF1, 0x5DF2, 0x5E03, 0x5E26, 0x5E27, 0x5E38, 0x5E42, 0x5E45, 0x5E55, 0x5E73, 0x5E76, 0x5E7F,
-	0x5E94, 0x5E95, 0x5EA6, 0x5EF6, 0x5EFA, 0x5F00, 0x5F0F, 0x5F39, 0x5F3A, 0x5F53, 0x5F62, 0x5F71,
-	0x5F85, 0x5F88, 0x5FD7, 0x5FEB, 0x5FFD, 0x6016, 0x6027, 0x6050, 0x6062, 0x606F, 0x60E9, 0x60EF,
-	0x610F, 0x611F, 0x6162, 0x620F, 0x6210, 0x6216, 0x6218, 0x6240, 0x624B, 0x624D, 0x6253, 0x627E,
-	0x628A, 0x62A4, 0x62D6, 0x62E9, 0x62FE, 0x6301, 0x6307, 0x6309, 0x632F, 0x6362, 0x636E, 0x63A5,
-	0x63A7, 0x63D0, 0x6447, 0x6469, 0x6478, 0x64CD, 0x64E6, 0x652F, 0x6536, 0x6539, 0x653E, 0x6548,
-	0x654C, 0x654F, 0x6551, 0x6570, 0x6574, 0x6587, 0x6591, 0x6597, 0x65AD, 0x65B0, 0x65B9, 0x65CB,
-	0x65E0, 0x65F6, 0x660E, 0x661F, 0x662F, 0x663E, 0x6643, 0x666E, 0x666F, 0x6696, 0x6697, 0x66F4,
-	0x66FF, 0x6700, 0x6709, 0x670D, 0x672A, 0x672C, 0x673A, 0x6740, 0x6746, 0x6761, 0x6765, 0x677F,
-	0x679C, 0x67AA, 0x67C4, 0x67D3, 0x67E5, 0x6807, 0x6837, 0x6839, 0x683C, 0x6846, 0x6848, 0x6863,
-	0x68B0, 0x68C0, 0x68D5, 0x6A21, 0x6A2A, 0x6A59, 0x6B21, 0x6B63, 0x6B64, 0x6B65, 0x6B66, 0x6B7B,
-	0x6BCF, 0x6C34, 0x6CA1, 0x6CD5, 0x6CDB, 0x6CE2, 0x6D3B, 0x6D41, 0x6D45, 0x6D77, 0x6D88, 0x6DE1,
-	0x6DF1, 0x6DF7, 0x6DFB, 0x6E05, 0x6E32, 0x6E38, 0x6E90, 0x6ED1, 0x6EDA, 0x6EE1, 0x6EE4, 0x6F06,
-	0x6F14, 0x6FC0, 0x706F, 0x7070, 0x7075, 0x70B8, 0x70B9, 0x7167, 0x7206, 0x7248, 0x7269, 0x72B6,
-	0x72D9, 0x7387, 0x73A9, 0x7406, 0x751F, 0x7528, 0x7535, 0x7537, 0x753B, 0x7559, 0x7565, 0x767D,
-	0x7684, 0x76D8, 0x76EE, 0x76F4, 0x76F8, 0x770B, 0x771F, 0x7784, 0x7801, 0x7834, 0x786E, 0x793A,
-	0x7981, 0x79BB, 0x79D2, 0x79F0, 0x79FB, 0x7A0E, 0x7A7A, 0x7A7F, 0x7A97, 0x7ACB, 0x7AD9, 0x7AE0,
-	0x7B49, 0x7B52, 0x7B80, 0x7B97, 0x7C7B, 0x7CBE, 0x7CFB, 0x7EA2, 0x7EA7, 0x7EB9, 0x7EBF, 0x7EC3,
-	0x7EC4, 0x7EC6, 0x7EC8, 0x7ECF, 0x7ED1, 0x7ED3, 0x7ED8, 0x7EDC, 0x7EE7, 0x7EED, 0x7EFF, 0x7F16,
-	0x7F18, 0x7F29, 0x7F3A, 0x7F51, 0x7F5A, 0x7F6E, 0x8005, 0x800C, 0x8054, 0x80CC, 0x80F8, 0x80FD,
-	0x811A, 0x8179, 0x817F, 0x81C2, 0x81EA, 0x81F4, 0x822A, 0x8272, 0x8282, 0x82F1, 0x8303, 0x836F,
-	0x83DC, 0x8425, 0x84DD, 0x85CF, 0x87BA, 0x884C, 0x8861, 0x8868, 0x88C5, 0x8981, 0x89C1, 0x89C2,
-	0x89C4, 0x89C6, 0x89C8, 0x89D2, 0x89E3, 0x89E6, 0x8A00, 0x8B66, 0x8BA1, 0x8BA4, 0x8BA9, 0x8BAD,
-	0x8BAE, 0x8BB8, 0x8BBE, 0x8BBF, 0x8BDD, 0x8BE5, 0x8BED, 0x8BEF, 0x8BF7, 0x8BFB, 0x8C03, 0x8D28,
-	0x8D2D, 0x8D39, 0x8D44, 0x8D70, 0x8D8A, 0x8DDD, 0x8DDF, 0x8DEF, 0x8DF3, 0x8EAB, 0x8F6C, 0x8F6E,
-	0x8F74, 0x8F7D, 0x8F91, 0x8F93, 0x8FA8, 0x8FB9, 0x8FBE, 0x8FC7, 0x8FD4, 0x8FD9, 0x8FDB, 0x8FDC,
-	0x8FDE, 0x8FDF, 0x9000, 0x9001, 0x9002, 0x9009, 0x900F, 0x9014, 0x901A, 0x901F, 0x9053, 0x907F,
-	0x90E8, 0x90FD, 0x914D, 0x91CD, 0x91CF, 0x91D1, 0x949F, 0x94AE, 0x94B1, 0x9501, 0x950B, 0x9519,
-	0x9525, 0x952E, 0x955C, 0x95ED, 0x95EE, 0x95F4, 0x961F, 0x9632, 0x9634, 0x9635, 0x9640, 0x9650,
-	0x9664, 0x968F, 0x9690, 0x96BE, 0x96F7, 0x9700, 0x9730, 0x9759, 0x975E, 0x9762, 0x97F3, 0x9875,
-	0x9876, 0x9879, 0x9884, 0x9891, 0x9898, 0x989C, 0x9A6C, 0x9A8C, 0x9AD8, 0x9EC4, 0x9ED1, 0x9ED8,
-	0x9F20, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF0D, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF5E,
+	0x00B7, 0x201C, 0x201D, 0x2026, 0x3001, 0x3002, 0x300A, 0x300B, 0x3010, 0x3011, 0x4E00, 0x4E09,
+	0x4E0A, 0x4E0B, 0x4E0D, 0x4E0E, 0x4E13, 0x4E22, 0x4E2A, 0x4E2D, 0x4E3A, 0x4E3B, 0x4E49, 0x4E4B,
+	0x4E50, 0x4E5F, 0x4E70, 0x4E8E, 0x4E92, 0x4EA1, 0x4EAE, 0x4EBA, 0x4EC5, 0x4ECD, 0x4ECE, 0x4ED8,
+	0x4EE3, 0x4EE4, 0x4EE5, 0x4EEA, 0x4EF0, 0x4EF6, 0x4EFB, 0x4F0D, 0x4F1A, 0x4F20, 0x4F24, 0x4F3C,
+	0x4F3D, 0x4F4D, 0x4F4E, 0x4F4F, 0x4F53, 0x4F59, 0x4F5C, 0x4F60, 0x4F7F, 0x4F8B, 0x4FA7, 0x4FDD,
+	0x4FE1, 0x4FEE, 0x4FEF, 0x500D, 0x5012, 0x503C, 0x503E, 0x504F, 0x50CF, 0x5141, 0x5148, 0x5149,
+	0x514D, 0x5165, 0x5168, 0x5173, 0x5177, 0x5178, 0x5185, 0x518D, 0x519B, 0x51B2, 0x51B7, 0x51BB,
+	0x51C6, 0x51FA, 0x51FB, 0x5200, 0x5206, 0x5207, 0x5217, 0x5218, 0x5219, 0x521B, 0x521D, 0x5220,
+	0x522B, 0x5230, 0x5236, 0x5237, 0x524D, 0x5269, 0x526F, 0x529B, 0x529F, 0x52A0, 0x52A1, 0x52A8,
+	0x5305, 0x5316, 0x5339, 0x533A, 0x5341, 0x534A, 0x534F, 0x5353, 0x5355, 0x5373, 0x5386, 0x539F,
+	0x53C2, 0x53CA, 0x53CB, 0x53CD, 0x53D1, 0x53D6, 0x53D7, 0x53D8, 0x53E0, 0x53E3, 0x53E6, 0x53EA,
+	0x53EF, 0x53F0, 0x53F2, 0x53F3, 0x5408, 0x540C, 0x540D, 0x540E, 0x5411, 0x5417, 0x542F, 0x544A,
+	0x5458, 0x547D, 0x548C, 0x55B7, 0x5668, 0x56DE, 0x56E2, 0x56F0, 0x56F4, 0x56FE, 0x5706, 0x5708,
+	0x5728, 0x5730, 0x5740, 0x5750, 0x5757, 0x5782, 0x578B, 0x57DF, 0x586B, 0x5899, 0x589E, 0x58F0,
+	0x5907, 0x590D, 0x5916, 0x591A, 0x591C, 0x5927, 0x5929, 0x5931, 0x5934, 0x5957, 0x5973, 0x5982,
+	0x59CB, 0x5A03, 0x5B50, 0x5B57, 0x5B58, 0x5B89, 0x5B8C, 0x5B9A, 0x5B9E, 0x5BA2, 0x5BA4, 0x5BB3,
+	0x5BB6, 0x5BB9, 0x5BC6, 0x5BF8, 0x5BF9, 0x5BFC, 0x5C04, 0x5C06, 0x5C0F, 0x5C38, 0x5C3A, 0x5C40,
+	0x5C45, 0x5C4F, 0x5DE6, 0x5DF1, 0x5DF2, 0x5E03, 0x5E26, 0x5E27, 0x5E38, 0x5E42, 0x5E45, 0x5E55,
+	0x5E73, 0x5E76, 0x5E7F, 0x5E93, 0x5E94, 0x5E95, 0x5EA6, 0x5EF6, 0x5EFA, 0x5F00, 0x5F03, 0x5F0F,
+	0x5F39, 0x5F3A, 0x5F53, 0x5F62, 0x5F71, 0x5F84, 0x5F85, 0x5F88, 0x5FAE, 0x5FC3, 0x5FD7, 0x5FEB,
+	0x5FFD, 0x6016, 0x6027, 0x6050, 0x6062, 0x606F, 0x60E9, 0x60EF, 0x610F, 0x611F, 0x6162, 0x620F,
+	0x6210, 0x6211, 0x6216, 0x6218, 0x6237, 0x6240, 0x624B, 0x624D, 0x6253, 0x6258, 0x6269, 0x627E,
+	0x6280, 0x628A, 0x62A4, 0x62D6, 0x62DF, 0x62E9, 0x62FE, 0x6301, 0x6307, 0x6309, 0x632F, 0x6362,
+	0x636E, 0x63A5, 0x63A7, 0x63A8, 0x63CF, 0x63D0, 0x6447, 0x6469, 0x6478, 0x64A4, 0x64CD, 0x64E6,
+	0x652F, 0x6536, 0x6539, 0x653B, 0x653E, 0x6548, 0x654C, 0x654F, 0x6551, 0x6563, 0x6570, 0x6574,
+	0x6587, 0x6591, 0x6597, 0x65AD, 0x65B0, 0x65B9, 0x65CB, 0x65E0, 0x65E5, 0x65F6, 0x660E, 0x661F,
+	0x662F, 0x663E, 0x6643, 0x665A, 0x666E, 0x666F, 0x6696, 0x6697, 0x66F4, 0x66FF, 0x6700, 0x6709,
+	0x670D, 0x672A, 0x672C, 0x673A, 0x6740, 0x6746, 0x6761, 0x6765, 0x677E, 0x677F, 0x679C, 0x67AA,
+	0x67C4, 0x67D3, 0x67E5, 0x6807, 0x6837, 0x6839, 0x683C, 0x6846, 0x6848, 0x6863, 0x68B0, 0x68C0,
+	0x68D5, 0x6A21, 0x6A2A, 0x6A59, 0x6B21, 0x6B63, 0x6B64, 0x6B65, 0x6B66, 0x6B7B, 0x6BCF, 0x6C34,
+	0x6C99, 0x6CA1, 0x6CD5, 0x6CDB, 0x6CE2, 0x6D3B, 0x6D41, 0x6D45, 0x6D77, 0x6D88, 0x6DE1, 0x6DF1,
+	0x6DF7, 0x6DFB, 0x6E05, 0x6E32, 0x6E38, 0x6E90, 0x6ED1, 0x6EDA, 0x6EE1, 0x6EE4, 0x6F06, 0x6F14,
+	0x6FC0, 0x706B, 0x706F, 0x7070, 0x7075, 0x70B8, 0x70B9, 0x7167, 0x7206, 0x7247, 0x7248, 0x7269,
+	0x72B6, 0x72D9, 0x7387, 0x73A9, 0x73B0, 0x7406, 0x751F, 0x7528, 0x7535, 0x7537, 0x753B, 0x7559,
+	0x7565, 0x767D, 0x7684, 0x76D8, 0x76EE, 0x76F4, 0x76F8, 0x770B, 0x771F, 0x7784, 0x7801, 0x7834,
+	0x786E, 0x793A, 0x7981, 0x79BB, 0x79CD, 0x79D2, 0x79F0, 0x79FB, 0x7A0E, 0x7A7A, 0x7A7F, 0x7A97,
+	0x7ACB, 0x7AD9, 0x7AE0, 0x7AEF, 0x7B2C, 0x7B49, 0x7B52, 0x7B80, 0x7B97, 0x7C7B, 0x7C97, 0x7CBE,
+	0x7CFB, 0x7EA2, 0x7EA7, 0x7EB9, 0x7EBF, 0x7EC3, 0x7EC4, 0x7EC6, 0x7EC8, 0x7ECF, 0x7ED1, 0x7ED3,
+	0x7ED8, 0x7EDC, 0x7EE7, 0x7EED, 0x7EFF, 0x7F16, 0x7F18, 0x7F29, 0x7F3A, 0x7F51, 0x7F5A, 0x7F6E,
+	0x8005, 0x800C, 0x804A, 0x8054, 0x80CC, 0x80F8, 0x80FD, 0x811A, 0x8179, 0x817F, 0x81C2, 0x81EA,
+	0x81F4, 0x822A, 0x8272, 0x8282, 0x82F1, 0x8303, 0x836F, 0x83DC, 0x8425, 0x84DD, 0x85CF, 0x87BA,
+	0x884C, 0x8861, 0x8868, 0x88C5, 0x8981, 0x89C1, 0x89C2, 0x89C4, 0x89C6, 0x89C8, 0x89D2, 0x89E3,
+	0x89E6, 0x8A00, 0x8B66, 0x8BA1, 0x8BA4, 0x8BA9, 0x8BAD, 0x8BAE, 0x8BB8, 0x8BBE, 0x8BBF, 0x8BDD,
+	0x8BE5, 0x8BED, 0x8BEF, 0x8BF7, 0x8BFB, 0x8C03, 0x8D28, 0x8D2D, 0x8D39, 0x8D44, 0x8D70, 0x8D8A,
+	0x8DC3, 0x8DD1, 0x8DDD, 0x8DDF, 0x8DEF, 0x8DF3, 0x8E22, 0x8E72, 0x8EAB, 0x8F6C, 0x8F6E, 0x8F74,
+	0x8F7D, 0x8F91, 0x8F93, 0x8FA8, 0x8FB9, 0x8FBE, 0x8FC7, 0x8FD4, 0x8FD9, 0x8FDB, 0x8FDC, 0x8FDE,
+	0x8FDF, 0x9000, 0x9001, 0x9002, 0x9009, 0x900F, 0x9014, 0x901A, 0x901F, 0x9053, 0x907F, 0x90E8,
+	0x90FD, 0x914D, 0x91CD, 0x91CF, 0x91D1, 0x949F, 0x94AE, 0x94B1, 0x94F2, 0x9500, 0x9501, 0x950B,
+	0x9519, 0x9525, 0x952E, 0x955C, 0x957F, 0x95E8, 0x95ED, 0x95EE, 0x95F4, 0x961F, 0x9632, 0x9634,
+	0x9635, 0x9640, 0x9650, 0x9664, 0x968F, 0x9690, 0x9699, 0x96BE, 0x96F7, 0x9700, 0x9730, 0x9759,
+	0x975E, 0x9762, 0x97F3, 0x9875, 0x9876, 0x9879, 0x9884, 0x9891, 0x9898, 0x989C, 0x9A6C, 0x9A8C,
+	0x9AD8, 0x9EC4, 0x9ED1, 0x9ED8, 0x9F20, 0x9F50, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF0D, 0xFF1A,
+	0xFF1B, 0xFF1F, 0xFF5E,
 };
 
 #define PCZH_FONT "gfx/fonts/chinese.ttf"

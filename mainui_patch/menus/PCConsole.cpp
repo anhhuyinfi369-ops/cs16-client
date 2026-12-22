@@ -1,13 +1,12 @@
 /*
-PCConsole.cpp -- [cs16-console] console window in the CS 1.6 PC (VGUI) style
+PCConsole.cpp -- [cs16-console] drop-down console
 
-The engine console can't be reskinned, so this window shows a copy of its text
-and sends the typed commands to the engine. Dark window like the Create Server
-dialog: filter tabs (all / errors + warnings / chat / typed commands), search,
-time of each line, colors by kind, text size, copy / clear, command suggestions
-while typing (names come from "cvarlist" + "cmdlist", read once from the console
-text), and the window can be made taller / wider by dragging its bottom edge
-or bottom right corner (size kept in ui_console_w / ui_console_h).
+The engine console can't be reskinned, so this one shows a copy of its text and
+sends the typed commands to the engine. Like the engine console it comes down
+from the top edge over the whole width of the screen: see-through dark panel,
+colors by kind, text size, copy / clear, command suggestions while typing (names
+come from "cvarlist" + "cmdlist", read once from the console text). The tab under
+the panel closes it (tap) or makes it taller / shorter (drag, kept in ui_console_drop).
 
 Where the text comes from (the menu API has no way to read the console):
   Android  - the engine writes every console line to the system log (tag "Xash"),
@@ -17,10 +16,14 @@ Where the text comes from (the menu API has no way to read the console):
   Windows  - engine.log, only when the game is started with -log
 
 Commands / cvars:
-  ui_console          open the window (bind a key or a touch button to it)
+  ui_console          open the console (bind a key or a touch button to it)
   ui_console_native   1 = the "Console" button of the main menu opens the old console
   ui_console_clear    clear the window
-  ui_console_time, ui_console_colors, ui_console_scroll, ui_console_fontsize   options of the window
+  ui_console_fontsize text size, 0.7 ... 1.8 (also: A- and A+ at the bottom)
+  ui_console_drop     height of the panel, 0.3 ... 0.92 of the screen
+  ui_console_colors, ui_console_scroll   options of the window
+
+Texts of the window are English here, PC_Text / L() translate them (PCLang.cpp).
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -34,6 +37,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 #include <time.h>
 
 #if defined( _WIN32 )
@@ -79,7 +83,6 @@ enum
 struct conLine_t
 {
 	char text[CON_LINE_LEN];
-	char time[10];   // "12:34:56"
 	unsigned char type;
 };
 
@@ -133,14 +136,6 @@ static void Con_AddLineLocked( const char *s, int len, int type )
 	memcpy( s_lines[idx].text, s, len );
 	s_lines[idx].text[len] = 0;
 
-	time_t now = time( NULL );
-	struct tm tmv;
-#if defined( _WIN32 )
-	localtime_s( &tmv, &now );
-#else
-	localtime_r( &now, &tmv );
-#endif
-	strftime( s_lines[idx].time, sizeof( s_lines[idx].time ), "%H:%M:%S", &tmv );
 	s_lines[idx].type = (unsigned char)( type < 0 ? Con_LineType( s_lines[idx].text ) : type );
 	s_iAdded++;
 }
@@ -622,49 +617,52 @@ struct conRow_t
 {
 	int line;  // index in m_lines
 	short ofs, len;
-	bool first; // first row of the line (time is drawn there)
 };
 
 #define CON_MAX_ROWS ( CON_MAX_LINES * 3 )
 #define CON_MAX_SUG  8
 
-// design units (the scale comes from CON_SCALE_H, so resizing does not change it)
-#define CON_SCALE_H  440.0f
-#define CON_DEF_W    540.0f
-#define CON_DEF_H    340.0f
-#define CON_MIN_W    470.0f
-#define CON_MIN_H    230.0f
+// design units: the scale comes from the screen height only
+#define CON_SCALE_H  580.0f
+#define CON_MIN_W    640.0f // narrow screens: smaller scale, so the buttons fit
+#define CON_PAD      20.0f
+#define CON_BAR_H    36.0f  // input line + buttons
+#define CON_TAB_W    64.0f
+#define CON_TAB_H    18.0f
+#define CON_DROP_MIN 0.30f
+#define CON_DROP_MAX 0.92f
+#define CON_DROP_DEF 0.55f
+#define CON_OPEN_MS  160    // time to come down
 
-#define CON_ID_RESIZE_V  -300
-#define CON_ID_RESIZE_VH -301
+#define CON_ID_TAB   -300
 
 enum { CONF_ALL = 0, CONF_PROBLEMS, CONF_CHAT, CONF_TYPED, CONF_COUNT };
 
-// colors of the dark window (same as the Create Server dialog)
-static unsigned int C_BG( void )      { return PackRGBA( 30, 30, 30, 250 ); }
-static unsigned int C_BORDER( void )  { return PackRGBA( 64, 64, 64, 255 ); }
-static unsigned int C_LOGBG( void )   { return PackRGBA( 16, 16, 16, 255 ); }
-static unsigned int C_TAB( void )     { return PackRGBA( 70, 70, 70, 255 ); }
-static unsigned int C_BTN( void )     { return PackRGBA( 42, 42, 42, 255 ); }
-static unsigned int C_BTNHOT( void )  { return PackRGBA( 60, 60, 60, 255 ); }
-static unsigned int C_RED( void )     { return PackRGBA( 205, 45, 35, 255 ); }
-static unsigned int C_REDHOT( void )  { return PackRGBA( 235, 60, 45, 255 ); }
-static unsigned int C_TEXT( void )    { return PackRGBA( 225, 225, 225, 255 ); }
-static unsigned int C_DIM( void )     { return PackRGBA( 150, 150, 150, 255 ); }
-static unsigned int C_DARKTXT( void ) { return PackRGBA( 110, 110, 110, 255 ); }
+static unsigned int C_PANEL( void )   { return PackRGBA( 12, 14, 17, 226 ); }
+static unsigned int C_POPUP( void )   { return PackRGBA( 28, 31, 36, 250 ); }
+static unsigned int C_LINE( void )    { return PackRGBA( 255, 255, 255, 36 ); }
+static unsigned int C_BTN( void )     { return PackRGBA( 255, 255, 255, 24 ); }
+static unsigned int C_BTNHOT( void )  { return PackRGBA( 255, 255, 255, 60 ); }
+static unsigned int C_AMBER( void )   { return PackRGBA( 222, 155, 53, 255 ); }
+static unsigned int C_AMBERHOT( void ){ return PackRGBA( 245, 185, 85, 255 ); }
+static unsigned int C_AMBERSEL( void ){ return PackRGBA( 222, 155, 53, 60 ); }
+static unsigned int C_ONAMBER( void ) { return PackRGBA( 20, 18, 14, 255 ); }
+static unsigned int C_TEXT( void )    { return PackRGBA( 225, 228, 232, 255 ); }
+static unsigned int C_DIM( void )     { return PackRGBA( 150, 154, 160, 255 ); }
+static unsigned int C_DARKTXT( void ) { return PackRGBA( 125, 130, 137, 255 ); }
 
 class CMenuPCConsole : public CPCWindow
 {
 public:
 	typedef CPCWindow BaseClass;
-	CMenuPCConsole() : CPCWindow( "CMenuPCConsole", "Console", CON_DEF_W, CON_DEF_H )
+	CMenuPCConsole() : CPCWindow( "CMenuPCConsole", "Console", CON_MIN_W, CON_SCALE_H * CON_DROP_DEF )
 	{
-		m_fScaleRefH = CON_SCALE_H;
 		m_iNumRows = 0;
 		m_iNumLines = 0;
 		m_iSeenAdded = 0;
 		m_iSeenCleared = 0;
 		m_iWrapW = -1;
+		m_iLogH = 0;
 		m_hWrapFont = 0;
 		m_bStick = true;
 		m_iHistCount = 0;
@@ -672,7 +670,6 @@ public:
 		m_bDirect = false;
 		m_iFilter = CONF_ALL;
 		m_szSearch[0] = 0;
-		m_bShowTime = true;
 		m_iSel = -1;
 		m_szNote[0] = 0;
 		m_flNoteTime = 0;
@@ -683,16 +680,14 @@ public:
 		m_szSugFor[0] = 0;
 		m_bSugDown = false;
 		memset( m_sugRect, 0, sizeof( m_sugRect ));
-		m_fResizeH = m_fResizeW = 0;
-		m_iResizeDragX = m_iResizeDragY = 0;
-		m_iTimeW = 0;
-		m_bRaised = false;
-		m_fRaiseSavedH = 0;
-		m_iRaiseSavedDragX = m_iRaiseSavedDragY = 0;
+		m_fDrop = m_fDragDrop = CON_DROP_DEF;
+		m_bTabMoved = false;
+		m_iOpenTime = 0;
 	}
 
 	void Show() override;
 	void Hide() override;
+	bool DrawFrame( void ) override;
 	void DrawContents( void ) override;
 	void DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected ) override;
 	bool OnKey( int key, bool down ) override;
@@ -709,20 +704,20 @@ public:
 
 private:
 	void InitWindow( void ) override;
+	void Layout( void ) override;
 	void Submit( void );
 	void Rebuild( int width, HFont f );
 	bool LineVisible( const conLine_t &l ) const;
 	void AddRows( int line, int width, HFont f );
 	void Note( const char *s );
 	void CopyText( void );
-	void Resize( void );
+	void DrawTab( void );
+	void SetDrop( float v );
 	void UpdateSuggestions( void );
 	void ApplySuggestion( int i );
-	void LoadSize( void );
 
-	// small widgets of the dark style (design units)
-	bool DButton( int id, float x, float y, float w, float h, const char *label, bool red = false );
-	bool DCheck( float x, float y, const char *label, const char *cvar );
+	// small widgets of this style (design units)
+	bool DButton( int id, float x, float y, float w, float h, const char *label, bool main = false );
 	void DText( HFont f, int x, int y, int w, int h, const char *s, unsigned int col, unsigned int justify );
 
 	HFont LogFont( void );
@@ -735,7 +730,7 @@ private:
 	conRow_t m_rows[CON_MAX_ROWS];
 	int m_iNumRows;
 	unsigned int m_iSeenAdded, m_iSeenCleared;
-	int m_iWrapW, m_iTimeW;
+	int m_iWrapW, m_iLogH;
 	HFont m_hWrapFont;
 	bool m_bStick;    // follows new text (scrolled to the bottom)
 	pcListState_t m_list;
@@ -743,7 +738,6 @@ private:
 
 	int m_iFilter;
 	char m_szSearch[64];
-	bool m_bShowTime;
 
 	char m_hist[CON_HISTORY][256];
 	int m_iHistCount, m_iHistPos;
@@ -758,17 +752,12 @@ private:
 	char m_szSugFor[256];
 	int m_sugRect[4];
 
-	// raised above the on-screen keyboard while the input line has the focus
-	bool m_bRaised;
-	float m_fRaiseSavedH;
-	int m_iRaiseSavedDragX, m_iRaiseSavedDragY;
-	void UpdateRaise( void );
+	// height of the panel (part of the screen) and the tab under it
+	float m_fDrop, m_fDragDrop;
+	bool m_bTabMoved;
+	int m_iOpenTime;
 
-	// resize
-	float m_fResizeH, m_fResizeW;
-	int m_iResizeDragX, m_iResizeDragY;
-
-	pcFont_t m_fLog, m_fSmall, m_fTab;
+	pcFont_t m_fLog, m_fSmall, m_fBold;
 };
 
 static float Con_CvarF( const char *name, float def )
@@ -799,42 +788,49 @@ HFont CMenuPCConsole::SmallFont( void )
 void CMenuPCConsole::InitWindow( void )
 {
 	m_iNumFields = 1; // input line only (the search field was removed)
+	fields[0].bNoBack = true;
 	fields[0].iMaxLength = 255;
 	fields[0].bAllowColorstrings = true;
 }
 
-void CMenuPCConsole::LoadSize( void )
+void CMenuPCConsole::SetDrop( float v )
 {
-	float w = Con_CvarF( "ui_console_w", CON_DEF_W );
-	float h = Con_CvarF( "ui_console_h", CON_DEF_H );
-	m_dw = w;
-	m_dh = h;
-	Resize(); // clamp
+	if( v < CON_DROP_MIN ) v = CON_DROP_MIN;
+	if( v > CON_DROP_MAX ) v = CON_DROP_MAX;
+	m_fDrop = v;
 }
 
-// keeps the size between the minimum and the screen
-void CMenuPCConsole::Resize( void )
+// the whole width of the screen, at its top edge
+void CMenuPCConsole::Layout( void )
 {
-	float user = PCWin_Scale();
-	float kRef = ScreenHeight / ( CON_SCALE_H + 140.0f ) * user;
-	if( kRef <= 0.0f ) kRef = 1.0f;
-	float maxW = ScreenWidth * 0.98f / kRef;
-	float maxH = ScreenHeight * 0.98f / kRef;
-	if( m_dw > maxW ) m_dw = maxW;
-	if( m_dh > maxH ) m_dh = maxH;
-	if( m_dw < CON_MIN_W ) m_dw = CON_MIN_W;
-	if( m_dh < CON_MIN_H ) m_dh = CON_MIN_H;
+	k = ScreenHeight / CON_SCALE_H * PCWin_Scale();
+	if( k > ScreenWidth / CON_MIN_W ) k = ScreenWidth / CON_MIN_W;
+	if( k <= 0.0f ) k = 1.0f;
+
+	ww = (int)ScreenWidth;
+	wh = (int)( ScreenHeight * m_fDrop );
+	m_dw = ww / k;
+	m_dh = wh / k;
+	wx = 0;
+	wy = 0;
+
+	int t = uiStatic.realTime - m_iOpenTime;
+	if( t >= 0 && t < CON_OPEN_MS )
+	{
+		float left = 1.0f - (float)t / CON_OPEN_MS;
+		wy = -(int)( wh * left * left );
+	}
 }
 
 void CMenuPCConsole::Show( void )
 {
-	LoadSize();
+	SetDrop( Con_CvarF( "ui_console_drop", CON_DROP_DEF ));
+	m_iOpenTime = uiStatic.realTime;
 	BaseClass::Show();
 	m_bStick = true;
 	m_iWrapW = -1; // wrap again (size may have changed)
 	m_iSel = -1;
 	m_bSugHidden = false;
-	m_bRaised = false;
 #if !defined( __ANDROID__ )
 	SetCursorToItem( fields[0] ); // with a keyboard: type at once
 #endif
@@ -849,13 +845,6 @@ void CMenuPCConsole::Show( void )
 
 void CMenuPCConsole::Hide( void )
 {
-	if( m_bRaised )
-	{
-		m_bRaised = false;
-		m_dh = m_fRaiseSavedH;
-		m_iDragX = m_iRaiseSavedDragX;
-		m_iDragY = m_iRaiseSavedDragY;
-	}
 	BaseClass::Hide();
 	if( m_bDirect )
 	{
@@ -901,14 +890,13 @@ void CMenuPCConsole::AddRows( int i, int width, HFont f )
 	int len = (int)strlen( s );
 	int ch = PC_FontH( f );
 	int ofs = 0;
-	bool first = true;
 
 	if( len == 0 )
 	{
 		if( m_iNumRows < CON_MAX_ROWS )
 		{
 			conRow_t &r = m_rows[m_iNumRows++];
-			r.line = i; r.ofs = 0; r.len = 0; r.first = true;
+			r.line = i; r.ofs = 0; r.len = 0;
 		}
 		return;
 	}
@@ -928,8 +916,7 @@ void CMenuPCConsole::AddRows( int i, int width, HFont f )
 		}
 		if( ofs + n > len ) n = len - ofs;
 		conRow_t &r = m_rows[m_iNumRows++];
-		r.line = i; r.ofs = (short)ofs; r.len = (short)n; r.first = first;
-		first = false;
+		r.line = i; r.ofs = (short)ofs; r.len = (short)n;
 		ofs += n;
 	}
 }
@@ -961,46 +948,48 @@ void CMenuPCConsole::DrawListRow( int listId, int row, int x, int y, int w, int 
 	char buf[CON_LINE_LEN];
 	memcpy( buf, l.text + r.ofs, r.len );
 	buf[r.len] = 0;
+	if( l.type == CONL_ECHO && r.ofs == 0 && buf[0] == ']' )
+		buf[0] = '>'; // same sign as the input line
 
-	unsigned int col = PackRGBA( 205, 205, 205, 255 );
+	unsigned int col = PackRGBA( 200, 204, 208, 255 );
 	if( Con_CvarF( "ui_console_colors", 1.0f ) != 0.0f )
 	{
 		switch( l.type )
 		{
-		case CONL_WARN:  col = PackRGBA( 235, 190, 60, 255 ); break;
-		case CONL_ERROR: col = PackRGBA( 240, 80, 70, 255 ); break;
-		case CONL_ECHO:  col = PackRGBA( 120, 200, 255, 255 ); break;
-		case CONL_CHAT:  col = PackRGBA( 120, 220, 120, 255 ); break;
+		case CONL_WARN:  col = PackRGBA( 240, 200, 90, 255 ); break;
+		case CONL_ERROR: col = PackRGBA( 255, 110, 100, 255 ); break;
+		case CONL_ECHO:  col = C_AMBER(); break;
+		case CONL_CHAT:  col = PackRGBA( 130, 215, 135, 255 ); break;
 		case CONL_INFO:  col = C_DIM(); break;
 		default: break;
 		}
 	}
 
-	HFont f = LogFont();
-	int tx = x + U( 5 );
-	if( m_bShowTime )
-	{
-		if( r.first )
-		{
-			char t[16];
-			snprintf( t, sizeof( t ), "[%s]", l.time );
-			DText( f, tx, y, m_iTimeW, h, t, C_DARKTXT(), QM_LEFT );
-		}
-		tx += m_iTimeW;
-	}
-	DText( f, tx, y, w - ( tx - x ) - U( 4 ), h, buf, col, QM_LEFT );
+	DText( LogFont(), x, y, w, h, buf, col, QM_LEFT );
 }
 
-bool CMenuPCConsole::DButton( int id, float fx, float fy, float fw, float fh, const char *label, bool red )
+// filled rectangle with round corners
+static void Con_RoundRect( int x, int y, int w, int h, int r, unsigned int col )
+{
+	if( r * 2 > h ) r = h / 2;
+	for( int i = 0; i < r; i++ )
+	{
+		float dy = r - i - 0.5f;
+		int cut = r - (int)( sqrt( (float)r * r - dy * dy ) + 0.5f );
+		UI_FillRect( x + cut, y + i, w - cut * 2, 1, col );
+		UI_FillRect( x + cut, y + h - 1 - i, w - cut * 2, 1, col );
+	}
+	UI_FillRect( x, y + r, w, h - r * 2, col );
+}
+
+bool CMenuPCConsole::DButton( int id, float fx, float fy, float fw, float fh, const char *label, bool main )
 {
 	int x = X( fx ), y = Y( fy ), w = U( fw ), h = U( fh );
 	if( m_iActive == 0 && PressedIn( x, y, w, h )) m_iActive = id;
 	bool held = m_iActive == id && in.down && InRect( x, y, w, h );
 
-	unsigned int fill = red ? ( held ? C_REDHOT() : C_RED()) : ( held ? C_BTNHOT() : C_BTN());
-	UI_FillRect( x, y, w, h, fill );
-	if( !red ) UI_DrawRectangleExt( x, y, w, h, PackRGBA( 85, 85, 85, 255 ), 1 );
-	PC_Text( red ? m_fTab.GetPx( g_pcScheme.font, U( 12.5f ), true ) : Font(), x, y, w, h, label, red ? PackRGBA( 255, 255, 255, 255 ) : C_TEXT(), QM_CENTER );
+	Con_RoundRect( x, y, w, h, U( 3 ), main ? ( held ? C_AMBERHOT() : C_AMBER()) : ( held ? C_BTNHOT() : C_BTN()));
+	PC_Text( main ? m_fBold.GetPx( g_pcScheme.font, U( 12.5f ), true ) : Font(), x, y, w, h, label, main ? C_ONAMBER() : C_TEXT(), QM_CENTER );
 
 	if( m_iActive == id && ClickedIn( x, y, w, h ))
 	{
@@ -1010,35 +999,6 @@ bool CMenuPCConsole::DButton( int id, float fx, float fy, float fw, float fh, co
 		return true;
 	}
 	if( m_iActive == id && !in.down ) m_iActive = 0;
-	return false;
-}
-
-bool CMenuPCConsole::DCheck( float fx, float fy, const char *label, const char *cvar )
-{
-	bool value = Con_CvarF( cvar, 1.0f ) != 0.0f;
-	int x = X( fx ), y = Y( fy ), box = U( 13 );
-	HFont f = Font();
-	int hitW = U( 22 ) + PC_TextW( f, label ), hitH = U( 20 );
-
-	UI_FillRect( x, y, box, box, PackRGBA( 60, 60, 60, 255 ));
-	if( value )
-	{
-		int t = box / 6 + 1;
-		unsigned int c = PackRGBA( 225, 40, 40, 255 );
-		for( int i = 0; i <= box / 4; i++ )
-			UI_FillRect( x + box / 5 + i, y + box / 2 + i - t / 2, t, t, c );
-		for( int i = 0; i <= box / 2; i++ )
-			UI_FillRect( x + box / 5 + box / 4 + i, y + box / 2 + box / 4 - i - t / 2, t, t, c );
-	}
-	PC_Text( f, x + box + U( 6 ), y - U( 2 ), U( 200 ), box + U( 4 ), label, C_TEXT(), QM_LEFT );
-
-	if( ClickedIn( x - U( 4 ), y - U( 4 ), hitW, hitH ) && m_iActive == 0 )
-	{
-		in.released = false;
-		EngFuncs::CvarSetValue( cvar, value ? 0.0f : 1.0f );
-		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
-		return true;
-	}
 	return false;
 }
 
@@ -1061,27 +1021,24 @@ void CMenuPCConsole::CopyText( void )
 		for( int i = m_iNumLines - 1; i >= 0; i-- )
 		{
 			if( !LineVisible( m_lines[i] )) continue;
-			int len = (int)strlen( m_lines[i].text ) + 12;
+			int len = (int)strlen( m_lines[i].text ) + 1;
 			if( total + len >= (int)sizeof( buf ) - 1 ) { start = i + 1; break; }
 			total += len;
 		}
 		for( int i = start; i < m_iNumLines && n < (int)sizeof( buf ) - 1; i++ )
 		{
 			if( !LineVisible( m_lines[i] )) continue;
-			if( m_bShowTime )
-				n += snprintf( buf + n, sizeof( buf ) - n, "[%s] %s\n", m_lines[i].time, m_lines[i].text );
-			else
-				n += snprintf( buf + n, sizeof( buf ) - n, "%s\n", m_lines[i].text );
+			n += snprintf( buf + n, sizeof( buf ) - n, "%s\n", m_lines[i].text );
 			count++;
 		}
 	}
-	if( n <= 0 ) { Note( "Không có gì để sao chép" ); return; }
+	if( n <= 0 ) { Note( "Nothing to copy" ); return; }
 
 	char msg[96];
 	if( Con_SetClipboard( buf ))
-		snprintf( msg, sizeof( msg ), "Đã sao chép %d dòng", count );
+		snprintf( msg, sizeof( msg ), L( "Lines copied: %d" ), count );
 	else
-		snprintf( msg, sizeof( msg ), "Thiết bị này không cho sao chép" );
+		Q_strncpy( msg, "This device does not allow copying", sizeof( msg ));
 	Note( msg );
 }
 
@@ -1142,117 +1099,82 @@ void CMenuPCConsole::ApplySuggestion( int i )
 	SetCursorToItem( fields[0] );
 }
 
-// Android: the on-screen keyboard covers the lower half of the screen. While the
-// input line has the focus, the window goes to the top of the screen and, if it is
-// too tall, gets shorter, so the input line stays above the keyboard. When the
-// focus goes away (tap on the log, keyboard closed) it comes back. ui_console_kbraise 0 = off
-void CMenuPCConsole::UpdateRaise( void )
+// tab under the panel: tap = close, drag = height of the panel
+void CMenuPCConsole::DrawTab( void )
 {
-	bool want = Con_CvarF( "ui_console_kbraise",
-#if defined( __ANDROID__ )
-		1.0f
-#else
-		0.0f
-#endif
-		) != 0.0f && ItemAtCursor() == &fields[0] && m_iActive != CON_ID_RESIZE_V && m_iActive != CON_ID_RESIZE_VH;
+	int w = U( CON_TAB_W ), h = U( CON_TAB_H );
+	int x = ( ww - w ) / 2, y = wy + wh;
+	int m = U( 10 ); // the finger may miss it a little
 
-	if( want == m_bRaised )
+	if( m_iActive == 0 && PressedIn( x - m, y, w + m * 2, h + m ))
+	{
+		m_iActive = CON_ID_TAB;
+		m_bTabMoved = false;
+		m_fDragDrop = m_fDrop;
+	}
+	bool held = m_iActive == CON_ID_TAB;
+
+	Con_RoundRect( x, y - U( 4 ), w, h + U( 4 ), U( 4 ), C_PANEL( ));
+	unsigned int col = held ? C_AMBERHOT() : C_AMBER();
+	int s = U( 5 ), t = U( 1.6f ) < 1 ? 1 : U( 1.6f );
+	int cx = x + w / 2, cy = y + h / 2 - s / 2;
+	for( int i = 0; i <= s; i++ )
+	{
+		UI_FillRect( cx - i, cy + i, t, t, col );
+		UI_FillRect( cx + i, cy + i, t, t, col );
+	}
+
+	if( !held )
 		return;
 
-	if( want )
+	int dy = uiStatic.cursorY - in.py;
+	if( abs( dy ) > U( 6 )) m_bTabMoved = true;
+	if( m_bTabMoved )
+		SetDrop( m_fDragDrop + (float)dy / ScreenHeight );
+	if( !in.down )
 	{
-		m_bRaised = true;
-		m_fRaiseSavedH = m_dh;
-		m_iRaiseSavedDragX = m_iDragX;
-		m_iRaiseSavedDragY = m_iDragY;
+		m_iActive = 0;
+		in.released = false;
+		if( m_bTabMoved )
+		{
+			char v[16];
+			snprintf( v, sizeof( v ), "%.2f", m_fDrop );
+			EngFuncs::CvarSetString( "ui_console_drop", v );
+		}
+		else
+		{
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+			Hide();
+		}
+	}
+}
 
-		// bottom of the window at 42% of the screen (the keyboard is under it)
-		float avail = ( ScreenHeight * 0.42f - ScreenHeight * 0.01f ) / k;
-		if( m_dh > avail ) m_dh = avail < 150.0f ? 150.0f : avail;
-		int top = (int)( ScreenHeight * 0.01f );
-		m_iDragY = top - ( (int)ScreenHeight - U( m_dh )) / 2;
-	}
-	else
-	{
-		m_bRaised = false;
-		m_dh = m_fRaiseSavedH;
-		m_iDragX = m_iRaiseSavedDragX;
-		m_iDragY = m_iRaiseSavedDragY;
-	}
-	m_iWrapW = -1;
-	m_bStick = true;
-	Layout();
+bool CMenuPCConsole::DrawFrame( void )
+{
+	UI_FillRect( wx, wy, ww, wh, C_PANEL( ));
+	// shadow under the panel
+	int step = U( 2 ) < 1 ? 1 : U( 2 );
+	for( int i = 0; i < 6; i++ )
+		UI_FillRect( wx, wy + wh + i * step, ww, step, PackRGBA( 0, 0, 0, 96 - i * 16 ));
+	int line = U( 1.5f ) < 1 ? 1 : U( 1.5f );
+	UI_FillRect( wx, wy + wh - line, ww, line, C_AMBER( ));
+	return true;
 }
 
 void CMenuPCConsole::DrawContents( void )
 {
-	// the window keeps its place while typing (no jump above the keyboard any more)
-
 	const float W = m_dw, H = m_dh;
 
-	// ---- resize by the bottom edge / bottom right corner --------------------
-	{
-		int bx = wx, by = wy + wh - U( 6 ), bw = ww, bh = U( 14 );
-		int cx = wx + ww - U( 18 ), cy = wy + wh - U( 18 ), cs = U( 26 );
-		if( !m_bRaised && m_iActive == 0 && PressedIn( cx, cy, cs, cs ))
-			m_iActive = CON_ID_RESIZE_VH;
-		else if( !m_bRaised && m_iActive == 0 && PressedIn( bx, by, bw, bh ))
-			m_iActive = CON_ID_RESIZE_V;
-		if( m_iActive == CON_ID_RESIZE_V || m_iActive == CON_ID_RESIZE_VH )
-		{
-			if( in.pressed )
-			{
-				m_fResizeW = m_dw; m_fResizeH = m_dh;
-				m_iResizeDragX = m_iDragX; m_iResizeDragY = m_iDragY;
-			}
-			float oldW = m_dw, oldH = m_dh;
-			m_dh = m_fResizeH + ( uiStatic.cursorY - in.py ) / k;
-			if( m_iActive == CON_ID_RESIZE_VH )
-				m_dw = m_fResizeW + ( uiStatic.cursorX - in.px ) / k;
-			Resize();
-			// the window is centered: move it so the top left corner stays
-			m_iDragY = m_iResizeDragY + ( U( m_dh ) - U( m_fResizeH )) / 2;
-			m_iDragX = m_iResizeDragX + ( U( m_dw ) - U( m_fResizeW )) / 2;
-			if( oldW != m_dw || oldH != m_dh ) m_iWrapW = -1;
-			if( !in.down )
-			{
-				m_iActive = 0;
-				char v[32];
-				snprintf( v, sizeof( v ), "%d", (int)m_dw ); EngFuncs::CvarSetString( "ui_console_w", v );
-				snprintf( v, sizeof( v ), "%d", (int)m_dh ); EngFuncs::CvarSetString( "ui_console_h", v );
-			}
-			Layout();
-		}
-	}
-
-	// ---- frame (drawn over the VGUI frame of CPCWindow) ----------------------
-	UI_FillRect( wx - 1, wy - 1, ww + 2, wh + 2, C_BORDER( ));
-	UI_FillRect( wx, wy, ww, wh, C_BG( ));
-	UI_FillRect( X( 10 ), Y( 9 ), U( 10 ), U( 10 ), C_RED( ));
-	HFont tf = TitleFont();
-	PC_Text( tf, X( 26 ), Y( 0 ), U( 120 ), U( 28 ), "Console", C_TEXT(), QM_LEFT );
-	{
-		// close button: the window's own (CPCWindow) is at the same place
-		int cx = X( W - 24 ), cy = Y( 5 ), cs = U( 16 );
-		UI_DrawRectangleExt( cx - 1, cy - 1, cs + 2, cs + 2, PackRGBA( 140, 140, 140, 255 ), 1 );
-		UI_FillRect( cx, cy, cs, cs, C_BG( ));
-		int c = cs / 4, t = U( 1.6f ) < 1 ? 1 : U( 1.6f );
-		for( int i = c; i < cs - c; i++ )
-		{
-			UI_FillRect( cx + i, cy + i, t, t, C_TEXT( ));
-			UI_FillRect( cx + cs - 1 - i, cy + i, t, t, C_TEXT( ));
-		}
-	}
+	DrawTab();
+	if( !IsVisible( ))
+		return; // closed by the tab
 
 	// ---- log ------------------------------------------------------------------
-	const float lx = 10, ly = 34, lw = W - 20, lh = H - 34 - 70;
+	const float lx = CON_PAD, ly = 8, lw = W - CON_PAD - 6, lh = H - CON_BAR_H - 6 - ly;
 	HFont lf = LogFont();
 	float fs = FontScale();
 	const float rowH = 11.0f * fs + 4.0f;
-	bool showTime = Con_CvarF( "ui_console_time", 1.0f ) != 0.0f;
-	if( showTime != m_bShowTime ) { m_bShowTime = showTime; m_iWrapW = -1; }
-	m_iTimeW = m_bShowTime ? PC_TextW( lf, "[00:00:00]" ) + U( 8 ) : 0;
-	int textW = U( lw ) - U( 16 ) - 2 - U( 10 ) - m_iTimeW;
+	int textW = U( lw ) - U( 16 ) - 2 - U( 6 );
 
 	// new lines from the reader
 	Con_Lock();
@@ -1299,6 +1221,12 @@ void CMenuPCConsole::DrawContents( void )
 		changed = true;
 	}
 
+	if( m_iLogH != U( lh ))
+	{
+		m_iLogH = U( lh ); // height changed: stay at the newest line
+		changed = true;
+	}
+
 	int rh = U( rowH );
 	float maxScroll = m_iNumRows * rh - U( lh ) + 2;
 	if( maxScroll < 0 ) maxScroll = 0;
@@ -1308,13 +1236,13 @@ void CMenuPCConsole::DrawContents( void )
 	// suggestions: placed above the input line, over the log
 	UpdateSuggestions();
 	bool sugShow = m_iNumSug > 0 && !m_bSugHidden;
-	const float sugRowH = 18.0f;
+	const float sugRowH = rowH + 3.0f > 18.0f ? rowH + 3.0f : 18.0f;
 	if( sugShow )
 	{
 		m_sugRect[2] = U( 300 );
 		m_sugRect[3] = U( sugRowH * m_iNumSug + 4 );
-		m_sugRect[0] = X( lx + 18 );
-		m_sugRect[1] = Y( ly + lh ) - m_sugRect[3] + U( 2 );
+		m_sugRect[0] = X( lx + 12 );
+		m_sugRect[1] = Y( ly + lh ) - m_sugRect[3];
 		int *r = m_sugRect;
 		// a tap on the list must not reach the log under it
 		if( in.pressed && in.px >= r[0] && in.px < r[0] + r[2] && in.py >= r[1] && in.py < r[1] + r[3] )
@@ -1339,14 +1267,12 @@ void CMenuPCConsole::DrawContents( void )
 		}
 	}
 
-	// the log list in the dark colors (the list widget takes them from the scheme)
+	// the list widget takes its colors from the scheme: only the text is wanted here
 	{
 		pcScheme_t keep = g_pcScheme;
-		g_pcScheme.bgDark = C_LOGBG();
-		g_pcScheme.bg = PackRGBA( 34, 34, 34, 255 );
-		g_pcScheme.borderLight = PackRGBA( 70, 70, 70, 255 );
-		g_pcScheme.borderDark = PackRGBA( 50, 50, 50, 255 );
-		g_pcScheme.selBg = PackRGBA( 80, 32, 30, 255 );
+		g_pcScheme.bgDark = g_pcScheme.bg = PackRGBA( 0, 0, 0, 0 );
+		g_pcScheme.borderLight = g_pcScheme.borderDark = PackRGBA( 0, 0, 0, 0 );
+		g_pcScheme.selBg = C_AMBERSEL();
 		bool dbl;
 		int clicked = List( 1, lx, ly, lw, lh, m_iNumRows, rowH, m_iSel, m_list, dbl );
 		g_pcScheme = keep;
@@ -1367,23 +1293,32 @@ void CMenuPCConsole::DrawContents( void )
 	}
 	m_bStick = m_list.scroll >= maxScroll - rh / 2;
 
+	// thin scroll bar
+	if( maxScroll > 0 )
+	{
+		int h = U( lh ), th = (int)( (float)h * h / ( m_iNumRows * rh ));
+		if( th < U( 24 )) th = U( 24 );
+		int bx = X( lx + lw ) - U( 8 ), bw = U( 3 ) < 2 ? 2 : U( 3 );
+		UI_FillRect( bx, Y( ly ), bw, h, C_BTN( ));
+		UI_FillRect( bx, Y( ly ) + (int)(( h - th ) * ( m_list.scroll / maxScroll )), bw, th, m_bStick ? PackRGBA( 255, 255, 255, 90 ) : C_AMBER( ));
+	}
+
 	if( m_iNumRows == 0 )
 	{
-		const char *empty = m_iNumLines ? "Không có dòng nào khớp" : ( s_bStarted ? "Đang chờ chữ từ console..." : "Không đọc được console gốc trên máy này" );
+		const char *empty = m_iNumLines ? "No matching lines" : ( s_bStarted ? "Waiting for console text..." : "The game console can't be read on this device" );
 		PC_Text( Font(), X( lx ), Y( ly ), U( lw ), U( lh ), empty, C_DARKTXT(), QM_CENTER );
 	}
 
 	if( sugShow )
 	{
 		int *r = m_sugRect;
-		UI_FillRect( r[0], r[1], r[2], r[3], PackRGBA( 42, 42, 42, 250 ));
-		UI_DrawRectangleExt( r[0], r[1], r[2], r[3], C_RED(), 2 );
+		Con_RoundRect( r[0], r[1], r[2], r[3], U( 3 ), C_POPUP( ));
 		HFont sf = LogFont();
 		for( int i = 0; i < m_iNumSug; i++ )
 		{
 			int ry = r[1] + U( 2 ) + i * U( sugRowH );
 			bool sel = i == m_iSugSel || ( m_iSugSel < 0 && i == 0 );
-			if( sel ) UI_FillRect( r[0] + U( 2 ), ry, r[2] - U( 4 ), U( sugRowH ), PackRGBA( 80, 32, 30, 255 ));
+			if( sel ) UI_FillRect( r[0] + U( 2 ), ry, r[2] - U( 4 ), U( sugRowH ), C_AMBERSEL( ));
 			DText( sf, r[0] + U( 8 ), ry, r[2] - U( 90 ), U( sugRowH ), m_sug[i], C_TEXT(), QM_LEFT );
 			const char *v = EngFuncs::GetCvarString( m_sug[i] );
 			if( v && v[0] )
@@ -1395,31 +1330,27 @@ void CMenuPCConsole::DrawContents( void )
 		}
 	}
 
-	// ---- input line + Send -------------------------------------------------
+	// short notes ("copied..."), for a few seconds
+	if( m_szNote[0] && uiStatic.realTime / 1000.0f < m_flNoteTime )
 	{
-		float iy = H - 64, ih = 26, bw = 70;
-		Field( 0, lx, iy, lw - bw - 8, ih );
-		int x = X( lx ), y = Y( iy ), w = U( lw - bw - 8 ), h = U( ih );
-		UI_FillRect( x, y, w, h, C_LOGBG( ));
-		UI_DrawRectangleExt( x, y, w, h, C_RED(), 2 );
-		if( !fields[0].GetBuffer()[0] )
-			PC_Text( Font(), x + U( 6 ), y, w - U( 10 ), h, "Nhập lệnh... (Tab: gợi ý, ↑ ↓: lệnh đã gõ)", C_DARKTXT(), QM_LEFT );
-		if( DButton( 10, W - 10 - bw, iy, bw, ih, "Gửi", true ))
-			Submit();
+		HFont f = SmallFont();
+		int w = PC_TextW( f, m_szNote ) + U( 20 ), h = U( 20 );
+		int x = X( W - 20 ) - w, y = Y( ly + lh ) - h - U( 2 );
+		Con_RoundRect( x, y, w, h, U( 3 ), C_POPUP( ));
+		PC_Text( f, x, y, w, h, m_szNote, C_TEXT(), QM_CENTER );
 	}
 
-	// ---- status + buttons --------------------------------------------------
+	// ---- input line + buttons ------------------------------------------------
 	{
-		float by = H - 30, bh = 22, bw = 70;
-		// only short notes ("copied..."), for a few seconds
-		float now = uiStatic.realTime / 1000.0f;
-		if( m_szNote[0] && now < m_flNoteTime )
-			PC_Text( SmallFont(), X( 10 ), Y( by ), U( W - 36 - 3 * ( bw + 6 )), U( bh ), m_szNote, C_DIM(), QM_LEFT );
+		const float bh = 24, by = H - CON_BAR_H + ( CON_BAR_H - bh ) / 2;
+		UI_FillRect( wx, Y( H - CON_BAR_H ), ww, 1, C_LINE( ));
 
-		float bx = W - 26 - bw;
-		if( DButton( 32, bx, by, bw, bh, "Đóng" )) { Hide(); return; }
-		bx -= bw + 6;
-		if( DButton( 31, bx, by, bw, bh, "Xóa log" ))
+		// from the right side
+		float bx = W - CON_PAD + 4;
+		bx -= 58;
+		if( DButton( 32, bx, by, 58, bh, "Close" )) { Hide(); return; }
+		bx -= 74 + 6;
+		if( DButton( 31, bx, by, 74, bh, "Clear log" ))
 		{
 			Con_Lock();
 			s_iFirst = s_iCount = 0;
@@ -1427,24 +1358,47 @@ void CMenuPCConsole::DrawContents( void )
 			s_iCleared++;
 			Con_Unlock();
 		}
-		bx -= bw + 6;
-		if( DButton( 30, bx, by, bw, bh, m_iSel >= 0 ? "Chép dòng" : "Sao chép" ))
+		bx -= 74 + 6;
+		if( DButton( 30, bx, by, 74, bh, m_iSel >= 0 ? "Copy line" : "Copy text" ))
 			CopyText();
-	}
 
-	// ---- resize grips -------------------------------------------------------
-	{
-		unsigned int gc = ( m_iActive == CON_ID_RESIZE_V || m_iActive == CON_ID_RESIZE_VH ) ? C_RED() : PackRGBA( 110, 110, 110, 255 );
-		int hw = U( 46 ), hh = U( 3 ) < 2 ? 2 : U( 3 );
-		UI_FillRect( wx + ( ww - hw ) / 2, wy + wh - hh - U( 2 ), hw, hh, gc );
-		int cx = wx + ww - U( 3 ), cy = wy + wh - U( 3 );
-		int t = U( 1.4f ) < 1 ? 1 : U( 1.4f );
-		for( int d = 1; d <= 3; d++ )
+		// text size of the log
+		float size = FontScale();
+		int step = 0;
+		bx -= 34 + 12;
+		if( DButton( 41, bx, by, 34, bh, "A+" )) step = 1;
+		char pct[16];
+		snprintf( pct, sizeof( pct ), "%d%%", (int)( size * 100.0f + 0.5f ));
+		bx -= 42;
+		PC_Text( Font(), X( bx ), Y( by ), U( 42 ), U( bh ), pct, C_DIM(), QM_CENTER );
+		bx -= 34;
+		if( DButton( 40, bx, by, 34, bh, "A-" )) step = -1;
+		if( step )
 		{
-			int len = U( 4.0f * d );
-			for( int i = 0; i < len; i++ )
-				UI_FillRect( cx - len + i, cy - i, t, t, gc );
+			int tenths = (int)( size * 10.0f + 0.5f ) + step;
+			if( tenths < 7 ) tenths = 7;
+			if( tenths > 18 ) tenths = 18;
+			char v[16];
+			snprintf( v, sizeof( v ), "%d.%d", tenths / 10, tenths % 10 );
+			EngFuncs::CvarSetString( "ui_console_fontsize", v );
 		}
+
+		bx -= 64 + 12;
+		bool send = DButton( 10, bx, by, 64, bh, "Send", true );
+
+		// input line: no box, the sign shows where it is
+		DText( m_fBold.GetPx( g_pcScheme.font, U( 12.5f ), true ), X( lx ), Y( by ), U( 12 ), U( bh ), ">", C_AMBER(), QM_LEFT );
+		{
+			pcScheme_t keep = g_pcScheme;
+			g_pcScheme.bgDark = g_pcScheme.borderLight = g_pcScheme.borderDark = PackRGBA( 0, 0, 0, 0 );
+			Field( 0, lx + 10, by, bx - lx - 20, bh );
+			g_pcScheme = keep;
+		}
+		if( !fields[0].GetBuffer()[0] )
+			PC_Text( Font(), X( lx + 16 ), Y( by ), U( bx - lx - 26 ), U( bh ), "Type a command...", C_DARKTXT(), QM_LEFT );
+
+		if( send )
+			Submit();
 	}
 }
 
@@ -1585,9 +1539,7 @@ static void PCConsole_Precache( void )
 		EngFuncs::Cmd_AddCommand( "ui_console_clear", PCConsole_Clear );
 	}
 	Con_RegisterCvar( "ui_console_native", "0" );
-	Con_RegisterCvar( "ui_console_w", "540" );
-	Con_RegisterCvar( "ui_console_h", "340" );
-	Con_RegisterCvar( "ui_console_time", "1" );
+	Con_RegisterCvar( "ui_console_drop", "0.55" );
 	Con_RegisterCvar( "ui_console_colors", "1" );
 	Con_RegisterCvar( "ui_console_scroll", "1" );
 	Con_RegisterCvar( "ui_console_fontsize", "1.0" );

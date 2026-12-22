@@ -30,8 +30,23 @@ void CPCWindowField::Place( const Point &off, int x, int y, int w, int h, HFont 
 	size.h = h;
 	font = f;
 	charSize = g_FontMgr->GetFontTall( f );
-	szBackground = PC_ClearPic();
+	if( bNoBack ) szBackground = 0;
+	else szBackground = PC_ClearPic();
 	px = x; py = y; pw = w; ph = h;
+}
+
+void CPCWindowField::Draw( void )
+{
+	if( !bNoBack )
+	{
+		CMenuField::Draw();
+		return;
+	}
+	const unsigned int bg = uiInputBgColor, fg = uiInputFgColor;
+	uiInputBgColor = uiInputFgColor = PackRGBA( 0, 0, 0, 0 );
+	CMenuField::Draw();
+	uiInputBgColor = bg;
+	uiInputFgColor = fg;
 }
 
 void CPCWindowPanel::VidInit( void )
@@ -693,6 +708,25 @@ void CPCWindow::DrawAll( void )
 
 	for( int i = 0; i < m_iNumFields; i++ )
 		m_bFieldUsed[i] = false; // DrawContents marks the used ones
+
+	// [cs16-touchmenu] full screen part under the window (touch button editor)
+	DrawBehind();
+	if( HideWindow( ))
+	{
+		for( int i = 0; i < m_iNumFields; i++ )
+			if( fields[i].IsVisible( )) fields[i].SetVisibility( false );
+		return;
+	}
+
+	// [cs16-console] window with its own frame: no title bar, close button and drag
+	if( DrawFrame( ))
+	{
+		DrawContents();
+		for( int i = 0; i < m_iNumFields; i++ )
+			if( fields[i].IsVisible() != m_bFieldUsed[i] )
+				fields[i].SetVisibility( m_bFieldUsed[i] );
+		return;
+	}
 
 	PC_Window( wx, wy, ww, wh, m_szTitle, TitleFont(), U( 26 ));
 

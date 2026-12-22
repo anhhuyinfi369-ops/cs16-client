@@ -34,7 +34,10 @@ class CPCWindow;
 class CPCWindowField : public CMenuField
 {
 public:
+	CPCWindowField() : bNoBack( false ), px( -1 ), py( 0 ), pw( 0 ), ph( 0 ) {}
+	void Draw( void ) override;
 	void Place( const Point &windowOffset, int x, int y, int w, int h, HFont f );
+	bool bNoBack;       // [cs16-console] nothing is drawn behind the text (the clear picture is black on some renderers)
 	int px, py, pw, ph; // last placement (screen)
 };
 
@@ -112,6 +115,9 @@ public:
 
 	// --- for subclasses -----------------------------------------------------
 	virtual void DrawContents( void ) = 0;
+	virtual void DrawBehind( void ) {}               // [cs16-touchmenu] full screen, under the window
+	virtual bool HideWindow( void ) { return false; } // true: only DrawBehind is drawn this frame
+	virtual bool DrawFrame( void ) { return false; }  // [cs16-console] true: the window drew its own frame (no title bar, close button, drag)
 	virtual void DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected ) {}
 	virtual void OnMessage( int id, int button ) {}  // button 0 / 1, -1 = closed
 	virtual void OnClose( void ) { Hide(); }
@@ -130,7 +136,7 @@ protected:
 	void _Init( void ) override;
 	void _VidInit( void ) override;
 	virtual void InitWindow( void ) {} // add fields here (m_iNumFields, LinkCvar...)
-	void Layout( void );
+	virtual void Layout( void ); // k and the window rectangle, called every frame
 
 	const char *m_szTitle;
 	float m_dw, m_dh;

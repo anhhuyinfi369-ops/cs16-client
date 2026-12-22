@@ -20,6 +20,9 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 
+void PC_DrawCrosshairPreview( int x, int y, int w, int h, int background ); // PCCrosshair.cpp
+void UI_TouchEditor_Menu( void ); // PCTouchEditor.cpp
+void UI_TouchLayouts_Menu( void );
 void UI_ClassicOptions_Menu( void ); // old page (renamed in Configuration.cpp by the patch)
 
 enum
@@ -37,14 +40,11 @@ enum
 
 static const char *s_tabNames[TAB_COUNT] = { "Multiplayer", "Customize", "Keyboard", "Mouse", "Touch", "Audio", "Video", "Voice" };
 
-static const char *s_xhSizeL[] = { "Auto size", "Small", "Medium", "Large" };
-static const char *s_xhSizeV[] = { "auto", "small", "medium", "large" };
-static const char *s_xhColorL[] = { "Green", "Red", "Blue", "Yellow", "Light blue" };
-static const char *s_xhColorV[] = { "50 250 50", "250 50 50", "50 50 250", "250 250 50", "50 250 250" };
 static const char *s_fpsL[] = { "30", "60", "72", "90", "100", "120", "144", "200", "300", "500" };
 static const char *s_fpsV[] = { "30", "60", "72", "90", "100", "120", "144", "200", "300", "500" };
 
 #define MSG_DEFAULT_KEYS 1
+#define MSG_RESET_TOUCH  2
 
 #define PCO_MAX_RENDERERS 8
 #define PCO_MAX_LOGOS 64
@@ -82,6 +82,7 @@ public:
 	}
 
 	void Show() override;
+	void ShowTouch( void ) { Show(); m_iTab = TAB_TOUCH; }
 	void DrawContents( void ) override;
 	void DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected ) override;
 	void OnMessage( int id, int button ) override;
@@ -103,13 +104,13 @@ private:
 	void TabKeyboard( void );
 	void TabMouse( void );
 	void TabTouch( void );
+	void ResetTouch( void );
 	void TabAudio( void );
 	void TabVideo( void );
 	void TabVoice( void );
 
 	void UnbindCommand( const char *command );
 	void ResetKeys( void );
-	void DrawCrosshairPreview( int x, int y, int w, int h );
 
 	int m_iTab;
 
@@ -362,37 +363,11 @@ void CMenuPCOptions::DrawContents( void )
 }
 
 // ---------------------------------------------------------------------------
-void CMenuPCOptions::DrawCrosshairPreview( int x, int y, int w, int h )
-{
-	const pcScheme_t &s = g_pcScheme;
-	PC_Box( x, y, w, h, s.bgDark, true );
-
-	int c[3] = { 50, 250, 50 };
-	sscanf( EngFuncs::GetCvarString( "cl_crosshair_color" ), "%d %d %d", &c[0], &c[1], &c[2] );
-	bool trans = EngFuncs::GetCvarFloat( "cl_crosshair_translucent" ) != 0.0f;
-	const char *size = EngFuncs::GetCvarString( "cl_crosshair_size" );
-	float sc = 1.0f;
-	if( !stricmp( size, "small" )) sc = 0.7f;
-	else if( !stricmp( size, "large" )) sc = 1.4f;
-
-	unsigned int col = PackRGBA( c[0], c[1], c[2], trans ? 160 : 255 );
-	int cx = x + w / 2, cy = y + h / 2;
-	int len = U( 10 * sc ), gap = U( 5 * sc ), th = U( 1.5f ) < 1 ? 1 : U( 1.5f );
-	UI_FillRect( cx - th / 2, cy - gap - len, th, len, col );
-	UI_FillRect( cx - th / 2, cy + gap, th, len, col );
-	UI_FillRect( cx - gap - len, cy - th / 2, len, th, col );
-	UI_FillRect( cx + gap, cy - th / 2, len, th, col );
-}
-
 void CMenuPCOptions::TabMultiplayer( void )
 {
 	Label( 28, 72, "Crosshair appearance" );
-	DrawCrosshairPreview( X( 28 ), Y( 90 ), U( 150 ), U( 96 ));
-	DropCvar( 10, 190, 90, 120, NULL, s_xhSizeL, s_xhSizeV, 4, "cl_crosshair_size" );
-	DropCvar( 11, 190, 122, 120, NULL, s_xhColorL, s_xhColorV, 5, "cl_crosshair_color" );
-	CheckCvar( 12, 190, 158, "Translucent", "cl_crosshair_translucent" );
-
-	if( Button( 14, 28, 210, 150, 24, "Crosshair..." )) UI_Crosshair_Menu();
+	PC_DrawCrosshairPreview( X( 28 ), Y( 90 ), U( 210 ), U( 150 ), 0 );
+	if( Button( 14, 28, 252, 210, 28, "Customize crosshair..." )) UI_Crosshair_Menu();
 
 	Label( 360, 72, "Game" );
 	CheckCvar( 20, 360, 94, "Auto-switch to new weapon", "_cl_autowepswitch" );
@@ -619,6 +594,8 @@ void CMenuPCOptions::OnMessage( int id, int button )
 {
 	if( id == MSG_DEFAULT_KEYS && button == 0 )
 		ResetKeys();
+	else if( id == MSG_RESET_TOUCH && button == 0 )
+		ResetTouch();
 }
 
 // ---------------------------------------------------------------------------
@@ -654,13 +631,35 @@ void CMenuPCOptions::TabTouch( void )
 	CheckCvar( 54, 28, 172, "Show grid in editor", "touch_grid_enable" );
 
 	SliderCvar( 55, 360, 92, 300, "Look X", "touch_yaw", 50, 500, 5, 0 );
-	SliderCvar( 56, 360, 148, 300, "Look Y", "touch_pitch", 50, 500, 5, 0 );
-	SliderCvar( 57, 360, 204, 300, "Side zone", "touch_sidezone", 0.02f, 1.0f, 0.02f, 2 );
-	SliderCvar( 58, 360, 260, 300, "Forward zone", "touch_forwardzone", 0.02f, 1.0f, 0.02f, 2 );
+	SliderCvar( 56, 360, 146, 300, "Look Y", "touch_pitch", 50, 500, 5, 0 );
+	SliderCvar( 57, 360, 200, 300, "Side zone", "touch_sidezone", 0.02f, 1.0f, 0.02f, 2 );
+	SliderCvar( 58, 360, 254, 300, "Forward zone", "touch_forwardzone", 0.02f, 1.0f, 0.02f, 2 );
 
-	if( Button( 59, 28, 220, 150, 24, "Edit layout..." )) UI_TouchEdit_Menu();
-	if( Button( 60, 28, 252, 150, 24, "Touch buttons..." )) UI_TouchButtons_Menu();
-	if( Button( 61, 28, 284, 150, 24, "Profiles..." )) UI_TouchOptions_Menu();
+	if( Button( 59, 28, 208, 230, 30, "Customize touch buttons..." )) UI_TouchEditor_Menu();
+	if( Button( 62, 28, 246, 230, 30, "Choose a touch layout..." )) UI_TouchLayouts_Menu();
+	if( Button( 61, 28, 284, 230, 30, "Gyroscope..." )) UI_MobileGyro_Menu();
+	SliderCvar( 63, 28, 348, 230, "Grid lines", "touch_grid_count", 25, 100, 5, 0 );
+	if( Button( 60, 28, 404, 230, 26, "Reset sensitivity" ))
+		Message( MSG_RESET_TOUCH, "Options", "Reset sensitivity options?", "OK", "Cancel" );
+
+	// look acceleration
+	SliderCvar( 64, 360, 308, 300, "Power factor", "touch_pow_factor", 1.0f, 1.7f, 0.05f, 2 );
+	SliderCvar( 65, 360, 362, 300, "Power multiplier", "touch_pow_mult", 100, 1000, 10, 0 );
+	SliderCvar( 66, 360, 416, 300, "Exponent", "touch_exp_mult", 0, 100, 1, 0 );
+}
+
+void CMenuPCOptions::ResetTouch( void )
+{
+	SetCvarValue( "touch_pitch", 90 );
+	SetCvarValue( "touch_yaw", 120 );
+	SetCvarString( "touch_forwardzone", "0.06" );
+	SetCvarString( "touch_sidezone", "0.06" );
+	SetCvarValue( "touch_grid_enable", 1 );
+	SetCvarValue( "touch_grid_count", 50 );
+	SetCvarValue( "touch_nonlinear_look", 0 );
+	SetCvarString( "touch_pow_factor", "1.3" );
+	SetCvarValue( "touch_pow_mult", 400 );
+	SetCvarValue( "touch_exp_mult", 0 );
 }
 
 void CMenuPCOptions::TabAudio( void )
@@ -737,4 +736,11 @@ void UI_Options_Menu( void )
 		s_pPCOptions->Show();
 	else
 		UI_ClassicOptions_Menu();
+}
+
+// Touch tab, also from the old menu pages
+void UI_PCOptions_Touch( void )
+{
+	if( s_pPCOptions )
+		s_pPCOptions->ShowTouch();
 }
