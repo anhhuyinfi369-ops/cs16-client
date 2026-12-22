@@ -323,6 +323,8 @@ CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServe
 	m_iDragX = m_iDragY = m_iDragStartX = m_iDragStartY = m_iDragCurX = m_iDragCurY = 0;
 }
 
+void UI_PCLoading_StartMap( const char *cmd ); // ConnectionProgress.cpp (patch_mainui.py)
+
 // the engine puts the default back when an existing cvar is registered again,
 // so keep the value that is already there (from config.cfg)
 static void PCSV_RegisterKeep( const char *name, const char *def )
@@ -337,6 +339,27 @@ static void PCSV_RegisterKeep( const char *name, const char *def )
 	else EngFuncs::CvarRegister( name, def, FCVAR_ARCHIVE );
 }
 
+// The engine does not save "hostname" to config.cfg, so the name typed here is kept
+// in an archived cvar of the menu. Quotes, backslashes and line breaks would break a cfg line.
+static void PCSV_SaveHostName( const char *name )
+{
+	char clean[64];
+	int n = 0;
+	for( ; name && *name && n < (int)sizeof( clean ) - 1; name++ )
+	{
+		if( *name == '"' || *name == '\\' || (byte)*name < ' ' )
+			continue;
+		clean[n++] = *name;
+	}
+	clean[n] = 0;
+	EngFuncs::CvarSetString( "pcsv_hostname", clean );
+}
+
+static void PCSV_HostNameChanged( CMenuBaseItem *pSelf, void * )
+{
+	PCSV_SaveHostName( ((CMenuField *)pSelf)->GetBuffer( ));
+}
+
 static void PCSV_RegisterCvars( void )
 {
 	pcsvOpt_t *lists[5] = { s_optServer, s_optGame, s_optBots, s_optPlayer, s_optMode };
@@ -345,6 +368,7 @@ static void PCSV_RegisterCvars( void )
 		for( int i = 0; i < counts[l]; i++ )
 			PCSV_RegisterKeep( lists[l][i].cvar, lists[l][i].def );
 	PCSV_RegisterKeep( "pcsv_map", "" );
+	PCSV_RegisterKeep( "pcsv_hostname", "" );
 	PCSV_RegisterKeep( "pcsv_join_team", "1" );  // [nametags]
 	PCSV_RegisterKeep( "pcsv_join_class", "0" );
 	{
@@ -369,6 +393,7 @@ void CMenuPCCreateServer::_Init( void )
 	hostName.iMaxLength = 28;
 	hostName.eTextAlignment = QM_LEFT;
 	hostName.LinkCvar( "hostname" );
+	hostName.onChanged = PCSV_HostNameChanged; // saved while typing, also when no map is started
 
 	password.szName = "";
 	password.iMaxLength = 16;
@@ -501,6 +526,9 @@ void CMenuPCCreateServer::Show( void )
 		EngFuncs::CvarSetValue( "pcsv_gm_weapons", 1.0f );
 
 	hostName.UpdateCvar( true );
+	const char *savedName = EngFuncs::GetCvarString( "pcsv_hostname" );
+	if( savedName && savedName[0] )
+		hostName.SetBuffer( savedName );
 	password.UpdateCvar( true );
 
 	BaseClass::Show();
@@ -1484,6 +1512,7 @@ void CMenuPCCreateServer::Start( void )
 
 	// engine cvars
 	hostName.WriteCvar();
+	PCSV_SaveHostName( hostName.GetBuffer( ));
 	password.WriteCvar();
 	UI_SetScriptCvar( "hostname", hostName.GetBuffer() );
 	UI_SetScriptCvar( "maxplayers", EngFuncs::GetCvarString( "pcsv_maxplayers" ));
@@ -1511,6 +1540,10 @@ void CMenuPCCreateServer::Start( void )
 	}
 	// [gamemodes] game mode + bot type (written last, they win over the lines above)
 	len = PCSV_WriteModeCfg( cfg, len, sizeof( cfg ));
+	// listenserver.cfg (executed below) may have its own hostname: the name typed here wins
+	const char *savedName = EngFuncs::GetCvarString( "pcsv_hostname" );
+	if( savedName && savedName[0] && len < (int)sizeof( cfg ) - 128 )
+		len += snprintf( cfg + len, sizeof( cfg ) - len, "hostname \"%s\"\n", savedName );
 	EngFuncs::COM_SaveFile( "pcmenu_server.cfg", cfg, len );
 
 	// [nametags] the client joins the chosen team / character at once (nametags.cpp)
@@ -1531,8 +1564,9 @@ void CMenuPCCreateServer::Start( void )
 
 	char cmd2[256];
 	Com_EscapeCommand( cmd2, mapName, sizeof( cmd2 ));
-	snprintf( cmd, sizeof( cmd ), "disconnect;menu_connectionprogress localserver;wait;wait;wait;maxplayers %i;latch;map %s;exec pcmenu_server.cfg\n", players, cmd2 );
-	EngFuncs::ClientCmd( false, cmd );
+	snprintf( cmd, sizeof( cmd ), "maxplayers %i;latch;map %s;exec pcmenu_server.cfg\n", players, cmd2 );
+	EngFuncs::ClientCmd( false, "disconnect;menu_connectionprogress localserver\n" );
+	UI_PCLoading_StartMap( cmd ); // runs once the loading window is on screen
 }
 
 // ---------------------------------------------------------------------------
