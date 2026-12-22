@@ -1,9 +1,10 @@
-# Builds for Android arm64, with the patches:
-#   libmenu_android_arm64.so   (menu, mainui_patch)
-#   libclient_android_arm64.so (client)
-#   libcs_android_arm64.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, AMXX crash fix)
-# Runs on every push; can also be started by hand: Actions tab -> "Build libmenu + libclient + libcs arm64" -> Run workflow.
-name: Build libmenu + libclient + libcs arm64
+# Builds for Android arm64-v8a (64-bit) and armeabi-v7a (32-bit), with the patches:
+#   libmenu_android_{arm64,armv7l}.so   (menu, mainui_patch)
+#   libclient_android_{arm64,armv7l}.so (client)
+#   libcs_android_{arm64,armv7l}.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, AMXX crash fix)
+# Each ABI is a separate job and a separate artifact.
+# Start it by hand: Actions tab -> "Build libmenu + libclient + libcs (arm64 + armv7)" -> Run workflow.
+name: Build libmenu + libclient + libcs (arm64 + armv7)
 on:
   workflow_dispatch:
 
@@ -13,8 +14,17 @@ concurrency:
 
 jobs:
   build:
-    name: libmenu + libclient + libcs arm64
+    name: libmenu + libclient + libcs ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    strategy:
+      # one ABI failing does not stop the other one
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            suffix: android_arm64
+          - abi: armeabi-v7a
+            suffix: android_armv7l
     steps:
       - name: Checkout sources
         uses: actions/checkout@v5
@@ -35,9 +45,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
-          key: menu-client-ccache-${{ github.sha }}
+          key: menu-client-ccache-${{ matrix.abi }}-${{ github.sha }}
           restore-keys: |
-            menu-client-ccache-
+            menu-client-ccache-${{ matrix.abi }}-
 
       - name: Install ccache
         run: sudo apt-get update && sudo apt-get install -y ccache
@@ -138,7 +148,7 @@ jobs:
           echo "Using NDK: $NDK"
           cmake -S . -B build-android \
             -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_ABI=${{ matrix.abi }} \
             -DANDROID_PLATFORM=android-21 \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
@@ -157,12 +167,17 @@ jobs:
           find build-android -name 'libmenu*.so' -exec cp {} out/ \;
           find build-android -name 'libcs*.so' -exec cp {} out/ \;
           ls -l out
-          # fail if one of them is missing
-          ls out/libclient*.so out/libmenu*.so out/libcs*.so > /dev/null
+          # fail if one of them is missing or was built for another ABI
+          for lib in client menu cs; do
+            f=out/lib${lib}_${{ matrix.suffix }}.so
+            if [ ! -f "$f" ]; then
+              echo "::error::$f is missing"
+              exit 1
+            fi
+          done
 
       - name: Upload libraries
         uses: actions/upload-artifact@v7
         with:
-          name: libmenu-libclient-libcs-android-arm64
+          name: libmenu-libclient-libcs-${{ matrix.abi }}
           path: out/*.so
-          
