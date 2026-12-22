@@ -35,6 +35,30 @@ void CPCWindowField::Place( const Point &off, int x, int y, int w, int h, HFont 
 	px = x; py = y; pw = w; ph = h;
 }
 
+// The menu opens the on-screen keyboard only when a field gets the focus. When the
+// player closed the keyboard the field still has the focus and the engine still thinks
+// that it is open, so another tap did nothing. Setting the text makes the engine show
+// it again (older engines don't have this call: text input goes off and on there)
+void CPCWindowField::ShowKeyboard( void )
+{
+	EngFuncs::SetTextInputRect( m_scPos.x, m_scPos.y, m_scSize.w, m_scSize.h );
+	if( EngFuncs::textfuncs.pfnSetTextInputBuffer )
+		EngFuncs::SetTextInputBuffer( GetBuffer( ));
+	else
+		UI_EnableTextInput( false );
+	UI_EnableTextInput( true );
+}
+
+bool CPCWindowField::KeyUp( int key )
+{
+	if( key == K_MOUSE1 && !( iFlags & ( QMF_GRAYED | QMF_INACTIVE )) && UI_CursorInRect( m_scPos, m_scSize ))
+	{
+		ShowKeyboard();
+		return true;
+	}
+	return CMenuField::KeyUp( key );
+}
+
 void CPCWindowField::Draw( void )
 {
 	if( !bNoBack )

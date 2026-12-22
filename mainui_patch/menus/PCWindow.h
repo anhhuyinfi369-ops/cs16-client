@@ -36,6 +36,8 @@ class CPCWindowField : public CMenuField
 public:
 	CPCWindowField() : bNoBack( false ), px( -1 ), py( 0 ), pw( 0 ), ph( 0 ) {}
 	void Draw( void ) override;
+	bool KeyUp( int key ) override; // a tap always opens the on-screen keyboard
+	void ShowKeyboard( void );
 	void Place( const Point &windowOffset, int x, int y, int w, int h, HFont f );
 	bool bNoBack;       // [cs16-console] nothing is drawn behind the text (the clear picture is black on some renderers)
 	int px, py, pw, ph; // last placement (screen)
