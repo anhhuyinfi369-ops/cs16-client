@@ -35,6 +35,19 @@ void CPCWindowField::Place( const Point &off, int x, int y, int w, int h, HFont 
 	px = x; py = y; pw = w; ph = h;
 }
 
+// The place is known in screen pixels. The menu counts it from the left side of the safe
+// area, so a field that starts left of it (phones with a camera hole) got a negative
+// position, and that means "from the right side" there: the field went off the screen
+void CPCWindowField::VidInit( void )
+{
+	CMenuField::VidInit();
+	if( px != -1 )
+	{
+		m_scPos.x = px;
+		m_scPos.y = py;
+	}
+}
+
 // The menu opens the on-screen keyboard only when a field gets the focus. When the
 // player closed the keyboard the field still has the focus and the engine still thinks
 // that it is open, so another tap did nothing. Setting the text makes the engine show

@@ -35,6 +35,7 @@ class CPCWindowField : public CMenuField
 {
 public:
 	CPCWindowField() : bNoBack( false ), px( -1 ), py( 0 ), pw( 0 ), ph( 0 ) {}
+	void VidInit( void ) override;
 	void Draw( void ) override;
 	bool KeyUp( int key ) override; // a tap always opens the on-screen keyboard
 	void ShowKeyboard( void );
