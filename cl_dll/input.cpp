@@ -370,8 +370,13 @@ HUD_Key_Event
 Return 1 to allow engine to process the key, otherwise, act on it as needed
 ============
 */
+bool Studio_Key( int key, int down ); // [cs16-studio] studio_build.cpp
+
 int DLLEXPORT HUD_Key_Event( int down, int keynum, const char *pszCurrentBinding )
 {
+	if( Studio_Key( keynum, down ))
+		return 0; // [cs16-studio] used by the map builder
+
 	if( g_pMenu )
 		g_pMenu->Key( keynum, down );
 

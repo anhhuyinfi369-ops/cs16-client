@@ -37,6 +37,7 @@ extern engine_studio_api_t IEngineStudio;
 #include <stdlib.h>
 
 extern render_api_t gRenderAPI;
+bool Studio_View(struct ref_params_s *pp); // [cs16-studio] studio_build.cpp
 void V_CalcRefdef_Base(struct ref_params_s *pparams); // view.cpp: the original V_CalcRefdef, renamed
 
 // ---- GL ---------------------------------------------------------------------------------------
@@ -565,6 +566,9 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 		s_selfOn = false;
 
 		V_CalcRefdef_Base(pp);
+
+		if (Studio_View(pp))
+			return; // [cs16-studio] map builder: its own camera
 
 		if (pp->nextView || pp->onlyClientDraw || g_iUser1 || pp->intermission)
 			return; // spectator picture-in-picture, overview...

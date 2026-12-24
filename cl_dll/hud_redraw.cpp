@@ -87,6 +87,8 @@ void AimAssist_Draw( void );       // [aimassist] vong hut (aim_assist.cpp)
 void IronSight_Draw( void );       // [ironsight] bang chinh ngam (iron_sight.cpp)
 void RespawnHud_Draw( float flTime ); // [respawn] thanh dem hoi sinh (respawn_hud.cpp)
 
+bool Studio_Active( void );        // [cs16-studio] map builder (studio_build.cpp)
+
 int CHud :: Redraw( float flTime, int intermission )
 {
 	m_fOldTime = m_flTime;	// save time of previous redraw
@@ -108,6 +110,9 @@ int CHud :: Redraw( float flTime, int intermission )
 	}
 
 	m_iIntermission = intermission;
+
+	if( Studio_Active( ))
+		return 1; // [cs16-studio] no HUD, the map builder draws its own buttons
 
 	UpdateDefaultHUDColor();
 

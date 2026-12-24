@@ -273,9 +273,13 @@ void CHudMenu::UserCmd_OldStyleMenuClose()
 // it's really good only for touchscreen
 
 bool CL_AutoJoinMenu( int menuType ); // [nametags] nametags.cpp
+bool Studio_Active( void ); // [cs16-studio] studio_build.cpp
 
 void CHudMenu::ShowVGUIMenu( int menuType )
 {
+	if( Studio_Active( ))
+		return; // [cs16-studio] no team menu while a map is being built
+
 	// [nametags] Create Server "Player" tab: join the chosen team / character without the menus
 	if( CL_AutoJoinMenu( menuType ))
 		return;

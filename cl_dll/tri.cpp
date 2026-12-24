@@ -25,6 +25,7 @@ void Portal_DrawScreen(void); // PORTAL (portal_skill.cpp): screen effects of th
 bool Portal2_InPass(void);     // PORTAL2 (portal2.cpp): wall portals
 void Portal2_EndPass(void);
 void Portal2_DrawGates(void);
+void Studio_DrawBlocks( bool blend ); // [cs16-studio] studio_build.cpp: blocks of the map builder
 
 FogParameters g_FogParameters;
 
@@ -72,6 +73,8 @@ void DLLEXPORT HUD_DrawNormalTriangles( void )
 	Ragdoll_FrameEnd();
 
 	Portal2_DrawGates(); // PORTAL2
+
+	Studio_DrawBlocks( false ); // [cs16-studio]
 }
 
 /*
@@ -100,6 +103,8 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 	}
 
 	HL2Flashlight_DrawTransparent();
+
+	Studio_DrawBlocks( true ); // [cs16-studio]
 
 	Portal_DrawScreen(); // PORTAL
 }
