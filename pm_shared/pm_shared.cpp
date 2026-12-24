@@ -176,6 +176,10 @@ char PM_FindTextureType(char *name)
 #if 0 // Velaron: TODO commented out until the issue is resolved
 	assert(pm_shared_initialized);
 #endif
+	// [cs16-studio] blocks of the map builder: the surface is in the name (stu_W_plank = wood)
+	if (!strnicmp(name, "stu_", 4) && name[4])
+		return toupper((unsigned char)name[4]);
+
 	left = 0;
 	right = pm_gcTextures - 1;
 
