@@ -305,7 +305,8 @@ else:
 #         - fonts: "pc_<name>" means gfx/fonts/<name>.ttf
 PCM = '[cs16-pcmenu]'
 pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp', 'PCWindow.h', 'PCWindow.cpp',
-             'PCConsole.cpp']  # [cs16-console] console window (ui_console)
+             'PCConsole.cpp',  # [cs16-console] console window (ui_console)
+             'PCStudio.h', 'PCStudio.cpp', 'PCStudioBuild.cpp', 'PCStudioMap.h', 'PCStudioMap.cpp']  # [cs16-studio] map builder (ui_studio)
 pcm_ok = all(os.path.exists(os.path.join(here, 'menus', f)) for f in pcm_files)
 
 main_path = os.path.join(root, 'menus', 'Main.cpp')
@@ -1266,3 +1267,21 @@ else:
     for src in (xh_src, te_src):
         shutil.copyfile(src, os.path.join(root, 'menus', os.path.basename(src)))
         print('copied: menus/' + os.path.basename(src))
+
+# ---- 12. [cs16-studio] map builder: its build screen is drawn from UI_UpdateMenu, over the game
+if pcm_ok:
+    bpath = os.path.join(root, 'BaseMenu.cpp')
+    s = read(bpath)
+    if 'UI_PCStudio_Frame' in s:
+        print('already patched: BaseMenu.cpp (map builder)')
+    else:
+        m = re.search(r'void\s+UI_UpdateMenu\s*\([^)]*\)\s*\{', s)
+        k = s.find('uiStatic.realTime = flTime * 1000;', m.end()) if m else -1
+        if k < 0:
+            print('WARNING: UI_UpdateMenu not found, the map builder has no buttons')
+        else:
+            k = s.find('\n', k)
+            s = s[:k] + '\n\tUI_PCStudio_Frame(); // [cs16-studio]' + s[k:]
+            s = s[:m.start()] + 'void UI_PCStudio_Frame( void ); // [cs16-studio]\n' + s[m.start():]
+            write(bpath, s)
+            print('patched (map builder): BaseMenu.cpp')
