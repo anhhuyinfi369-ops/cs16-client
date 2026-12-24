@@ -730,6 +730,22 @@ ZH = {
 "Place = first corner, second corner, then paste. Break = start again": "放置 = 选两个角，然后粘贴。破坏 = 重新选择",
 "Place = take the block under the crosshair": "放置 = 拾取准星处的方块",
 "Copied. Place = paste here": "已复制。点击粘贴放到其他位置",
+# [cs16-studio] map builder
+"Whole block": "整块",
+"Stairs": "楼梯",
+"Slope": "斜坡",
+"Gentle slope": "缓坡",
+"Half block": "半块",
+"Turn": "旋转",
+"Block size": "方块大小",
+"Small (fits the players)": "小（适合角色）",
+"Large (first version)": "大（初版大小）",
+"Stairs and slopes": "楼梯、斜坡",
+"Low corner, then high corner: builds the whole stairs or ramp": "先选低角，再选高角：自动建成整段楼梯或坡道",
+"This block has no stairs or slopes, choose another one": "此方块没有楼梯和斜坡，请换一种",
+"Two blocks long: place the second one behind the first": "缓坡长两格：把第二块放在第一块后面",
+"It goes up in the direction you look. Turn = another direction": "沿视线方向向上。点击旋转可改变方向",
+"Small blocks: doors and halls must be 3 blocks high": "小方块：门和通道需要 3 格高",
 }
 
 # Advanced Settings window (key = English text)
