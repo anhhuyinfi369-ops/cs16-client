@@ -232,8 +232,138 @@ static const struct { const char *name; uint8_t top, side, bottom; } s_blocks[ST
 };
 static const char *const s_devName[] = { "CT spawn", "T spawn", "Bomb site A", "Bomb site B", "Buy zone", "Ladder block" };
 
+// ---------------------------------------------------------------------------
+// stairs, slopes, half blocks
+// ---------------------------------------------------------------------------
+// written in the map files: never change the order
+static const uint8_t s_shapeMat[STU_SHAPE_MATS] =
+{
+	STU_GRASS, STU_DIRT, STU_STONE, STU_BRICK, STU_PLANK, STU_METAL, STU_SANDSTONE, STU_SAND, STU_CONCRETE, STU_GRAYBRICK, STU_SNOW
+};
+static const int s_dirX[4] = { 1, 0, -1, 0 }, s_dirY[4] = { 0, 1, 0, -1 };
+
+int Studio_ShapeMaterial( int b )
+{
+	return Studio_IsShape( b ) ? s_shapeMat[( b - STU_SHAPE_FIRST ) / STU_VARIANTS] : b;
+}
+
+int Studio_MakeShape( int block, int kind, int dir )
+{
+	block = Studio_ShapeMaterial( block );
+	for( int i = 0; i < STU_SHAPE_MATS; i++ )
+		if( s_shapeMat[i] == block ) return STU_SHAPE_FIRST + i * STU_VARIANTS + kind * 4 + ( kind == STU_HALF ? 0 : ( dir & 3 ));
+	return 0;
+}
+
+int Studio_ShapePieces( int b, studioPiece_t out[4] )
+{
+	if( !Studio_IsShape( b )) return 0;
+	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b ), a = dir & 1;
+	const bool back = dir >= 2; // goes up to the negative side
+	memset( out, 0, sizeof( studioPiece_t ) * 4 );
+	for( int i = 0; i < 4; i++ ) for( int k = 0; k < 3; k++ ) out[i].hi[k] = 4;
+	if( kind == STU_HALF ) { out[0].hi[2] = 2; return 1; }
+	if( kind == STU_STAIRS )
+	{
+		for( int i = 0; i < 4; i++ ) // columns
+		{
+			out[i].lo[a] = back ? 3 - i : i;
+			out[i].hi[a] = out[i].lo[a] + 1;
+			out[i].hi[2] = i + 1;
+		}
+		return 4;
+	}
+	// 1:1 slope, or 1:2 in two halves
+	const int m = kind == STU_SLOPE ? 1 : 2;
+	out[0].n[a] = back ? 1 : -1;
+	out[0].n[2] = m;
+	out[0].d = ( back ? 4 : 0 ) + ( kind == STU_SLOPE_HIGH ? 4 : 0 );
+	if( kind == STU_SLOPE_LOW ) out[0].hi[2] = 2;
+	return 1;
+}
+
+float Studio_ShapeTop( int b, float x0, float y0, float x1, float y1 )
+{
+	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
+	if( kind == STU_HALF ) return 0.5f;
+	float t = dir == 0 ? x1 : ( dir == 1 ? y1 : ( dir == 2 ? 1.0f - x0 : 1.0f - y0 ));
+	t = Clamp( t, 0.0f, 1.0f );
+	if( kind == STU_STAIRS ) return Clamp( (int)ceilf( t * 4.0f - 0.001f ), 1, 4 ) * 0.25f;
+	return kind == STU_SLOPE ? t : ( kind == STU_SLOPE_LOW ? t * 0.5f : 0.5f + t * 0.5f );
+}
+
+int Studio_ShapeQuads( int b, studioQuad_t out[20] )
+{
+	studioPiece_t pc[4];
+	const int num = Studio_ShapePieces( b, pc ), kind = Studio_ShapeKind( b ), a = Studio_ShapeDir( b ) & 1, o = 1 - a;
+	const bool back = Studio_ShapeDir( b ) >= 2 && kind != STU_HALF;
+	int n = 0;
+	for( int i = 0; i < num; i++ )
+	{
+		const studioPiece_t &p = pc[i];
+		// heights at the low and the high end of the piece
+		float hl = p.hi[2] * 0.25f, hh = hl;
+		if( p.n[2] ) hl = kind == STU_SLOPE_HIGH ? 0.5f : 0.0f;
+		const float lo = p.lo[a] * 0.25f, hi = p.hi[a] * 0.25f;
+		const float h0 = back ? hh : hl, h1 = back ? hl : hh; // at lo, at hi
+		for( int side = 0; side < 6; side++ )
+		{
+			studioQuad_t q;
+			memset( &q, 0, sizeof( q ));
+			const int ax = side / 2;
+			const bool neg = ( side & 1 ) != 0;
+			q.side = side;
+			q.n[ax] = neg ? -1.0f : 1.0f;
+			if( ax == 2 )
+			{
+				if( neg && i ) continue; // one bottom for all pieces
+				const float l = neg ? 0.0f : lo, h = neg ? 1.0f : hi;
+				for( int k = 0; k < 4; k++ )
+				{
+					const bool far_ = k == 1 || k == 2;
+					q.p[k][a] = far_ ? h : l; q.p[k][o] = k >= 2 ? 1.0f : 0.0f;
+					q.p[k][2] = neg ? 0.0f : ( far_ ? h1 : h0 );
+				}
+				q.border = neg || ( !p.n[2] && p.hi[2] == 4 );
+				if( !neg && p.n[2] )
+				{
+					const float l2 = sqrtf( 1.0f + (float)( p.n[2] * p.n[2] ));
+					q.side = 6;
+					for( int k = 0; k < 3; k++ ) q.n[k] = p.n[k] / l2;
+				}
+			}
+			else if( ax == a )
+			{
+				const float h = neg ? h0 : h1;
+				float z0 = 0.0f;
+				if( kind == STU_STAIRS )
+				{
+					if( neg == back ) { if( i < 3 ) continue; }  // the high end: one piece
+					else z0 = i * 0.25f;                         // the risers
+				}
+				if( h <= z0 ) continue;
+				for( int k = 0; k < 4; k++ ) { q.p[k][a] = neg ? lo : hi; q.p[k][o] = ( k == 1 || k == 2 ) ? 1.0f : 0.0f; q.p[k][2] = k >= 2 ? h : z0; }
+				q.border = neg ? p.lo[a] == 0 : p.hi[a] == 4;
+			}
+			else
+			{
+				for( int k = 0; k < 4; k++ )
+				{
+					const bool far_ = k == 1 || k == 2;
+					q.p[k][o] = neg ? 0.0f : 1.0f; q.p[k][a] = far_ ? hi : lo;
+					q.p[k][2] = k < 2 ? 0.0f : ( far_ ? h1 : h0 );
+				}
+				q.border = true;
+			}
+			out[n++] = q;
+		}
+	}
+	return n;
+}
+
 const char *Studio_BlockName( int b )
 {
+	b = Studio_ShapeMaterial( b );
 	if( Studio_IsDevice( b )) return s_devName[b - STU_DEV_CT];
 	return ( b >= 0 && b <= STU_LASTBLOCK ) ? s_blocks[b].name : "";
 }
@@ -241,6 +371,11 @@ const char *Studio_BlockName( int b )
 int Studio_BlockTexture( int b, int side )
 {
 	if( Studio_IsDevice( b )) return STUT_DEV_CT + ( b - STU_DEV_CT );
+	if( Studio_IsShape( b ))
+	{
+		b = Studio_ShapeMaterial( b );
+		if( b == STU_GRASS && side == 1 ) return STUT_DIRT; // the grass border fits only whole blocks
+	}
 	if( b < 0 || b > STU_LASTBLOCK ) return 0;
 	return side == 0 ? s_blocks[b].top : ( side == 1 ? s_blocks[b].side : s_blocks[b].bottom );
 }
@@ -283,8 +418,9 @@ static void Studio_Hills( CStudioMap &m, std::vector<int> &h, int top, int under
 	}
 }
 
-void CStudioMap::Create( int size, int ground, int skyType )
+void CStudioMap::Create( int size, int ground, int skyType, int blockUnit )
 {
+	unit = blockUnit == STU_LARGE ? STU_LARGE : STU_SMALL;
 	if( ground == STU_GROUND_FORT && size < 48 ) size = 48;
 	size = Clamp( size & ~1, 16, STU_MAXXY );
 	sx = sy = size;
@@ -357,11 +493,15 @@ void CStudioMap::Create( int size, int ground, int skyType )
 			FB( cx + 1, 32, 7, cx + 2, 33, 9, STU_AIR );
 		}
 		FB( 28, 24, 3, 35, 30, 7, STU_BRICK ); FB( 28, 24, 7, 35, 30, 8, STU_PLANK ); FB( 29, 25, 3, 34, 29, 7, STU_AIR );
-		FB( 31, 24, 3, 32, 25, 5, STU_AIR ); FB( 29, 24, 5, 30, 25, 6, STU_AIR ); FB( 33, 24, 5, 34, 25, 6, STU_AIR );
+		FB( 31, 24, 3, 32, 25, 6, STU_AIR ); FB( 29, 24, 5, 30, 25, 6, STU_AIR ); FB( 33, 24, 5, 34, 25, 6, STU_AIR );
 		FB( 31, 27, 6, 32, 28, 7, STU_LAMP );
 		FB( 14, 20, 3, 17, 22, 4, STU_CRATE ); FB( 14, 21, 4, 16, 22, 5, STU_CRATE ); FB( 20, 14, 3, 21, 15, 4, STU_CRATE );
 		FB( 33, 14, 3, 35, 19, 5, STU_METAL );
-		for( int i = 0; i < 4; i++ ) FB( 14 + i, 28, 3, 15 + i, 31, 4 + i, STU_CONCRETE );
+		for( int i = 0; i < 4; i++ ) 
+		{
+			FB( 14 + i, 28, 3, 15 + i, 31, 3 + i, STU_CONCRETE );
+			FB( 14 + i, 28, 3 + i, 15 + i, 31, 4 + i, Studio_MakeShape( STU_CONCRETE, STU_STAIRS, 0 ));
+		}
 		FB( 18, 28, 6, 24, 31, 7, STU_CONCRETE ); FB( 18, 30, 3, 19, 31, 6, STU_CONCRETE ); FB( 23, 30, 3, 24, 31, 6, STU_CONCRETE );
 		FB( 26, 33, 6, 27, 34, 7, STU_LAMP ); FB( 21, 33, 6, 22, 34, 7, STU_LAMP );
 		static const int trees[6][2] = { { 7, 38 }, { 40, 40 }, { 43, 24 }, { 5, 22 }, { 28, 43 }, { 16, 42 } };
@@ -386,8 +526,9 @@ void CStudioMap::Create( int size, int ground, int skyType )
 
 // ---------------------------------------------------------------------------
 // map file: "XSTU", version, sizes, sky, number of blocks, title, run-length coded cells
+// version 1: blocks of 40 units, no shapes; version 2: the block size is in the high byte of the sky
 // ---------------------------------------------------------------------------
-#define STU_FILE_VERSION 1
+#define STU_FILE_VERSION 2
 
 static void PutLE( bytes_t &b, uint32_t v, int n ) { for( int i = 0; i < n; i++ ) b.push_back( (uint8_t)( v >> ( i * 8 ))); }
 static uint32_t GetLE( const uint8_t *p, int n ) { uint32_t v = 0; for( int i = 0; i < n; i++ ) v |= (uint32_t)p[i] << ( i * 8 ); return v; }
@@ -397,7 +538,7 @@ void CStudioMap::Save( bytes_t &out ) const
 	out.clear();
 	out.push_back( 'X' ); out.push_back( 'S' ); out.push_back( 'T' ); out.push_back( 'U' );
 	PutLE( out, STU_FILE_VERSION, 4 );
-	PutLE( out, sx, 2 ); PutLE( out, sy, 2 ); PutLE( out, sz, 2 ); PutLE( out, sky, 2 );
+	PutLE( out, sx, 2 ); PutLE( out, sy, 2 ); PutLE( out, sz, 2 ); PutLE( out, sky | unit << 8, 2 );
 	PutLE( out, NumBlocks(), 4 );
 	std::string t = title.substr( 0, 63 );
 	PutLE( out, (uint32_t)t.size(), 4 );
@@ -414,7 +555,7 @@ void CStudioMap::Save( bytes_t &out ) const
 
 bool CStudioMap::PeekHeader( const uint8_t *d, int len, std::string &t, int &blocks, int &size )
 {
-	if( !d || len < 24 || memcmp( d, "XSTU", 4 ) || GetLE( d + 4, 4 ) != STU_FILE_VERSION )
+	if( !d || len < 24 || memcmp( d, "XSTU", 4 ) || GetLE( d + 4, 4 ) < 1 || GetLE( d + 4, 4 ) > STU_FILE_VERSION )
 		return false;
 	uint32_t n = GetLE( d + 20, 4 );
 	if( n > 63 || (int)( 24 + n ) > len ) return false;
@@ -440,7 +581,8 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 	}
 	if( c.size() != (size_t)( x * y * z )) return false; // cut file
 	title = t; sx = x; sy = y; sz = z;
-	sky = Clamp( (int)GetLE( d + 14, 2 ), 0, STU_SKY_COUNT - 1 );
+	sky = Clamp( (int)d[14], 0, STU_SKY_COUNT - 1 );
+	unit = GetLE( d + 4, 4 ) == 1 || d[15] == STU_LARGE ? STU_LARGE : STU_SMALL;
 	cells.swap( c );
 	return true;
 }
@@ -448,6 +590,53 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 // ---------------------------------------------------------------------------
 // rays
 // ---------------------------------------------------------------------------
+// ray against a shape; org in blocks from the corner of the cell. A ray that starts inside a piece
+// passes it (light samples next to a slope)
+static bool Studio_RayShape( int b, const float org[3], const float dir[3], float &dist, int &axis, int &side, float n[3] )
+{
+	studioPiece_t pc[4];
+	const int num = Studio_ShapePieces( b, pc );
+	bool found = false;
+	for( int i = 0; i < num; i++ )
+	{
+		float t0 = -1e30f, t1 = 1e30f;
+		int best = -1;
+		for( int k = 0; k < 7; k++ )
+		{
+			float d, v; // distance in front of the plane, speed away from it
+			if( k == 6 )
+			{
+				if( !pc[i].n[2] ) break;
+				d = v = 0;
+				for( int a = 0; a < 3; a++ ) { d += pc[i].n[a] * org[a]; v += pc[i].n[a] * dir[a]; }
+				d -= pc[i].d * 0.25f;
+			}
+			else
+			{
+				const int a = k / 2;
+				if( k & 1 ) { d = pc[i].lo[a] * 0.25f - org[a]; v = -dir[a]; }
+				else { d = org[a] - pc[i].hi[a] * 0.25f; v = dir[a]; }
+			}
+			if( fabsf( v ) < 1e-8f ) { if( d > 0 ) { t0 = 1e30f; break; } continue; }
+			const float t = -d / v;
+			if( v < 0 ) { if( t > t0 ) { t0 = t; best = k; } }
+			else t1 = std::min( t1, t );
+		}
+		if( best < 0 || t0 >= t1 || t0 < 1e-5f || t0 >= dist ) continue;
+		dist = t0;
+		found = true;
+		n[0] = n[1] = n[2] = 0;
+		if( best == 6 )
+		{
+			const float l = sqrtf( 1.0f + (float)( pc[i].n[2] * pc[i].n[2] ));
+			for( int a = 0; a < 3; a++ ) n[a] = pc[i].n[a] / l;
+			axis = 2; side = 1;
+		}
+		else { axis = best / 2; side = ( best & 1 ) ? -1 : 1; n[axis] = (float)side; }
+	}
+	return found;
+}
+
 bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, studioHit_t &hit, bool dev, bool water ) const
 {
 	int c[3], step[3];
@@ -471,7 +660,20 @@ bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, stu
 			{
 				hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
 				hit.axis = axis; hit.dir = -step[axis]; hit.dist = t;
+				hit.n[0] = hit.n[1] = hit.n[2] = 0;
+				hit.n[axis] = (float)hit.dir;
 				return true;
+			}
+			if( Studio_IsShape( b ))
+			{
+				const float o[3] = { org[0] - c[0], org[1] - c[1], org[2] - c[2] };
+				float dist = maxDist;
+				if( Studio_RayShape( b, o, dir, dist, hit.axis, hit.dir, hit.n ))
+				{
+					hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
+					hit.dist = dist;
+					return true;
+				}
 			}
 		}
 		else // left the grid and going away
@@ -508,26 +710,40 @@ static stuSun_t Studio_Sun( int sky )
 
 #define STU_AO_RAYS 20
 #define STU_LAMP_RANGE 7.0f
+#define STU_NORMALS 14 // 6 sides (axis * 2 + negative), 4 slopes 1:1, 4 slopes 1:2 (by direction)
 
 struct stuLight_t
 {
 	const CStudioMap &m;
 	stuSun_t sun;
-	float rays[6][STU_AO_RAYS][3]; // cosine weighted, one set per side
+	float normal[STU_NORMALS][3], tangent[STU_NORMALS][2][3];
+	float rays[STU_NORMALS][STU_AO_RAYS][3]; // cosine weighted, one set per normal
 	std::vector<std::array<int, 3> > lamps;
 
 	explicit stuLight_t( const CStudioMap &map ) : m( map ), sun( Studio_Sun( map.sky ))
 	{
-		for( int f = 0; f < 6; f++ )
+		memset( normal, 0, sizeof( normal )); memset( tangent, 0, sizeof( tangent ));
+		for( int f = 0; f < STU_NORMALS; f++ )
 		{
-			int a = f / 2, u = ( a + 1 ) % 3, v = ( a + 2 ) % 3;
-			float s = ( f & 1 ) ? -1.0f : 1.0f;
+			float *n = normal[f], *u = tangent[f][0], *v = tangent[f][1];
+			if( f < 6 )
+			{
+				n[f / 2] = ( f & 1 ) ? -1.0f : 1.0f;
+				u[( f / 2 + 1 ) % 3] = 1.0f;
+				v[( f / 2 + 2 ) % 3] = 1.0f;
+			}
+			else
+			{
+				const int d = ( f - 6 ) & 3, k = f < 10 ? 1 : 2;
+				const float l = sqrtf( 1.0f + (float)( k * k ));
+				n[0] = -s_dirX[d] / l; n[1] = -s_dirY[d] / l; n[2] = k / l;
+				u[0] = s_dirX[d] * k / l; u[1] = s_dirY[d] * k / l; u[2] = 1.0f / l;
+				v[0] = (float)-s_dirY[d]; v[1] = (float)s_dirX[d];
+			}
 			for( int i = 0; i < STU_AO_RAYS; i++ )
 			{
-				float r2 = ( i + 0.5f ) / STU_AO_RAYS, ang = i * 2.39996323f, r = sqrtf( r2 );
-				rays[f][i][a] = s * sqrtf( 1.0f - r2 );
-				rays[f][i][u] = r * cosf( ang );
-				rays[f][i][v] = r * sinf( ang );
+				const float r2 = ( i + 0.5f ) / STU_AO_RAYS, ang = i * 2.39996323f, r = sqrtf( r2 ), h = sqrtf( 1.0f - r2 );
+				for( int k = 0; k < 3; k++ ) rays[f][i][k] = n[k] * h + u[k] * r * cosf( ang ) + v[k] * r * sinf( ang );
 			}
 		}
 		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
@@ -535,13 +751,12 @@ struct stuLight_t
 				lamps.push_back( std::array<int, 3>{ { x, y, z } } );
 	}
 
-	// p: point just in front of the side (blocks), side = axis * 2 + (normal is negative)
+	// p: point just in front of the side (blocks), side = index of the normal
 	void At( const float p[3], int side, const std::vector<int> *nearLamps, uint8_t out[3] ) const
 	{
 		studioHit_t h;
 		float c[3] = { 0, 0, 0 };
-		const int a = side / 2;
-		const float s = ( side & 1 ) ? -1.0f : 1.0f;
+		const float *n = normal[side];
 
 		// sky and ground light with occlusion
 		float open = 0;
@@ -553,7 +768,7 @@ struct stuLight_t
 		open /= STU_AO_RAYS;
 		for( int k = 0; k < 3; k++ ) c[k] += sun.ambient[k] * open;
 
-		const float nl = sun.dir[a] * s;
+		const float nl = sun.dir[0] * n[0] + sun.dir[1] * n[1] + sun.dir[2] * n[2];
 		if( nl > 0.0f )
 		{
 			// four rays around the point: soft shadow borders
@@ -561,9 +776,8 @@ struct stuLight_t
 			int lit = 0;
 			for( int i = 0; i < 4; i++ )
 			{
-				float q[3] = { p[0], p[1], p[2] };
-				q[( a + 1 ) % 3] += off[i][0];
-				q[( a + 2 ) % 3] += off[i][1];
+				float q[3];
+				for( int k = 0; k < 3; k++ ) q[k] = p[k] + tangent[side][0][k] * off[i][0] + tangent[side][1][k] * off[i][1];
 				if( m.Solid( (int)floorf( q[0] ), (int)floorf( q[1] ), (int)floorf( q[2] ))) { q[0] = p[0]; q[1] = p[1]; q[2] = p[2]; }
 				lit += !m.Ray( q, sun.dir, 200.0f, h );
 			}
@@ -577,7 +791,7 @@ struct stuLight_t
 			float len = sqrtf( d[0] * d[0] + d[1] * d[1] + d[2] * d[2] );
 			if( len > STU_LAMP_RANGE || len < 0.01f ) continue;
 			for( int k = 0; k < 3; k++ ) d[k] /= len;
-			float w = d[a] * s;
+			float w = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
 			if( w <= 0.0f ) continue;
 			if( !m.Ray( p, d, len + 1.0f, h ) || h.cell[0] != l[0] || h.cell[1] != l[1] || h.cell[2] != l[2] ) continue;
 			float f = 1.0f - len / STU_LAMP_RANGE;
@@ -626,11 +840,11 @@ void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float 
 		int si = (int)(( s - floorf( s )) * STU_TEX ) & ( STU_TEX - 1 ), ti = (int)(( t - floorf( t )) * STU_TEX ) & ( STU_TEX - 1 );
 		const uint8_t *tc = &s_tex[tex][( ti * STU_TEX + si ) * 4];
 
-		float nl = sun.dir[hit.axis] * hit.dir, sh = 0;
+		float nl = sun.dir[0] * hit.n[0] + sun.dir[1] * hit.n[1] + sun.dir[2] * hit.n[2], sh = 0;
 		if( nl > 0 )
 		{
-			float q[3] = { p[0], p[1], p[2] };
-			q[hit.axis] += hit.dir * 0.02f;
+			float q[3];
+			for( int k = 0; k < 3; k++ ) q[k] = p[k] + hit.n[k] * 0.02f;
 			studioHit_t h2;
 			if( !Ray( q, sun.dir, 200.0f, h2 )) sh = nl;
 		}
@@ -663,6 +877,13 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 	const float c = size * 0.5f, a = size * 0.43f, b = a * 0.5f, hh = size * 0.46f, y0 = size * 0.05f;
 	const int SS = 3;
 	const bool flat = Studio_IsDevice( block );
+	const bool shape = Studio_IsShape( block );
+	CStudioMap one; // shapes: rays against a map of one block, same view as the whole blocks
+	if( shape )
+	{
+		one.sx = one.sy = one.sz = 1;
+		one.cells.assign( 1, (uint8_t)block );
+	}
 
 	for( int y = 0; y < size; y++ ) for( int x = 0; x < size; x++ )
 	{
@@ -677,6 +898,23 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 				u = ( px - size * 0.12f ) / ( size * 0.76f ); v = ( py - size * 0.12f ) / ( size * 0.76f );
 				side = 0; m = 1.0f;
 				if( u < 0 || v < 0 || u >= 1 || v >= 1 ) continue;
+			}
+			else if( shape )
+			{
+				// point on the plane z = 1 below this pixel, then into the block
+				const float dx = ( px - ( c - a )) / a, dy = ( py - ( y0 + b )) / b;
+				const float k = hh / b * 0.5f; // one block down = this much to the back
+				float o[3] = { ( dx - dy ) * 0.5f, 1.0f - ( dx + dy ) * 0.5f, 1.0f }, d[3] = { k, k, -1.0f };
+				const float l = sqrtf( 2 * k * k + 1.0f );
+				for( int q = 0; q < 3; q++ ) { d[q] /= l; o[q] -= d[q] * 4.0f; }
+				studioHit_t hit;
+				if( !one.Ray( o, d, 20.0f, hit )) continue;
+				float p[3];
+				for( int q = 0; q < 3; q++ ) p[q] = o[q] + d[q] * hit.dist;
+				side = hit.axis == 2 ? 0 : 1;
+				m = hit.axis == 2 ? ( hit.n[2] > 0.99f ? 1.0f : 0.90f ) : ( hit.axis == 0 ? 0.80f : 0.62f );
+				u = hit.axis == 0 ? p[1] : p[0]; v = hit.axis == 2 ? p[1] : 1.0f - p[2];
+				u = Clamp( u, 0.0f, 0.999f ); v = Clamp( v, 0.0f, 0.999f );
 			}
 			else
 			{
@@ -721,35 +959,222 @@ void Studio_MakeTGA( bytes_t &out, const uint8_t *rgba, int w, int h )
 // ---------------------------------------------------------------------------
 template<class T> static void Put( bytes_t &b, T v ) { const uint8_t *p = (const uint8_t *)&v; b.insert( b.end(), p, p + sizeof( v )); }
 
-enum { CLS_EMPTY = 0, CLS_SOLID = 1, CLS_WATER = 2 };
+// SHAPE: a cell with stairs or a slope, cut up further by the planes of its pieces. WET: the same in water
+enum { CLS_EMPTY = 0, CLS_SOLID = 1, CLS_WATER = 2, CLS_SHAPE = 3, CLS_WET = 4 };
 #define LEAF_BASE -1000000000  // child code of leaf i = LEAF_BASE - i
+
+static inline int Studio_OpenClass( int cls ) { return cls == CLS_SHAPE ? CLS_EMPTY : ( cls == CLS_WET ? CLS_WATER : cls ); }
+
+// n * p = d with whole numbers: every corner of a block or a step is a whole unit
+struct stuPlane_t
+{
+	int n[3], d;
+	bool operator<( const stuPlane_t &o ) const
+	{
+		for( int k = 0; k < 3; k++ ) if( n[k] != o.n[k] ) return n[k] < o.n[k];
+		return d < o.d;
+	}
+	bool operator==( const stuPlane_t &o ) const { return n[0] == o.n[0] && n[1] == o.n[1] && n[2] == o.n[2] && d == o.d; }
+	int Axis( void ) const { return n[1] == 0 && n[2] == 0 ? 0 : ( n[0] == 0 && n[2] == 0 ? 1 : ( n[0] == 0 && n[1] == 0 ? 2 : 3 )); }
+	float Len( void ) const { return sqrtf( (float)( n[0] * n[0] + n[1] * n[1] + n[2] * n[2] )); }
+	stuPlane_t Moved( const int off[3] ) const { stuPlane_t r = *this; r.d += n[0] * off[0] + n[1] * off[1] + n[2] * off[2]; return r; }
+};
+
+static stuPlane_t Studio_AxisPlane( int axis, int d )
+{
+	stuPlane_t p = { { 0, 0, 0 }, d };
+	p.n[axis] = 1;
+	return p;
+}
+// planes of the tree point up or to the positive side; true = it was turned around
+static bool Studio_Canonical( stuPlane_t &p )
+{
+	const int a = p.Axis();
+	if( p.n[a == 3 ? 2 : a] > 0 ) return false;
+	for( int k = 0; k < 3; k++ ) p.n[k] = -p.n[k];
+	p.d = -p.d;
+	return true;
+}
 
 struct stuPlanes_t
 {
-	std::map<std::pair<int, int>, int> index;
-	std::vector<std::pair<int, int> > list;
-	int Get( int axis, int dist )
+	std::map<stuPlane_t, int> index;
+	std::vector<stuPlane_t> list;
+	int Get( const stuPlane_t &p )
 	{
-		std::pair<int, int> k( axis, dist );
-		std::map<std::pair<int, int>, int>::iterator i = index.find( k );
+		std::map<stuPlane_t, int>::iterator i = index.find( p );
 		if( i != index.end( )) return i->second;
 		int n = (int)list.size();
-		index[k] = n;
-		list.push_back( k );
+		index[p] = n;
+		list.push_back( p );
 		return n;
 	}
+	int Get( int axis, int dist ) { return Get( Studio_AxisPlane( axis, dist )); }
 };
+
+typedef std::array<double, 3> stuPoint_t;
+typedef std::vector<stuPoint_t> stuPoly_t;
+#define STU_EPS 0.02
+
+static double Studio_Dist( const stuPlane_t &p, const stuPoint_t &v )
+{
+	const double d = p.n[0] * v[0] + p.n[1] * v[1] + p.n[2] * v[2] - p.d;
+	return p.Axis() < 3 ? d : d / sqrt( (double)( p.n[0] * p.n[0] + p.n[1] * p.n[1] + p.n[2] * p.n[2] ));
+}
+
+static void Studio_Split( const stuPoly_t &in, const stuPlane_t &p, stuPoly_t *front, stuPoly_t *back )
+{
+	const size_t n = in.size();
+	std::vector<double> d( n );
+	for( size_t i = 0; i < n; i++ ) d[i] = Studio_Dist( p, in[i] );
+	if( front ) front->clear();
+	if( back ) back->clear();
+	bool anyF = false, anyB = false;
+	for( size_t i = 0; i < n; i++ )
+	{
+		const size_t j = ( i + 1 ) % n;
+		if( d[i] > -STU_EPS && front ) front->push_back( in[i] );
+		if( d[i] < STU_EPS && back ) back->push_back( in[i] );
+		anyF |= d[i] >= STU_EPS;
+		anyB |= d[i] <= -STU_EPS;
+		if(( d[i] >= STU_EPS && d[j] <= -STU_EPS ) || ( d[i] <= -STU_EPS && d[j] >= STU_EPS ))
+		{
+			const double t = d[i] / ( d[i] - d[j] );
+			stuPoint_t m;
+			for( int k = 0; k < 3; k++ ) m[k] = in[i][k] + ( in[j][k] - in[i][k] ) * t;
+			if( front ) front->push_back( m );
+			if( back ) back->push_back( m );
+		}
+	}
+	if( front && !anyF ) front->clear();
+	if( back && !anyB ) back->clear();
+}
+
+// convex solid: planes point outwards
+struct stuSolid_t
+{
+	std::vector<std::pair<stuPlane_t, stuPoly_t> > f;
+
+	void Box( const int lo[3], const int hi[3] )
+	{
+		f.clear();
+		for( int s = 0; s < 6; s++ )
+		{
+			const int a = s / 2, u = ( a + 1 ) % 3, v = ( a + 2 ) % 3;
+			stuPlane_t p = Studio_AxisPlane( a, hi[a] );
+			if( s & 1 ) { p.n[a] = -1; p.d = -lo[a]; }
+			stuPoly_t q( 4 );
+			for( int k = 0; k < 4; k++ )
+			{
+				q[k][a] = ( s & 1 ) ? lo[a] : hi[a];
+				q[k][u] = ( k == 1 || k == 2 ) ? hi[u] : lo[u];
+				q[k][v] = k >= 2 ? hi[v] : lo[v];
+			}
+			f.push_back( std::make_pair( p, q ));
+		}
+	}
+	void Range( const stuPlane_t &p, double &mn, double &mx ) const
+	{
+		mn = 1e30; mx = -1e30;
+		for( size_t i = 0; i < f.size(); i++ ) for( size_t k = 0; k < f[i].second.size(); k++ )
+		{
+			const double d = Studio_Dist( p, f[i].second[k] );
+			mn = std::min( mn, d ); mx = std::max( mx, d );
+		}
+	}
+	// the part behind the plane; the caller knows that the plane goes through the solid
+	void Cut( const stuPlane_t &p, stuSolid_t &out ) const
+	{
+		out.f.clear();
+		// new side: a big square on the plane, cut by all others
+		int a = 0;
+		for( int k = 1; k < 3; k++ ) if( abs( p.n[k] ) > abs( p.n[a] )) a = k;
+		const int u = ( a + 1 ) % 3, v = ( a + 2 ) % 3;
+		stuPoly_t cap( 4 ), t;
+		for( int k = 0; k < 4; k++ )
+		{
+			cap[k][u] = ( k == 1 || k == 2 ) ? 30000 : -30000;
+			cap[k][v] = k >= 2 ? 30000 : -30000;
+			cap[k][a] = ( p.d - p.n[u] * cap[k][u] - p.n[v] * cap[k][v] ) / p.n[a];
+		}
+		for( size_t i = 0; i < f.size(); i++ )
+		{
+			Studio_Split( f[i].second, p, NULL, &t );
+			if( t.size() >= 3 ) out.f.push_back( std::make_pair( f[i].first, t ));
+			if( cap.size() < 3 ) continue;
+			Studio_Split( cap, f[i].first, NULL, &t );
+			cap.swap( t );
+		}
+		if( cap.size() >= 3 ) out.f.push_back( std::make_pair( p, cap ));
+	}
+	void Bounds( int lo[3], int hi[3] ) const
+	{
+		double l[3] = { 1e30, 1e30, 1e30 }, h[3] = { -1e30, -1e30, -1e30 };
+		for( size_t i = 0; i < f.size(); i++ ) for( size_t k = 0; k < f[i].second.size(); k++ )
+			for( int a = 0; a < 3; a++ ) { l[a] = std::min( l[a], f[i].second[k][a] ); h[a] = std::max( h[a], f[i].second[k][a] ); }
+		for( int a = 0; a < 3; a++ ) { lo[a] = (int)floor( l[a] + 0.01 ); hi[a] = (int)ceil( h[a] - 0.01 ); }
+	}
+};
+
+// piece of a shape in units, joined over equal cells side by side
+struct stuBrush_t
+{
+	int lo[3], hi[3];
+	std::vector<stuPlane_t> p; // outwards
+
+	// grown by a player box of +-mx: the exact sum of both bodies
+	stuBrush_t Grown( const int mx[3] ) const
+	{
+		stuBrush_t r = *this;
+		for( int a = 0; a < 3; a++ ) { r.lo[a] -= mx[a]; r.hi[a] += mx[a]; }
+		for( size_t i = 0; i < r.p.size(); i++ )
+			for( int a = 0; a < 3; a++ ) r.p[i].d += abs( r.p[i].n[a] ) * mx[a];
+		return r;
+	}
+};
+
+// cells: number of equal cells in a row (from x, y, z along the axis "along")
+static void Studio_Brushes( int block, int x, int y, int z, int along, int cells, int unit, std::vector<stuBrush_t> &out )
+{
+	studioPiece_t pc[4];
+	const int num = Studio_ShapePieces( block, pc ), c[3] = { x * unit, y * unit, z * unit }, q = unit / 4;
+	for( int i = 0; i < num; i++ )
+	{
+		stuBrush_t b;
+		for( int a = 0; a < 3; a++ ) { b.lo[a] = c[a] + pc[i].lo[a] * q; b.hi[a] = c[a] + pc[i].hi[a] * q; }
+		b.hi[along] += ( cells - 1 ) * unit;
+		for( int a = 0; a < 3; a++ )
+		{
+			b.p.push_back( Studio_AxisPlane( a, b.hi[a] ));
+			stuPlane_t p = Studio_AxisPlane( a, -b.lo[a] );
+			p.n[a] = -1;
+			b.p.push_back( p );
+		}
+		if( pc[i].n[2] )
+		{
+			stuPlane_t p = { { pc[i].n[0], pc[i].n[1], pc[i].n[2] }, pc[i].d * q };
+			b.p.push_back( p.Moved( c ));
+		}
+		out.push_back( b );
+	}
+}
+
+// axis along which equal shapes continue each other
+static int Studio_ShapeAlong( int b ) { return Studio_ShapeKind( b ) == STU_HALF ? 0 : 1 - ( Studio_ShapeDir( b ) & 1 ); }
 
 // kd tree over the grid (hull 0) or over the grid grown by a player box (clip hulls)
 struct stuTree_t
 {
-	struct node_t { int axis, k; int ch[2]; int lo[3], hi[3]; };
-	struct leaf_t { int lo[3], hi[3]; int cls; };
+	// k: border of the grid, -1 = plane inside a shape cell. lo, hi: units
+	struct node_t { stuPlane_t p; int axis, k; int ch[2]; int lo[3], hi[3]; };
+	// g: cells of the grid. sub: tree of a SHAPE or WET leaf
+	struct leaf_t { int lo[3], hi[3], glo[3], ghi[3]; int cls, sub; };
 
 	std::vector<int> c[3];           // cell borders, units
 	int n[3];
 	std::vector<uint8_t> s;          // class of every cell
-	std::vector<int> sum[2];         // summed volume of the solid / water cells
+	std::vector<int> sum[4];         // summed volume of the cells of class 1..4 (empty: no such cell)
+	const std::vector<stuBrush_t> *brushes; // pieces of the shapes, grown by the player box
 	std::vector<node_t> nodes;
 	std::vector<leaf_t> leafs;
 	bool hull;
@@ -758,9 +1183,11 @@ struct stuTree_t
 
 	void Prepare( void )
 	{
-		for( int q = 0; q < 2; q++ )
+		for( int q = 0; q < 4; q++ )
 		{
 			std::vector<int> &t = sum[q];
+			t.clear();
+			if( std::find( s.begin(), s.end(), (uint8_t)( q + 1 )) == s.end( )) continue;
 			t.assign( ( n[0] + 1 ) * ( n[1] + 1 ) * ( n[2] + 1 ), 0 );
 			for( int z = 0; z < n[2]; z++ ) for( int y = 0; y < n[1]; y++ )
 			{
@@ -779,20 +1206,120 @@ struct stuTree_t
 		return t[I( h[0], h[1], h[2] )] - t[I( l[0], h[1], h[2] )] - t[I( h[0], l[1], h[2] )] - t[I( h[0], h[1], l[2] )]
 			+ t[I( l[0], l[1], h[2] )] + t[I( l[0], h[1], l[2] )] + t[I( h[0], l[1], l[2] )] - t[I( l[0], l[1], l[2] )];
 	}
+	int Leaf( const leaf_t &q )
+	{
+		if( hull ) return q.cls == CLS_SOLID ? -2 : -1;
+		leafs.push_back( q );
+		return LEAF_BASE - ( (int)leafs.size() - 1 );
+	}
+
+	// tree inside shape cells: P = this part of space, B = pieces that may reach into it
+	int Sub( const stuSolid_t &P, const std::vector<const stuBrush_t *> &B, int cls )
+	{
+		leaf_t q;
+		memset( &q, 0, sizeof( q ));
+		P.Bounds( q.lo, q.hi );
+		q.cls = cls;
+		q.sub = 0;
+
+		std::vector<const stuBrush_t *> in;     // pieces that fill a part of P
+		std::vector<stuSolid_t> part;
+		std::vector<stuPlane_t> cand;
+		for( size_t i = 0; i < B.size(); i++ )
+		{
+			const stuBrush_t &b = *B[i];
+			bool apart = false;
+			for( int a = 0; a < 3; a++ ) apart |= b.lo[a] >= q.hi[a] || b.hi[a] <= q.lo[a];
+			if( apart ) continue;
+			stuSolid_t cur = P, next;
+			std::vector<stuPlane_t> through;
+			for( size_t k = 0; k < b.p.size() && !apart; k++ )
+			{
+				double mn, mx;
+				P.Range( b.p[k], mn, mx );
+				if( mx > STU_EPS && mn < -STU_EPS ) through.push_back( b.p[k] );
+				if( mx <= STU_EPS ) continue;
+				cur.Range( b.p[k], mn, mx );
+				if( mn >= -STU_EPS ) apart = true;
+				else if( mx > STU_EPS ) { cur.Cut( b.p[k], next ); cur.f.swap( next.f ); apart = cur.f.size() < 4; }
+			}
+			if( apart ) continue;
+			if( through.empty( )) { q.cls = CLS_SOLID; return Leaf( q ); }
+			in.push_back( &b );
+			part.push_back( cur );
+			for( size_t k = 0; k < through.size(); k++ ) { Studio_Canonical( through[k] ); cand.push_back( through[k] ); }
+		}
+		if( in.empty( )) return Leaf( q );
+
+		std::sort( cand.begin(), cand.end( ));
+		cand.erase( std::unique( cand.begin(), cand.end( )), cand.end( ));
+		const size_t step = 1 + cand.size() / 40;
+		double bestScore = 1e30;
+		stuPlane_t best = cand[0];
+		for( size_t i = 0; i < cand.size(); i += step )
+		{
+			int split = 0, front = 0, back = 0;
+			for( size_t k = 0; k < part.size(); k++ )
+			{
+				double mn, mx;
+				part[k].Range( cand[i], mn, mx );
+				if( mn < -STU_EPS && mx > STU_EPS ) split++;
+				else if( mn >= -STU_EPS ) front++;
+				else back++;
+			}
+			const double score = split * 3.0 + fabs( (double)( front - back )) + ( cand[i].Axis() == 3 ? 0.5 : 0.0 );
+			if( score < bestScore ) { bestScore = score; best = cand[i]; }
+		}
+
+		const int id = (int)nodes.size();
+		node_t d;
+		d.p = best; d.axis = best.Axis(); d.k = -1; d.ch[0] = d.ch[1] = 0;
+		memcpy( d.lo, q.lo, sizeof( d.lo )); memcpy( d.hi, q.hi, sizeof( d.hi ));
+		nodes.push_back( d );
+		stuPlane_t turned = best;
+		for( int k = 0; k < 3; k++ ) turned.n[k] = -turned.n[k];
+		turned.d = -turned.d;
+		stuSolid_t F, K;
+		P.Cut( turned, F );
+		P.Cut( best, K );
+		const int f = Sub( F, in, cls ), b = Sub( K, in, cls );
+		nodes[id].ch[0] = f;
+		nodes[id].ch[1] = b;
+		return id;
+	}
+
 	// index of a node, or a leaf code (hull 0), or contents -1 / -2 (clip hulls)
 	int Rec( const int *l, const int *h )
 	{
 		const long v = (long)( h[0] - l[0] ) * ( h[1] - l[1] ) * ( h[2] - l[2] );
-		const int k0 = Count( 0, l, h ), k1 = Count( 1, l, h );
-		if(( !k0 && !k1 ) || k0 == v || k1 == v )
+		int num[4], full = -1;
+		bool any = false;
+		for( int q = 0; q < 4; q++ )
 		{
-			const int cls = k0 == v ? CLS_SOLID : ( k1 == v ? CLS_WATER : CLS_EMPTY );
-			if( hull ) return cls == CLS_SOLID ? -2 : -1;
+			num[q] = sum[q].empty() ? 0 : Count( q, l, h );
+			any |= num[q] != 0;
+			if( num[q] == v ) full = q;
+		}
+		if( !any || full >= 0 )
+		{
 			leaf_t q;
-			memcpy( q.lo, l, sizeof( q.lo )); memcpy( q.hi, h, sizeof( q.hi ));
-			q.cls = cls;
-			leafs.push_back( q );
-			return LEAF_BASE - ( (int)leafs.size() - 1 );
+			for( int a = 0; a < 3; a++ ) { q.lo[a] = c[a][l[a]]; q.hi[a] = c[a][h[a]]; q.glo[a] = l[a]; q.ghi[a] = h[a]; }
+			q.cls = full + 1;
+			q.sub = 0;
+			if( q.cls != CLS_SHAPE && q.cls != CLS_WET ) return Leaf( q );
+			std::vector<const stuBrush_t *> in;
+			for( size_t i = 0; i < brushes->size(); i++ )
+			{
+				const stuBrush_t &b = ( *brushes )[i];
+				if( b.lo[0] < q.hi[0] && b.hi[0] > q.lo[0] && b.lo[1] < q.hi[1] && b.hi[1] > q.lo[1] && b.lo[2] < q.hi[2] && b.hi[2] > q.lo[2] )
+					in.push_back( &b );
+			}
+			stuSolid_t P;
+			P.Box( q.lo, q.hi );
+			const int sub = Sub( P, in, Studio_OpenClass( q.cls ));
+			if( hull ) return sub;
+			q.sub = sub;
+			return Leaf( q );
 		}
 		double best = 1e30;
 		int ba = 0, bd = l[0] + 1;
@@ -802,9 +1329,9 @@ struct stuTree_t
 			m[a] = d;
 			const double va = (double)v / ( h[a] - l[a] ) * ( d - l[a] ), vb = v - va;
 			double g = 0;
-			for( int q = 0; q < 2; q++ )
+			for( int q = 0; q < 4; q++ )
 			{
-				const int k = q ? k1 : k0;
+				const int k = num[q];
 				if( !k ) continue;
 				const double ka = Count( q, l, m ), pa = ka / va, pb = ( k - ka ) / vb;
 				g += va * pa * ( 1 - pa ) + vb * pb * ( 1 - pb );
@@ -814,8 +1341,9 @@ struct stuTree_t
 		}
 		const int id = (int)nodes.size();
 		node_t q;
+		q.p = Studio_AxisPlane( ba, c[ba][bd] );
 		q.axis = ba; q.k = bd; q.ch[0] = q.ch[1] = 0;
-		memcpy( q.lo, l, sizeof( q.lo )); memcpy( q.hi, h, sizeof( q.hi ));
+		for( int a = 0; a < 3; a++ ) { q.lo[a] = c[a][l[a]]; q.hi[a] = c[a][h[a]]; }
 		nodes.push_back( q );
 		int l2[3] = { l[0], l[1], l[2] }, h2[3] = { h[0], h[1], h[2] };
 		l2[ba] = bd; h2[ba] = bd;
@@ -825,15 +1353,17 @@ struct stuTree_t
 		return id;
 	}
 	// class of cell x,y,z of the map; outside = solid
-	int Build( const std::vector<uint8_t> &cls, const int size[3], const int *mn, const int *mx, bool isHull )
+	int Build( const std::vector<uint8_t> &cls, const int size[3], const int *mn, const int *mx, bool isHull,
+		int unit, const std::vector<stuBrush_t> &pieces )
 	{
 		hull = isHull;
+		brushes = &pieces;
 		for( int a = 0; a < 3; a++ )
 		{
 			std::vector<int> &q = c[a];
-			for( int i = 0; i <= size[a]; i++ ) { q.push_back( i * STU_UNIT - mx[a] ); q.push_back( i * STU_UNIT - mn[a] ); }
-			q.push_back( -3 * STU_UNIT );
-			q.push_back(( size[a] + 3 ) * STU_UNIT );
+			for( int i = 0; i <= size[a]; i++ ) { q.push_back( i * unit - mx[a] ); q.push_back( i * unit - mn[a] ); }
+			q.push_back( -3 * unit );
+			q.push_back(( size[a] + 3 ) * unit );
 			std::sort( q.begin(), q.end( ));
 			q.erase( std::unique( q.begin(), q.end( )), q.end( ));
 			n[a] = (int)q.size() - 1;
@@ -841,8 +1371,8 @@ struct stuTree_t
 		std::vector<int> r[3][2];
 		for( int a = 0; a < 3; a++ ) for( int i = 0; i < n[a]; i++ )
 		{
-			r[a][0].push_back( (int)floor( (double)( c[a][i] + mn[a] ) / STU_UNIT ));
-			r[a][1].push_back( (int)ceil( (double)( c[a][i + 1] + mx[a] ) / STU_UNIT ) - 1 );
+			r[a][0].push_back( (int)floor( (double)( c[a][i] + mn[a] ) / unit ));
+			r[a][1].push_back( (int)ceil( (double)( c[a][i + 1] + mx[a] ) / unit ) - 1 );
 		}
 		s.assign( n[0] * n[1] * n[2], 0 );
 		for( int z = 0; z < n[2]; z++ ) for( int y = 0; y < n[1]; y++ ) for( int x = 0; x < n[0]; x++ )
@@ -856,7 +1386,9 @@ struct stuTree_t
 						else
 						{
 							int t = cls[( k * size[1] + j ) * size[0] + i];
-							if( t == CLS_SOLID || ( t == CLS_WATER && !isHull )) w = t;
+							if( isHull && t == CLS_WET ) t = CLS_SHAPE;
+							if( t == CLS_WATER && isHull ) continue;
+							w = t == CLS_SOLID ? t : std::max( w, t );
 						}
 					}
 			s[( z * n[1] + y ) * n[0] + x] = (uint8_t)w;
@@ -872,11 +1404,128 @@ struct stuTree_t
 
 struct stuFace_t
 {
-	int axis, neg;         // plane axis, 1 = the normal points to the negative side
-	int at;                // plane position
-	int u0, v0, u1, v1;    // on the two other axes (lower axis first)
+	stuPlane_t p;                          // plane as in the tree
+	int neg;                               // 1 = the face looks to the back of the plane
+	int axis;                              // the texture is put on along this axis
+	int normal;                            // index, see stuLight_t
+	std::vector<std::array<int, 3> > v;    // corners, units * STU_FIX
 	int tex, leaf, node;
 };
+#define STU_FIX 256
+#define MAXFACE 6 // blocks: 192 texels, below the 256 of the original engine
+
+static void Studio_SetPoly( stuFace_t &F, const stuPoly_t &poly )
+{
+	F.v.clear();
+	for( size_t i = 0; i < poly.size(); i++ )
+	{
+		std::array<int, 3> q;
+		for( int k = 0; k < 3; k++ ) q[k] = (int)floor( poly[i][k] * STU_FIX + 0.5 );
+		if( F.v.empty() || ( q != F.v.back() && ( i + 1 < poly.size() || q != F.v[0] ))) F.v.push_back( q );
+	}
+	if( F.v.size() < 3 ) { F.v.clear(); return; }
+	// clockwise when seen from the front
+	double n[3] = { 0, 0, 0 };
+	for( size_t i = 0; i < F.v.size(); i++ )
+	{
+		const std::array<int, 3> &a = F.v[i], &b = F.v[( i + 1 ) % F.v.size()];
+		for( int k = 0; k < 3; k++ )
+		{
+			const int u = ( k + 1 ) % 3, w = ( k + 2 ) % 3;
+			n[k] += ( (double)a[u] - F.v[0][u] ) * ( (double)b[w] - F.v[0][w] ) - ( (double)a[w] - F.v[0][w] ) * ( (double)b[u] - F.v[0][u] );
+		}
+	}
+	double d = 0;
+	for( int k = 0; k < 3; k++ ) d += n[k] * F.p.n[k];
+	if(( d > 0 ) != ( F.neg != 0 )) std::reverse( F.v.begin(), F.v.end( ));
+}
+
+static stuFace_t Studio_RectFace( int axis, int neg, int at, int u0, int v0, int u1, int v1, int tex )
+{
+	stuFace_t F;
+	F.p = Studio_AxisPlane( axis, at );
+	F.neg = neg; F.axis = axis; F.normal = axis * 2 + neg;
+	F.tex = tex; F.leaf = F.node = -1;
+	const int u = axis == 0 ? 1 : 0, v = axis == 2 ? 1 : 2;
+	stuPoly_t q( 4 );
+	for( int k = 0; k < 4; k++ ) { q[k][axis] = at; q[k][u] = ( k == 1 || k == 2 ) ? u1 : u0; q[k][v] = k >= 2 ? v1 : v0; }
+	Studio_SetPoly( F, q );
+	return F;
+}
+
+// moves a face down the tree; what ends in open space is kept, what is covered by solid is dropped.
+// F.node = node of the plane of the face when it is already known
+static void Studio_PushFace( const stuTree_t &T, int code, const stuPoly_t &poly, stuFace_t &F, std::vector<stuFace_t> &out )
+{
+	while( code < 0 )
+	{
+		const int li = LEAF_BASE - code;
+		const stuTree_t::leaf_t &leaf = T.leafs[li];
+		if( leaf.cls == CLS_SHAPE || leaf.cls == CLS_WET ) { code = leaf.sub; continue; }
+		if( leaf.cls == CLS_SOLID || F.node < 0 ) return;
+		stuFace_t q = F;
+		q.leaf = li;
+		Studio_SetPoly( q, poly );
+		if( !q.v.empty( )) out.push_back( q );
+		return;
+	}
+	const stuTree_t::node_t &N = T.nodes[code];
+	double mn = 1e30, mx = -1e30;
+	for( size_t i = 0; i < poly.size(); i++ ) { const double d = Studio_Dist( N.p, poly[i] ); mn = std::min( mn, d ); mx = std::max( mx, d ); }
+	if( mn > -STU_EPS && mx < STU_EPS )
+	{
+		// on the plane: goes to the side it looks at
+		const int old = F.node;
+		if( N.p == F.p && F.node < 0 ) F.node = code;
+		Studio_PushFace( T, N.ch[F.neg], poly, F, out );
+		F.node = old;
+		return;
+	}
+	if( mn > -STU_EPS ) { Studio_PushFace( T, N.ch[0], poly, F, out ); return; }
+	if( mx < STU_EPS ) { Studio_PushFace( T, N.ch[1], poly, F, out ); return; }
+	stuPoly_t f, b;
+	Studio_Split( poly, N.p, &f, &b );
+	if( f.size() >= 3 ) Studio_PushFace( T, N.ch[0], f, F, out );
+	if( b.size() >= 3 ) Studio_PushFace( T, N.ch[1], b, F, out );
+}
+
+// sides of the stairs, slopes and half blocks
+static void Studio_ShapeFaces( const CStudioMap &m, const stuTree_t &T, int root, std::vector<stuFace_t> &faces )
+{
+	const int step[3] = { 1, m.sx, m.sx * m.sy }, size[3] = { m.sx, m.sy, m.sz };
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int idx = m.Index( x, y, z ), b = m.cells[idx];
+		if( !Studio_IsShape( b )) continue;
+		const int al = Studio_ShapeAlong( b ), c[3] = { x, y, z };
+		int before = 0; // position in the row of equal shapes
+		while( c[al] - before > 0 && m.cells[idx - ( before + 1 ) * step[al]] == b ) before++;
+		if( before % MAXFACE ) continue;
+		int num = 1;
+		while( num < MAXFACE && c[al] + num < size[al] && m.cells[idx + num * step[al]] == b ) num++;
+
+		std::vector<stuBrush_t> pieces;
+		Studio_Brushes( b, x, y, z, al, num, m.unit, pieces );
+		for( size_t i = 0; i < pieces.size(); i++ )
+		{
+			stuSolid_t s, t;
+			s.Box( pieces[i].lo, pieces[i].hi );
+			if( pieces[i].p.size() > 6 ) { s.Cut( pieces[i].p[6], t ); s.f.swap( t.f ); }
+			for( size_t k = 0; k < s.f.size(); k++ )
+			{
+				stuFace_t F;
+				F.p = s.f[k].first;
+				F.neg = Studio_Canonical( F.p );
+				const int a = F.p.Axis();
+				F.axis = a == 3 ? 2 : a;
+				F.normal = a < 3 ? a * 2 + F.neg : ( F.p.n[2] == 1 ? 6 : 10 ) + Studio_ShapeDir( b );
+				F.tex = Studio_BlockTexture( b, F.axis == 2 ? ( F.neg ? 2 : 0 ) : 1 );
+				F.leaf = F.node = -1;
+				Studio_PushFace( T, root, s.f[k].second, F, faces );
+			}
+		}
+	}
+}
 
 struct stuWriter_t
 {
@@ -973,7 +1622,6 @@ static void Studio_Palettize( bytes_t &out, const uint8_t *rgba, int w, bool alp
 }
 
 // sides of the cells seen from the leafs, joined into rectangles
-#define MAXFACE 6 // blocks: 192 texels, below the 256 of the original engine
 
 static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &cls, const std::vector<uint8_t> &paint,
 	const stuTree_t &T, int root, std::vector<stuFace_t> &faces )
@@ -1008,25 +1656,26 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 		const int li = LEAF_BASE - it.code;
 		const stuTree_t::leaf_t &leaf = T.leafs[li];
 		if( leaf.cls == CLS_SOLID ) continue;
+		const int open = Studio_OpenClass( leaf.cls );
 
 		bool done[3][2] = { { false, false }, { false, false }, { false, false } };
 		for( int q = (int)w.path.size() - 1; q >= 0; q-- )
 		{
 			const stuTree_t::node_t &N = T.nodes[w.path[q].node];
 			const int a = N.axis, s = w.path[q].side; // s 0: the leaf is on the positive side
-			const int g = s == 0 ? leaf.lo[a] : leaf.hi[a];
+			const int g = s == 0 ? leaf.glo[a] : leaf.ghi[a];
 			if( g != N.k || done[a][s] ) continue;
 			done[a][s] = true;
 			const int u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
-			const int nu = leaf.hi[u] - leaf.lo[u], nv = leaf.hi[v] - leaf.lo[v];
+			const int nu = leaf.ghi[u] - leaf.glo[u], nv = leaf.ghi[v] - leaf.glo[v];
 			std::vector<int> g2( nu * nv, 0 ); // texture + 1
 			for( int j = 0; j < nv; j++ ) for( int i = 0; i < nu; i++ )
 			{
 				int p[3];
-				if( T.c[u][leaf.lo[u] + i] < 0 || T.c[v][leaf.lo[v] + j] < 0 ) continue;
-				p[a] = s == 0 ? T.c[a][g] / STU_UNIT - 1 : T.c[a][g] / STU_UNIT;
-				p[u] = T.c[u][leaf.lo[u] + i] / STU_UNIT;
-				p[v] = T.c[v][leaf.lo[v] + j] / STU_UNIT;
+				if( T.c[u][leaf.glo[u] + i] < 0 || T.c[v][leaf.glo[v] + j] < 0 ) continue;
+				p[a] = s == 0 ? T.c[a][g] / m.unit - 1 : T.c[a][g] / m.unit;
+				p[u] = T.c[u][leaf.glo[u] + i] / m.unit;
+				p[v] = T.c[v][leaf.glo[v] + j] / m.unit;
 				if( p[u] >= size[u] || p[v] >= size[v] ) continue;
 				int t = -1;
 				if( p[a] < 0 || p[a] >= size[a] ) t = TEX_SKY;
@@ -1038,7 +1687,7 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 						t = Studio_BlockTexture( m.cells[idx], a == 2 ? ( s == 0 ? 0 : 2 ) : 1 );
 						if( a == 2 && s == 0 && paint[idx] ) t = paint[idx];
 					}
-					else if( c != leaf.cls ) t = STUT_WATER; // water surface, seen from both sides
+					else if( Studio_OpenClass( c ) != open ) t = STUT_WATER; // water surface, seen from both sides
 				}
 				g2[j * nu + i] = t + 1;
 			}
@@ -1056,22 +1705,36 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 					if( !ok ) break;
 				}
 				for( int b = 0; b < f; b++ ) for( int k = 0; k < e; k++ ) g2[( j + b ) * nu + i + k] = 0;
-				stuFace_t F;
-				F.axis = a; F.neg = s; F.at = T.c[a][g];
-				F.u0 = T.c[u][leaf.lo[u] + i]; F.v0 = T.c[v][leaf.lo[v] + j];
-				F.u1 = T.c[u][leaf.lo[u] + i + e]; F.v1 = T.c[v][leaf.lo[v] + j + f];
-				F.tex = t - 1; F.leaf = li; F.node = w.path[q].node;
-				faces.push_back( F );
+				stuFace_t F = Studio_RectFace( a, s, T.c[a][g], T.c[u][leaf.glo[u] + i], T.c[v][leaf.glo[v] + j],
+					T.c[u][leaf.glo[u] + i + e], T.c[v][leaf.glo[v] + j + f], t - 1 );
+				F.leaf = li; F.node = w.path[q].node;
+				if( leaf.cls == CLS_SHAPE || leaf.cls == CLS_WET )
+				{
+					// a part of it can be covered by the shapes in this cell
+					stuPoly_t poly( 4 );
+					for( int k = 0; k < 4; k++ ) for( int x = 0; x < 3; x++ ) poly[k][x] = (double)F.v[k][x] / STU_FIX;
+					Studio_PushFace( T, leaf.sub, poly, F, faces );
+				}
+				else faces.push_back( F );
 			}
 		}
 	}
 }
 
-static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, bytes_t &out )
+static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, const int off[3], bytes_t &out )
 {
-	const int a = F.axis, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
-	const int half = STU_UNIT / 2; // 16 texels
-	const int nu = ( F.u1 - F.u0 ) / half + 1, nv = ( F.v1 - F.v0 ) / half + 1;
+	const int a = F.axis, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2, unit = light.m.unit;
+	const double k = (double)STU_TEX / unit;
+	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 }, mid[3] = { 0, 0, 0 };
+	for( size_t i = 0; i < F.v.size(); i++ ) for( int x = 0; x < 3; x++ )
+	{
+		const double q = (double)F.v[i][x] / STU_FIX;
+		lo[x] = std::min( lo[x], q ); hi[x] = std::max( hi[x], q ); mid[x] += q / F.v.size();
+	}
+	// one sample every 16 texels, the same grid as in the engine (t goes down)
+	const int s0 = (int)floor(( lo[u] + off[u] ) * k / 16 + 1e-4 ), s1 = (int)ceil(( hi[u] + off[u] ) * k / 16 - 1e-4 );
+	const int t0 = (int)floor( -( hi[v] + off[v] ) * k / 16 + 1e-4 ), t1 = (int)ceil( -( lo[v] + off[v] ) * k / 16 - 1e-4 );
+	const int nu = s1 - s0 + 1, nv = t1 - t0 + 1;
 	if( F.tex == STUT_LAMP ) { out.assign( nu * nv * 3, 250 ); return; }
 	out.resize( nu * nv * 3 );
 
@@ -1079,13 +1742,11 @@ static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, bytes
 	if( !light.lamps.empty( ))
 	{
 		std::vector<std::pair<float, int> > l;
-		float c[3];
-		c[a] = (float)F.at / STU_UNIT; c[u] = ( F.u0 + F.u1 ) * 0.5f / STU_UNIT; c[v] = ( F.v0 + F.v1 ) * 0.5f / STU_UNIT;
-		const float r = STU_LAMP_RANGE + 0.71f * std::max( F.u1 - F.u0, F.v1 - F.v0 ) / STU_UNIT + 1;
+		const float r = STU_LAMP_RANGE + 0.71f * (float)std::max( hi[u] - lo[u], hi[v] - lo[v] ) / unit + 1;
 		for( size_t i = 0; i < light.lamps.size(); i++ )
 		{
 			float d = 0;
-			for( int k = 0; k < 3; k++ ) { float e = light.lamps[i][k] + 0.5f - c[k]; d += e * e; }
+			for( int x = 0; x < 3; x++ ) { float e = light.lamps[i][x] + 0.5f - (float)( lo[x] + hi[x] ) * 0.5f / unit; d += e * e; }
 			if( d < r * r ) l.push_back( std::make_pair( d, (int)i ));
 		}
 		std::sort( l.begin(), l.end( ));
@@ -1093,29 +1754,46 @@ static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, bytes
 		for( size_t i = 0; i < l.size(); i++ ) nearLamps.push_back( l[i].second );
 	}
 
+	const float *n = light.normal[F.normal];
 	for( int j = 0; j < nv; j++ ) for( int i = 0; i < nu; i++ )
 	{
 		// a little inside the face, so the sample is never in the wall next to it
+		double q[3];
+		q[u] = ( s0 + i ) * 16 / k - off[u];
+		q[v] = -( t0 + j ) * 16 / k - off[v];
+		for( int x = 0; x < 3; x++ ) if( x != a )
+			q[x] = hi[x] - lo[x] > 2.0 ? Clamp( q[x], lo[x] + 1.0, hi[x] - 1.0 ) : mid[x];
 		float p[3];
-		p[a] = ( F.at + ( F.neg ? -1.0f : 1.0f )) / STU_UNIT;
-		p[u] = Clamp( (float)( F.u0 + i * half ), F.u0 + 1.0f, F.u1 - 1.0f ) / STU_UNIT;
-		p[v] = Clamp( (float)( F.v1 - j * half ), F.v0 + 1.0f, F.v1 - 1.0f ) / STU_UNIT; // t goes down
-		light.At( p, a * 2 + F.neg, &nearLamps, &out[( j * nu + i ) * 3] );
+		for( int pull = 0; ; pull++ )
+		{
+			q[a] = ( F.p.d - F.p.n[u] * q[u] - F.p.n[v] * q[v] ) / (double)F.p.n[a];
+			for( int x = 0; x < 3; x++ ) p[x] = ( (float)q[x] + n[x] ) / unit;
+			// slanted faces: a corner of the grid can lie in the next block
+			if( pull == 2 || !light.m.Solid( (int)floorf( p[0] ), (int)floorf( p[1] ), (int)floorf( p[2] ))) break;
+			for( int x = 0; x < 3; x++ ) q[x] = pull ? mid[x] : ( q[x] + mid[x] ) * 0.5;
+		}
+		light.At( p, F.normal, &nearLamps, &out[( j * nu + i ) * 3] );
 	}
 }
 
+static bool Studio_Walkable( const CStudioMap &m, int x, int y, int z )
+{
+	if( !m.Inside( x, y, z ) || m.Get( x, y, z ) == STU_WATER ) return false;
+	for( int k = 0; k < m.Headroom(); k++ )
+		if( z + k >= m.sz || m.Solid( x, y, z + k ) || m.Shape( x, y, z + k )) return false;
+	return m.Solid( x, y, z - 1 ) || m.Shape( x, y, z - 1 );
+}
 static bool Studio_Standable( const CStudioMap &m, int x, int y, int z )
 {
-	return m.Inside( x, y, z ) && z + 1 < m.sz && m.Solid( x, y, z - 1 ) &&
-		!m.Solid( x, y, z ) && !m.Solid( x, y, z + 1 ) && m.Get( x, y, z ) != STU_WATER;
+	return Studio_Walkable( m, x, y, z ) && m.Solid( x, y, z - 1 );
 }
 
 // The game does not use a spawn point when a player is within 64 units of it, and kills that
-// player when no other point is free: two blocks aside in a straight line are not enough
-static bool Studio_SpawnsApart( const std::array<int, 3> &a, const std::array<int, 3> &b )
+// player when no other point is free
+static bool Studio_SpawnsApart( const std::array<int, 3> &a, const std::array<int, 3> &b, int unit )
 {
-	const float dx = std::max( 0.0f, abs( a[0] - b[0] ) * (float)STU_UNIT - 17.0f ), dy = std::max( 0.0f, abs( a[1] - b[1] ) * (float)STU_UNIT - 17.0f );
-	const float dz = std::max( 0.0f, abs( a[2] - b[2] ) * (float)STU_UNIT - 37.0f );
+	const float dx = std::max( 0.0f, abs( a[0] - b[0] ) * (float)unit - 17.0f ), dy = std::max( 0.0f, abs( a[1] - b[1] ) * (float)unit - 17.0f );
+	const float dz = std::max( 0.0f, abs( a[2] - b[2] ) * (float)unit - 37.0f );
 	return dx * dx + dy * dy + dz * dz > 65.0f * 65.0f;
 }
 
@@ -1128,7 +1806,7 @@ static void Studio_Spawns( const CStudioMap &m, std::vector<std::array<int, 3> >
 	for( size_t i = 0; i < spots.size(); i++ )
 	{
 		std::array<int, 3> p = spots[i];
-		while( p[2] > 1 && !m.Solid( p[0], p[1], p[2] - 1 )) p[2]--; // floating marker: down to the ground
+		while( p[2] > 1 && !m.Solid( p[0], p[1], p[2] - 1 ) && !m.Shape( p[0], p[1], p[2] - 1 )) p[2]--; // floating marker: down to the ground
 		const int idx = m.Index( p[0], p[1], p[2] );
 		if( seen[idx] ) continue;
 		seen[idx] = 1;
@@ -1141,7 +1819,7 @@ static void Studio_Spawns( const CStudioMap &m, std::vector<std::array<int, 3> >
 		for( int k = 0; k < 4; k++ ) for( int dz = 1; dz >= -1; dz-- )
 		{
 			const int x = p[0] + d[k][0], y = p[1] + d[k][1], z = p[2] + dz;
-			if( !Studio_Standable( m, x, y, z ) || seen[m.Index( x, y, z )] ) continue;
+			if( !Studio_Walkable( m, x, y, z ) || seen[m.Index( x, y, z )] ) continue;
 			seen[m.Index( x, y, z )] = 1;
 			queue.push_back( std::array<int, 3>{ { x, y, z } } );
 		}
@@ -1153,7 +1831,7 @@ static void Studio_Spawns( const CStudioMap &m, std::vector<std::array<int, 3> >
 		if( !Studio_Standable( m, p[0], p[1], p[2] )) continue;
 		bool ok = true;
 		for( size_t k = 0; k < taken.size() && ok; k++ )
-			ok = pass ? taken[k] != p : Studio_SpawnsApart( taken[k], p );
+			ok = pass ? taken[k] != p : Studio_SpawnsApart( taken[k], p, m.unit );
 		if( !ok ) continue;
 		taken.push_back( p );
 		out.push_back( p );
@@ -1202,6 +1880,23 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	std::vector<uint8_t> cls( m.cells.size( )), paint( m.cells.size(), 0 );
 	for( size_t i = 0; i < cls.size(); i++ )
 		cls[i] = Studio_IsSolid( m.cells[i] ) ? CLS_SOLID : ( m.cells[i] == STU_WATER ? CLS_WATER : CLS_EMPTY );
+	std::vector<stuBrush_t> pieces;
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int b = m.Get( x, y, z );
+		if( !Studio_IsShape( b )) continue;
+		const bool wet = m.Get( x + 1, y, z ) == STU_WATER || m.Get( x - 1, y, z ) == STU_WATER || m.Get( x, y + 1, z ) == STU_WATER ||
+			m.Get( x, y - 1, z ) == STU_WATER || m.Get( x, y, z + 1 ) == STU_WATER;
+		cls[m.Index( x, y, z )] = wet ? CLS_WET : CLS_SHAPE;
+		// a row of the same shape (any material) is one piece
+		const int al = Studio_ShapeAlong( b ), v = ( b - STU_SHAPE_FIRST ) % STU_VARIANTS, dx = al == 0, dy = al == 1;
+		int num = 1;
+		#define SAME( i ) ( m.Shape( x + dx * ( i ), y + dy * ( i ), z ) && ( m.Get( x + dx * ( i ), y + dy * ( i ), z ) - STU_SHAPE_FIRST ) % STU_VARIANTS == v )
+		if( SAME( -1 )) continue;
+		while( SAME( num )) num++;
+		#undef SAME
+		Studio_Brushes( b, x, y, z, al, num, m.unit, pieces );
+	}
 
 	// --- devices -------------------------------------------------------------
 	std::vector<stuBrushEnt_t> ents;
@@ -1221,8 +1916,8 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 			const int c[3] = { x, y, z };
 			for( int a = 0; a < 3; a++ )
 			{
-				e.lo[a] = std::max( 0, a == 2 ? z : c[a] - r ) * STU_UNIT;
-				e.hi[a] = std::min( size[a], ( a == 2 ? z + 2 : c[a] + r + 1 )) * STU_UNIT;
+				e.lo[a] = std::max( 0, a == 2 ? z : c[a] - r ) * m.unit;
+				e.hi[a] = std::min( size[a], ( a == 2 ? z + 2 : c[a] + r + 1 )) * m.unit;
 			}
 			if( b == STU_DEV_BUY )
 				e.keys = "\"classname\" \"func_buyzone\"\n\"team\" \"0\"\n";
@@ -1249,14 +1944,14 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 				if( n > score ) { score = n; best = k; }
 			}
 			const int a = best / 2, o = 1 - a, c[3] = { x, y, z };
-			e.lo[2] = z * STU_UNIT; e.hi[2] = top * STU_UNIT;
-			e.lo[o] = c[o] * STU_UNIT + 4; e.hi[o] = ( c[o] + 1 ) * STU_UNIT - 4;
-			if( best & 1 ) { e.lo[a] = c[a] * STU_UNIT; e.hi[a] = c[a] * STU_UNIT + 4; }
-			else { e.lo[a] = ( c[a] + 1 ) * STU_UNIT - 4; e.hi[a] = ( c[a] + 1 ) * STU_UNIT; }
+			e.lo[2] = z * m.unit; e.hi[2] = top * m.unit;
+			e.lo[o] = c[o] * m.unit + 4; e.hi[o] = ( c[o] + 1 ) * m.unit - 4;
+			if( best & 1 ) { e.lo[a] = c[a] * m.unit; e.hi[a] = c[a] * m.unit + 4; }
+			else { e.lo[a] = ( c[a] + 1 ) * m.unit - 4; e.hi[a] = ( c[a] + 1 ) * m.unit; }
 			e.keys = "\"classname\" \"func_ladder\"\n";
 			ents.push_back( e );
 			// the picture: a separate brush, func_ladder itself is not drawn
-			e.lo[o] = c[o] * STU_UNIT; e.hi[o] = ( c[o] + 1 ) * STU_UNIT;
+			e.lo[o] = c[o] * m.unit; e.hi[o] = ( c[o] + 1 ) * m.unit;
 			e.ladderAxis = a; e.ladderNeg = ( best & 1 ) ? 0 : 1;
 			e.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n\"skin\" \"-1\"\n";
 			ents.push_back( e );
@@ -1266,17 +1961,18 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	// --- trees -----------------------------------------------------------------
 	stuTree_t T;
 	const int zero[3] = { 0, 0, 0 };
-	const int root = T.Build( cls, size, zero, zero, false );
+	const int root = T.Build( cls, size, zero, zero, false, m.unit, pieces );
 	std::vector<int> leafNum( T.leafs.size(), 0 ), leafOrder;
 	int numLeafs = 1; // 0 = the shared solid leaf
 	for( size_t i = 0; i < T.leafs.size(); i++ )
-		if( T.leafs[i].cls != CLS_SOLID ) { leafNum[i] = numLeafs++; leafOrder.push_back( (int)i ); }
+		if( T.leafs[i].cls != CLS_SOLID && T.leafs[i].cls != CLS_SHAPE && T.leafs[i].cls != CLS_WET ) { leafNum[i] = numLeafs++; leafOrder.push_back( (int)i ); }
 	const int visLeafs = numLeafs - 1;
 	const int entLeaf = numLeafs; // empty leaf shared by the brush entities
 	if( !ents.empty( )) numLeafs++;
 
 	std::vector<stuFace_t> raw, faces;
 	Studio_WorldFaces( m, cls, paint, T, root, raw );
+	Studio_ShapeFaces( m, T, root, raw );
 	if( shell ) for( size_t i = 0; i < raw.size(); i++ ) raw[i].tex = TEX_SKY;
 
 	// faces sorted by node
@@ -1295,12 +1991,9 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		const stuBrushEnt_t &e = ents[i];
 		if( e.ladderAxis < 0 ) continue;
 		const int a = e.ladderAxis, o = 1 - a;
-		for( int z = e.lo[2]; z < e.hi[2]; z += STU_UNIT * 4 ) // short pieces: lightmap size
+		for( int z = e.lo[2]; z < e.hi[2]; z += m.unit * 4 ) // short pieces: lightmap size
 		{
-			stuFace_t F;
-			F.axis = a; F.neg = e.ladderNeg; F.at = e.ladderNeg ? e.lo[a] : e.hi[a];
-			F.u0 = e.lo[o]; F.u1 = e.hi[o]; F.v0 = z; F.v1 = std::min( z + STU_UNIT * 4, e.hi[2] );
-			F.tex = STUT_LADDER; F.leaf = F.node = -1;
+			stuFace_t F = Studio_RectFace( a, e.ladderNeg, e.ladderNeg ? e.lo[a] : e.hi[a], e.lo[o], z, e.hi[o], std::min( z + m.unit * 4, e.hi[2] ), STUT_LADDER );
 			faces.push_back( F );
 			entFaces[i].second++;
 		}
@@ -1314,10 +2007,10 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		int threads = Clamp( (int)std::thread::hardware_concurrency(), 1, 6 );
 		std::vector<std::thread> pool;
 		for( int t = 0; t < threads; t++ )
-			pool.push_back( std::thread( [&faces, &lm, &light, t, threads]() {
+			pool.push_back( std::thread( [&faces, &lm, &light, &W, t, threads]() {
 				for( size_t i = t; i < faces.size(); i += threads )
 					if( faces[i].tex != TEX_SKY && faces[i].tex != STUT_WATER )
-						Studio_LightFace( light, faces[i], lm[i] );
+						Studio_LightFace( light, faces[i], W.off, lm[i] );
 			} ));
 		for( size_t t = 0; t < pool.size(); t++ ) pool[t].join();
 	}
@@ -1330,14 +2023,8 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		for( size_t i = 0; i < faces.size(); i++ )
 		{
 			const stuFace_t &F = faces[i];
-			const int a = F.axis, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
 			if( F.tex == TEX_SKY || F.node < 0 ) continue;
-			for( int c = 0; c < 4; c++ )
-			{
-				std::array<int, 3> p;
-				p[a] = F.at; p[u] = ( c & 1 ) ? F.u1 : F.u0; p[v] = ( c & 2 ) ? F.v1 : F.v0;
-				all.push_back( p );
-			}
+			all.insert( all.end(), F.v.begin(), F.v.end( ));
 		}
 		std::sort( all.begin(), all.end( ));
 		all.erase( std::unique( all.begin(), all.end( )), all.end( ));
@@ -1354,18 +2041,13 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( size_t i = 0; i < faces.size(); i++ )
 	{
 		const stuFace_t &F = faces[i];
-		const int a = F.axis, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
-		std::array<int, 3> c[4];
-		const int uu[4] = { F.u0, F.u0, F.u1, F.u1 }, vv[4] = { F.v0, F.v1, F.v1, F.v0 };
-		for( int k = 0; k < 4; k++ ) { c[k][a] = F.at; c[k][u] = uu[k]; c[k][v] = vv[k]; }
-		if(( a == 1 ) != ( F.neg == 1 )) std::reverse( c, c + 4 );
-
 		std::vector<int> poly;
-		for( int k = 0; k < 4; k++ )
+		for( size_t k = 0; k < F.v.size(); k++ )
 		{
-			const std::array<int, 3> &p = c[k], &q = c[( k + 1 ) % 4];
+			const std::array<int, 3> &p = F.v[k], &q = F.v[( k + 1 ) % F.v.size()];
 			poly.push_back( W.Vert( p ));
 			if( F.tex == TEX_SKY || F.node < 0 ) continue;
+			if(( p[0] != q[0] ) + ( p[1] != q[1] ) + ( p[2] != q[2] ) != 1 ) continue; // slanted edge
 			const int ax = p[0] != q[0] ? 0 : ( p[1] != q[1] ? 1 : 2 );
 			std::array<int, 3> key = { { ax, p[( ax + 1 ) % 3], p[( ax + 2 ) % 3] } };
 			const std::vector<int> &l = onLine[key];
@@ -1381,7 +2063,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		int lightOfs = -1;
 		if( !lm[i].empty( )) { lightOfs = (int)W.L[8].size(); W.L[8].insert( W.L[8].end(), lm[i].begin(), lm[i].end( )); }
 
-		const int texinfo = F.tex * 3 + a, plane = W.planes.Get( a, F.at + W.off[a] );
+		const int texinfo = F.tex * 3 + F.axis, plane = W.planes.Get( F.p.Moved( W.off ));
 		bytes_t &f = W.L[7];
 		if( bsp2 ) { Put<int32_t>( f, plane ); Put<int32_t>( f, F.neg ); Put<int32_t>( f, firstEdge ); Put<int32_t>( f, (int)poly.size( )); Put<int32_t>( f, texinfo ); }
 		else { Put<uint16_t>( f, (uint16_t)plane ); Put<int16_t>( f, (int16_t)F.neg ); Put<int32_t>( f, firstEdge ); Put<int16_t>( f, (int16_t)poly.size( )); Put<int16_t>( f, (int16_t)texinfo ); }
@@ -1395,15 +2077,16 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( size_t i = 0; i < T.nodes.size(); i++, numNodes++ )
 	{
 		const stuTree_t::node_t &n = T.nodes[i];
-		Put<int32_t>( W.L[5], W.planes.Get( n.axis, T.c[n.axis][n.k] + W.off[n.axis] ));
+		Put<int32_t>( W.L[5], W.planes.Get( n.p.Moved( W.off )));
 		for( int s = 0; s < 2; s++ )
 		{
 			int c = n.ch[s];
+			while( c < 0 && ( T.leafs[LEAF_BASE - c].cls == CLS_SHAPE || T.leafs[LEAF_BASE - c].cls == CLS_WET )) c = T.leafs[LEAF_BASE - c].sub;
 			if( c < 0 ) c = -( leafNum[LEAF_BASE - c] + 1 ); // solid = leaf 0 = -1
 			W.Child( W.L[5], c );
 		}
-		for( int k = 0; k < 3; k++ ) W.Bound( W.L[5], T.c[k][n.lo[k]] + W.off[k] );
-		for( int k = 0; k < 3; k++ ) W.Bound( W.L[5], T.c[k][n.hi[k]] + W.off[k] );
+		for( int k = 0; k < 3; k++ ) W.Bound( W.L[5], n.lo[k] + W.off[k] );
+		for( int k = 0; k < 3; k++ ) W.Bound( W.L[5], n.hi[k] + W.off[k] );
 		W.Count( W.L[5], firstFace[i] );
 		W.Count( W.L[5], numFaces[i] );
 	}
@@ -1413,11 +2096,13 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( int h = 0; h < 3; h++ )
 	{
 		stuTree_t Q;
-		const int r = Q.Build( cls, size, H[h], H[h] + 3, true );
+		std::vector<stuBrush_t> grown;
+		for( size_t i = 0; i < pieces.size(); i++ ) grown.push_back( pieces[i].Grown( H[h] + 3 ));
+		const int r = Q.Build( cls, size, H[h], H[h] + 3, true, m.unit, grown );
 		heads[h + 1] = r < 0 ? r : r + numClip;
 		for( size_t i = 0; i < Q.nodes.size(); i++ )
 		{
-			Put<int32_t>( W.L[9], W.planes.Get( Q.nodes[i].axis, Q.c[Q.nodes[i].axis][Q.nodes[i].k] + W.off[Q.nodes[i].axis] ));
+			Put<int32_t>( W.L[9], W.planes.Get( Q.nodes[i].p.Moved( W.off )));
 			for( int s = 0; s < 2; s++ ) { int c = Q.nodes[i].ch[s]; W.Child( W.L[9], c < 0 ? c : c + numClip ); }
 		}
 		numClip += (int)Q.nodes.size();
@@ -1426,7 +2111,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	// --- models ----------------------------------------------------------------------
 	bytes_t &M = W.L[14];
 	for( int k = 0; k < 3; k++ ) Put<float>( M, (float)W.off[k] );
-	for( int k = 0; k < 3; k++ ) Put<float>( M, (float)( size[k] * STU_UNIT + W.off[k] ));
+	for( int k = 0; k < 3; k++ ) Put<float>( M, (float)( size[k] * m.unit + W.off[k] ));
 	for( int k = 0; k < 3; k++ ) Put<float>( M, 0 );
 	for( int k = 0; k < 4; k++ ) Put<int32_t>( M, heads[k] );
 	Put<int32_t>( M, visLeafs ); Put<int32_t>( M, 0 ); Put<int32_t>( M, worldFaces );
@@ -1444,7 +2129,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		char b[256];
 		const float yaw = atan2f( -sun.dir[1], -sun.dir[0] ) * 57.29578f, pitch = -asinf( sun.dir[2] ) * 57.29578f;
 		snprintf( b, sizeof( b ), "{\n\"classname\" \"light_environment\"\n\"origin\" \"0 0 %d\"\n\"angles\" \"0 %d 0\"\n\"pitch\" \"%d\"\n\"_light\" \"%d %d %d 160\"\n}\n",
-			m.sz * STU_UNIT - 40, (int)yaw, (int)pitch, (int)sun.sun[0], (int)sun.sun[1], (int)sun.sun[2] );
+			m.sz * m.unit - 40, (int)yaw, (int)pitch, (int)sun.sun[0], (int)sun.sun[1], (int)sun.sun[2] );
 		text += b;
 	}
 
@@ -1516,7 +2201,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 				if( yaw < 0 ) yaw += 360;
 				text += "{\n";
 				Studio_AddKey( text, "classname", t ? "info_player_deathmatch" : "info_player_start" );
-				Studio_AddKey( text, "origin", Studio_Vec( p[0] * STU_UNIT + 20 + W.off[0], p[1] * STU_UNIT + 20 + W.off[1], p[2] * STU_UNIT + 38 + W.off[2] ));
+				Studio_AddKey( text, "origin", Studio_Vec( p[0] * m.unit + m.unit / 2 + W.off[0], p[1] * m.unit + m.unit / 2 + W.off[1], p[2] * m.unit + 38 + W.off[2] ));
 				Studio_AddKey( text, "angles", Studio_Vec( 0, yaw, 0 ));
 				text += "}\n";
 			}
@@ -1554,7 +2239,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( int t = 0; t < NUM_BSPTEX; t++ ) for( int a = 0; a < 3; a++ )
 	{
 		float r[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-		const float k = (float)STU_TEX / STU_UNIT;
+		const float k = (float)STU_TEX / m.unit;
 		r[a == 0 ? 1 : 0] = k;
 		r[4 + ( a == 2 ? 1 : 2 )] = -k;
 		for( int i = 0; i < 8; i++ ) Put<float>( W.L[6], r[i] );
@@ -1563,7 +2248,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	}
 
 	// --- the rest ------------------------------------------------------------------------------
-	for( size_t i = 0; i < W.verts.size(); i++ ) for( int k = 0; k < 3; k++ ) Put<float>( W.L[3], (float)( W.verts[i][k] + W.off[k] ));
+	for( size_t i = 0; i < W.verts.size(); i++ ) for( int k = 0; k < 3; k++ ) Put<float>( W.L[3], (float)( (double)W.verts[i][k] / STU_FIX + W.off[k] ));
 	std::vector<int> marks;
 	for( int i = 0; i < numLeafs; i++ )
 	{
@@ -1571,7 +2256,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		Put<int32_t>( W.L[10], i == 0 ? -2 : ( l && l->cls == CLS_WATER ? -3 : -1 ));
 		Put<int32_t>( W.L[10], -1 ); // no visibility data
 		for( int s = 0; s < 2; s++ ) for( int k = 0; k < 3; k++ )
-			W.Bound( W.L[10], l ? T.c[k][s ? l->hi[k] : l->lo[k]] + W.off[k] : 0 );
+			W.Bound( W.L[10], l ? ( s ? l->hi[k] : l->lo[k] ) + W.off[k] : 0 );
 		W.Count( W.L[10], (int)marks.size( ));
 		W.Count( W.L[10], (int)leafFaces[i].size( ));
 		Put<int32_t>( W.L[10], 0 );
@@ -1582,9 +2267,12 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( size_t i = 0; i < W.surfEdges.size(); i++ ) Put<int32_t>( W.L[13], W.surfEdges[i] );
 	for( size_t i = 0; i < W.planes.list.size(); i++ )
 	{
-		for( int a = 0; a < 3; a++ ) Put<float>( W.L[1], a == W.planes.list[i].first ? 1.0f : 0.0f );
-		Put<float>( W.L[1], (float)W.planes.list[i].second );
-		Put<int32_t>( W.L[1], W.planes.list[i].first );
+		const stuPlane_t &p = W.planes.list[i];
+		const float l = p.Axis() < 3 ? 1.0f : p.Len();
+		for( int a = 0; a < 3; a++ ) Put<float>( W.L[1], p.n[a] / l );
+		Put<float>( W.L[1], p.d / l );
+		// type of a slanted plane: 3 + its strongest axis
+		Put<int32_t>( W.L[1], p.Axis() < 3 ? p.Axis() : ( abs( p.n[2] ) > abs( p.n[0] ) + abs( p.n[1] ) ? 5 : ( p.n[0] ? 3 : 4 )));
 	}
 
 	info.faces = (int)faces.size(); info.nodes = numNodes; info.leafs = numLeafs; info.clipnodes = numClip; info.verts = (int)W.verts.size();
@@ -1619,6 +2307,7 @@ bool CStudioMap::CompileShell( bytes_t &bsp, int x, int y, int z, const char *sk
 	studioCompileInfo_t tmp;
 	memset( &tmp, 0, sizeof( tmp ));
 	m.sx = x; m.sy = y; m.sz = z;
+	m.unit = STU_LARGE;
 	m.cells.assign( x * y * z, STU_AIR );
 	return Studio_WriteBSP( m, bsp, skyName, true, false, tmp );
 }

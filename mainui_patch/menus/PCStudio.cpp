@@ -433,6 +433,9 @@ static const char *const s_groundValues[STU_GROUND_COUNT] = { "0", "1", "2", "3"
 static const char *const s_skyNames[STU_SKY_COUNT] = { "Day", "Dusk", "Night" };
 static const char *const s_skyValues[STU_SKY_COUNT] = { "0", "1", "2" };
 
+static const char *const s_unitNames[] = { "Small (fits the players)", "Large (first version)" };
+static const char *const s_unitValues[] = { "32", "40" };
+
 static int CvarInt( const char *name ) { return (int)EngFuncs::GetCvarFloat( name ); }
 
 void CMenuPCStudio::DrawNewMap( void )
@@ -446,14 +449,16 @@ void CMenuPCStudio::DrawNewMap( void )
 	DropCvar( 41, 156, 162, 190, NULL, s_groundNames, s_groundValues, STU_GROUND_COUNT, "ui_studio_ground" );
 	Label( 36, 199, "Sky", false, 120 );
 	DropCvar( 42, 156, 196, 190, NULL, s_skyNames, s_skyValues, STU_SKY_COUNT, "ui_studio_sky" );
-	LabelWrap( 36, 240, 310, 70, "The map is kept in maps/studio. It is not shown in the list of Create Server. Large maps need a stronger phone." );
+	Label( 36, 233, "Block size", false, 120 );
+	DropCvar( 43, 156, 230, 190, NULL, s_unitNames, s_unitValues, 2, "ui_studio_unit" );
+	LabelWrap( 36, 262, 310, 60, "The map is kept in maps/studio. It is not shown in the list of Create Server. Large maps need a stronger phone." );
 
 	const int key = CvarInt( "ui_studio_size" ) * 100 + CvarInt( "ui_studio_ground" ) * 10 + CvarInt( "ui_studio_sky" );
 	if( key != m_iNewKey )
 	{
 		m_iNewKey = key;
 		CStudioMap map;
-		map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ));
+		map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ), CvarInt( "ui_studio_unit" ));
 		std::vector<uint8_t> px( PREV_W * PREV_H * 4 );
 		map.RenderOverview( &px[0], PREV_W, PREV_H );
 		m_hNewPic = Studio_MakePicture( "#studio_new.tga", &px[0], PREV_W, PREV_H );
@@ -488,7 +493,7 @@ void CMenuPCStudio::DrawContents( void )
 void CMenuPCStudio::CreateMap( void )
 {
 	CStudioMap map;
-	map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ));
+	map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ), CvarInt( "ui_studio_unit" ));
 	map.title = fields[0].GetBuffer();
 	if( map.title.find_first_not_of( ' ' ) == std::string::npos ) map.title = L( "My map" );
 	const std::string id = Studio_MakeId( map.title.c_str( ));
@@ -559,6 +564,7 @@ static void Studio_RegisterKeep( const char *name, const char *def )
 static void Studio_Precache( void )
 {
 	Studio_RegisterKeep( "ui_studio_size", "48" );
+	Studio_RegisterKeep( "ui_studio_unit", "32" );
 	Studio_RegisterKeep( "ui_studio_ground", "0" );
 	Studio_RegisterKeep( "ui_studio_sky", "0" );
 	Studio_RegisterKeep( "ui_studio_last", "" );
@@ -590,7 +596,7 @@ static HIMAGE Studio_TilePicture( void )
 {
 	const int w = 380, h = 212;
 	CStudioMap map;
-	map.Create( 48, STU_GROUND_FORT, STU_SKY_DAY );
+	map.Create( 48, STU_GROUND_FORT, STU_SKY_DAY, STU_SMALL );
 	std::vector<uint8_t> px( w * h * 4 );
 	map.RenderOverview( &px[0], w, h );
 	return Studio_MakePicture( "#mode_studio.tga", &px[0], w, h );
