@@ -323,7 +323,7 @@ CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServe
 	m_iDragX = m_iDragY = m_iDragStartX = m_iDragStartY = m_iDragCurX = m_iDragCurY = 0;
 }
 
-void UI_PCLoading_StartMap( const char *cmd ); // ConnectionProgress.cpp (patch_mainui.py)
+#include "PCStudio.h" // [cs16-studio] UI_PCServer_*, UI_PCLoading_StartMap
 
 // the engine puts the default back when an existing cvar is registered again,
 // so keep the value that is already there (from config.cfg)
@@ -690,7 +690,7 @@ static int PCSV_ChoiceIndex( const pcsvOpt_t *o )
 }
 
 // [gamemodes] options of the chosen mode (Time limit is the cvar of the Game tab)
-int CMenuPCCreateServer::ModeRows( const pcsvOpt_t *rows[GM_MAX_ROWS] ) const
+static int PCSV_ModeRows( const pcsvOpt_t *rows[GM_MAX_ROWS] )
 {
 	int mode = (int)EngFuncs::GetCvarFloat( "pcsv_gamemode" );
 	const pcsvOpt_t *timeOpt = &s_optGame[0]; // pcsv_timelimit
@@ -716,6 +716,48 @@ int CMenuPCCreateServer::ModeRows( const pcsvOpt_t *rows[GM_MAX_ROWS] ) const
 		break;
 	}
 	return n;
+}
+
+int CMenuPCCreateServer::ModeRows( const pcsvOpt_t *rows[GM_MAX_ROWS] ) const
+{
+	return PCSV_ModeRows( rows );
+}
+
+// [cs16-studio] the same drop down lists for the window of the map builder (see PCStudio.h)
+bool UI_PCServer_Option( int group, int row, const char **cvar, const char **label, const char *const **labels, const char *const **values, int *count )
+{
+	const pcsvOpt_t *rows[GM_MAX_ROWS + 1];
+	int n = 0;
+	if( group == 0 )
+	{
+		rows[n++] = &s_optMode[GM_MODE];
+		n += PCSV_ModeRows( rows + n );
+		if( n == 1 ) rows[n++] = &s_optGame[0]; // classic: time limit
+	}
+	else
+	{
+		rows[n++] = &s_optServer[SO_MAXPLAYERS];
+		rows[n++] = &s_optServer[SO_BOTTYPE];
+		rows[n++] = &s_optServer[SO_BOTS];
+		rows[n++] = &s_optBots[1]; // difficulty
+	}
+	if( row < 0 || row >= n )
+		return false;
+
+	static const char *names[2][GM_MAX_ROWS + 1][16], *vals[2][GM_MAX_ROWS + 1][16];
+	const pcsvOpt_t *o = rows[row];
+	*cvar = o->cvar;
+	*label = o->label;
+	*count = 0;
+	for( int i = 0; i < o->numChoices && i < 16; i++ )
+	{
+		names[group][row][i] = o->choices[i].label;
+		vals[group][row][i] = o->choices[i].value;
+		( *count )++;
+	}
+	*labels = names[group][row];
+	*values = vals[group][row];
+	return true;
 }
 
 void CMenuPCCreateServer::DrawGroup( int x, int y, int w, int h, const char *title )
@@ -1479,22 +1521,11 @@ static int PCSV_WriteModeCfg( char *cfg, int len, int size )
 }
 #undef PCSV_ADD
 
-void CMenuPCCreateServer::Start( void )
+// [cs16-studio] starts a map with the options kept in the pcsv_* cvars (also used by the map builder)
+bool UI_PCServer_StartMap( const char *mapName )
 {
-	if( m_iNumMaps <= 1 )
-	{
-		UI_ShowMessageBox( "No maps found (maps.lst)." );
-		return;
-	}
-
-	int item = m_iMap;
-	if( item <= 0 || item >= m_iNumMaps )
-		item = EngFuncs::RandomLong( 1, m_iNumMaps - 1 );
-	const char *mapName = m_maps[item].name;
 	if( !EngFuncs::IsMapValid( (char *)mapName ))
-		return;
-
-	EngFuncs::CvarSetString( "pcsv_map", m_iMap > 0 ? m_maps[m_iMap].name : "" );
+		return false;
 
 	int players = atoi( EngFuncs::GetCvarString( "pcsv_maxplayers" ));
 	if( players < 2 ) players = 2;
@@ -1510,13 +1541,10 @@ void CMenuPCCreateServer::Start( void )
 
 	EngFuncs::CvarSetValue( "deathmatch", 1.0f );
 
-	// engine cvars
-	hostName.WriteCvar();
-	PCSV_SaveHostName( hostName.GetBuffer( ));
-	password.WriteCvar();
-	UI_SetScriptCvar( "hostname", hostName.GetBuffer() );
+	// engine cvars (the name and the password were written by the window)
+	UI_SetScriptCvar( "hostname", EngFuncs::GetCvarString( "hostname" ));
 	UI_SetScriptCvar( "maxplayers", EngFuncs::GetCvarString( "pcsv_maxplayers" ));
-	UI_SetScriptCvar( "sv_password", password.GetBuffer() );
+	UI_SetScriptCvar( "sv_password", EngFuncs::GetCvarString( "sv_password" ));
 	EngFuncs::CvarSetValue( "sv_lan", EngFuncs::GetCvarFloat( "pcsv_lan" ));
 	EngFuncs::CvarSetValue( "sv_nat", 0 );
 
@@ -1567,6 +1595,31 @@ void CMenuPCCreateServer::Start( void )
 	snprintf( cmd, sizeof( cmd ), "maxplayers %i;latch;map %s;exec pcmenu_server.cfg\n", players, cmd2 );
 	EngFuncs::ClientCmd( false, "disconnect;menu_connectionprogress localserver\n" );
 	UI_PCLoading_StartMap( cmd ); // runs once the loading window is on screen
+	return true;
+}
+
+void CMenuPCCreateServer::Start( void )
+{
+	if( m_iNumMaps <= 1 )
+	{
+		UI_ShowMessageBox( "No maps found (maps.lst)." );
+		return;
+	}
+
+	int item = m_iMap;
+	if( item <= 0 || item >= m_iNumMaps )
+		item = EngFuncs::RandomLong( 1, m_iNumMaps - 1 );
+	const char *mapName = m_maps[item].name;
+	if( !EngFuncs::IsMapValid( (char *)mapName ))
+		return;
+
+	EngFuncs::CvarSetString( "pcsv_map", m_iMap > 0 ? m_maps[m_iMap].name : "" );
+
+	// engine cvars
+	hostName.WriteCvar();
+	PCSV_SaveHostName( hostName.GetBuffer( ));
+	password.WriteCvar();
+	UI_PCServer_StartMap( mapName );
 }
 
 // ---------------------------------------------------------------------------

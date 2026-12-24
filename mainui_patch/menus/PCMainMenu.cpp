@@ -26,6 +26,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "PCStudio.h" // [cs16-studio] mode tiles (PCModes_*)
 
 bool UI_PCConsole_Open( void ); // [cs16-console] PCConsole.cpp
 
@@ -528,6 +529,8 @@ void CMenuPCMain::Draw( void )
 			PCM_Loc( m_items[i].label ), col, QM_LEFT, true );
 	}
 
+	PCModes_Draw( !m_bQuitDlg ); // [cs16-studio] other modes, bottom right
+
 	if( m_bQuitDlg )
 		DrawQuitDialog();
 }
@@ -549,6 +552,7 @@ void CMenuPCMain::DrawBehind( void )
 		PC_Text( f, m_rect[i][0] + (int)( 10 * PCMain_Scale()), m_rect[i][1], m_rect[i][2], m_rect[i][3],
 			PCM_Loc( m_items[i].label ), s.menuText, QM_LEFT, true );
 	}
+	PCModes_Draw( false ); // [cs16-studio]
 }
 
 void CMenuPCMain::DialogRects( int r[2][4], int win[4] ) const
@@ -646,6 +650,8 @@ bool CMenuPCMain::KeyDown( int key )
 	if( key == K_MOUSE1 )
 	{
 		m_iPressed = ItemAt( cx, cy );
+		if( m_iPressed < 0 && PCModes_Key( true )) // [cs16-studio]
+			return true;
 		if( m_iPressed >= 0 )
 			m_iHot = m_iPressed;
 		return true;
@@ -704,6 +710,9 @@ bool CMenuPCMain::KeyUp( int key )
 		return true;
 	}
 
+	if( PCModes_Key( false )) // [cs16-studio]
+		return true;
+
 	int p = m_iPressed;
 	m_iPressed = -1;
 	if( p >= 0 && p == ItemAt( cx, cy ))
@@ -727,6 +736,11 @@ static void PCMain_Precache( void )
 	EngFuncs::CvarRegister( "ui_pc_console", "1", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_logo", "1", FCVAR_ARCHIVE );       // [cs16-logo] game logo above the menu
 	EngFuncs::CvarRegister( "ui_logo_file", "", FCVAR_ARCHIVE );   // own logo picture (empty = logo_game.tga)
+	// background cvars (patch_mainui.py [cs16-bgfit] / [cs16-ingamebg]): registered here, at menu start,
+	// so the values saved in config.cfg are kept (registered later = the default comes back)
+	EngFuncs::CvarRegister( "ui_background_fit", "0", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_ingame_transparent", "1", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_ingame_shade", "70", FCVAR_ARCHIVE );
 	s_pPCMain = new CMenuPCMain();
 	PC_SetNoFrame( s_pPCMain );
 
