@@ -147,9 +147,26 @@ static bool Studio_HasBSP( const char *id )
 	return ok;
 }
 
+// YaPB needs its points before the level starts, and does not make folders for its files
+static void Studio_SaveBotGraph( const char *id, const CStudioMap &map )
+{
+	static const char note[] = "Bot files of the maps made with the map builder.\n";
+	if( !EngFuncs::FileExists( "addons/yapb/data/train/studio/readme.txt", true ))
+		EngFuncs::COM_SaveFile( "addons/yapb/data/train/studio/readme.txt", note, (int)sizeof( note ) - 1 );
+	std::vector<uint8_t> graph;
+	char path[160];
+	snprintf( path, sizeof( path ), "addons/yapb/data/graph/studio/%s.graph", id );
+	if( map.BotGraph( graph ))
+		EngFuncs::COM_SaveFile( path, &graph[0], (int)graph.size( ));
+}
+
 bool Studio_Play( const char *id, const CStudioMap *given )
 {
-	if( !Studio_HasBSP( id ))
+	const bool yapb = EngFuncs::GetCvarFloat( "pcsv_bottype" ) != 0.0f;
+	char graph[160];
+	snprintf( graph, sizeof( graph ), "addons/yapb/data/graph/studio/%s.graph", id );
+	const bool compile = !Studio_HasBSP( id );
+	if( compile || ( yapb && !EngFuncs::FileExists( graph, true )))
 	{
 		CStudioMap loaded;
 		if( !given )
@@ -157,25 +174,20 @@ bool Studio_Play( const char *id, const CStudioMap *given )
 			if( !Studio_LoadMap( id, loaded )) return false;
 			given = &loaded;
 		}
-		std::vector<uint8_t> bsp;
-		studioCompileInfo_t info;
-		if( !given->Compile( bsp, Studio_SkyName( given->sky ), &info ))
-			return false;
-		Studio_DeleteFiles( id, false );
-		char path[128];
-		Studio_Path( path, sizeof( path ), id, "bsp" );
-		if( !EngFuncs::COM_SaveFile( path, &bsp[0], (int)bsp.size( )))
-			return false;
-		Con_Printf( "studio: %s.bsp %d KB, %d faces, %d clip nodes%s\n", id, (int)( bsp.size() / 1024 ), info.faces, info.clipnodes, info.bsp2 ? " (BSP2)" : "" );
-	}
-	if( EngFuncs::GetCvarFloat( "pcsv_bottype" ) != 0.0f )
-	{
-		// YaPB does not make folders for its files
-		static const char note[] = "Bot files of the maps made with the map builder.\n";
-		static const char *const dirs[] = { "addons/yapb/data/graph/studio/readme.txt", "addons/yapb/data/train/studio/readme.txt" };
-		for( int i = 0; i < 2; i++ )
-			if( !EngFuncs::FileExists( dirs[i], true ))
-				EngFuncs::COM_SaveFile( dirs[i], note, (int)sizeof( note ) - 1 );
+		if( compile )
+		{
+			std::vector<uint8_t> bsp;
+			studioCompileInfo_t info;
+			if( !given->Compile( bsp, Studio_SkyName( given->sky ), &info ))
+				return false;
+			Studio_DeleteFiles( id, false );
+			char path[128];
+			Studio_Path( path, sizeof( path ), id, "bsp" );
+			if( !EngFuncs::COM_SaveFile( path, &bsp[0], (int)bsp.size( )))
+				return false;
+			Con_Printf( "studio: %s.bsp %d KB, %d faces, %d clip nodes%s\n", id, (int)( bsp.size() / 1024 ), info.faces, info.clipnodes, info.bsp2 ? " (BSP2)" : "" );
+		}
+		Studio_SaveBotGraph( id, *given );
 	}
 	char map[96];
 	snprintf( map, sizeof( map ), "studio/%s", id );

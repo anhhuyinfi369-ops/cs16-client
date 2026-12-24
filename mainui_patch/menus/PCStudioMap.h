@@ -24,7 +24,7 @@ the Free Software Foundation, either version 3 of the License, or
 #define STU_TEX    32   // texture size
 #define STU_MAXXY  160  // largest map file (the menu makes maps up to 64)
 #define STU_HEIGHT 24
-#define STU_COMPILER_VERSION "2" // written in the .bsp: another number = maps are compiled again
+#define STU_COMPILER_VERSION "3" // written in the .bsp: another number = maps are compiled again
 
 // blocks (values stored in the map file: never renumber)
 enum
@@ -135,6 +135,7 @@ public:
 	void RenderOverview( uint8_t *rgba, int w, int h ) const;
 
 	bool Compile( std::vector<uint8_t> &bsp, const char *skyName, studioCompileInfo_t *info = 0 ) const;
+	bool BotGraph( std::vector<uint8_t> &graph ) const; // walking points for YaPB
 	// empty sky box, big enough for both block sizes: the level that runs while the map is being built
 	static bool CompileShell( std::vector<uint8_t> &bsp, int sx, int sy, int sz, const char *skyName );
 };

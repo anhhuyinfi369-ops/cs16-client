@@ -1788,6 +1788,24 @@ static bool Studio_Standable( const CStudioMap &m, int x, int y, int z )
 	return Studio_Walkable( m, x, y, z ) && m.Solid( x, y, z - 1 );
 }
 
+// A player is as wide as a small block, and a body that touches a wall exactly counts as stuck for
+// the engine: place in the cell with free space on all sides. false = there is none
+static bool Studio_SpawnPlace( const CStudioMap &m, int x, int y, int z, int shift[2] )
+{
+	static const int d[3] = { 0, -3, 3 };
+	for( int i = 0; i < 9; i++ )
+	{
+		const int c[2] = { x * m.unit + m.unit / 2 + d[i % 3], y * m.unit + m.unit / 2 + d[i / 3] };
+		bool ok = c[0] > 16 && c[1] > 16 && c[0] < m.sx * m.unit - 16 && c[1] < m.sy * m.unit - 16; // solid outside
+		for( int v = ( c[1] - 17 ) / m.unit; v <= ( c[1] + 16 ) / m.unit; v++ ) for( int u = ( c[0] - 17 ) / m.unit; u <= ( c[0] + 16 ) / m.unit; u++ )
+			for( int k = 0; k < m.Headroom() && ok; k++ ) ok = !m.Solid( u, v, z + k ) && !m.Shape( u, v, z + k );
+		if( !ok ) continue;
+		shift[0] = d[i % 3]; shift[1] = d[i / 3];
+		return true;
+	}
+	return false;
+}
+
 // The game does not use a spawn point when a player is within 64 units of it, and kills that
 // player when no other point is free
 static bool Studio_SpawnsApart( const std::array<int, 3> &a, const std::array<int, 3> &b, int unit )
@@ -1828,7 +1846,8 @@ static void Studio_Spawns( const CStudioMap &m, std::vector<std::array<int, 3> >
 	for( int pass = 0; pass < 2; pass++ ) for( size_t i = 0; i < queue.size() && out.size() < want; i++ )
 	{
 		const std::array<int, 3> &p = queue[i];
-		if( !Studio_Standable( m, p[0], p[1], p[2] )) continue;
+		int shift[2];
+		if( !Studio_Standable( m, p[0], p[1], p[2] ) || !Studio_SpawnPlace( m, p[0], p[1], p[2], shift )) continue;
 		bool ok = true;
 		for( size_t k = 0; k < taken.size() && ok; k++ )
 			ok = pass ? taken[k] != p : Studio_SpawnsApart( taken[k], p, m.unit );
@@ -1848,6 +1867,8 @@ static bool Studio_AutoSpawn( const CStudioMap &m, bool farSide, std::vector<std
 		for( int z = m.sz - 2; z > 0; z-- )
 			if( Studio_Standable( m, x, y, z ))
 			{
+				int shift[2];
+				if( !Studio_SpawnPlace( m, x, y, z, shift )) break;
 				float dx = (float)( farSide ? m.sx - 4 - x : x - 3 ), dy = (float)( farSide ? m.sy - 4 - y : y - 3 );
 				float d = dx * dx + dy * dy + z * 0.5f;
 				if( d < best ) { best = d; b[0] = x; b[1] = y; b[2] = z; }
@@ -2199,9 +2220,11 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 				const std::array<int, 3> &p = spawn[t][i];
 				int yaw = (int)( atan2f( c[1] - p[1], c[0] - p[0] ) * 57.29578f );
 				if( yaw < 0 ) yaw += 360;
+				int shift[2] = { 0, 0 };
+				Studio_SpawnPlace( m, p[0], p[1], p[2], shift );
 				text += "{\n";
 				Studio_AddKey( text, "classname", t ? "info_player_deathmatch" : "info_player_start" );
-				Studio_AddKey( text, "origin", Studio_Vec( p[0] * m.unit + m.unit / 2 + W.off[0], p[1] * m.unit + m.unit / 2 + W.off[1], p[2] * m.unit + 38 + W.off[2] ));
+				Studio_AddKey( text, "origin", Studio_Vec( p[0] * m.unit + m.unit / 2 + shift[0] + W.off[0], p[1] * m.unit + m.unit / 2 + shift[1] + W.off[1], p[2] * m.unit + 38 + W.off[2] ));
 				Studio_AddKey( text, "angles", Studio_Vec( 0, yaw, 0 ));
 				text += "}\n";
 			}
@@ -2310,4 +2333,690 @@ bool CStudioMap::CompileShell( bytes_t &bsp, int x, int y, int z, const char *sk
 	m.unit = STU_LARGE;
 	m.cells.assign( x * y * z, STU_AIR );
 	return Studio_WriteBSP( m, bsp, skyName, true, false, tmp );
+}
+
+// ---------------------------------------------------------------------------
+// walking points for YaPB (addons/yapb/data/graph/studio/<id>.graph)
+// ---------------------------------------------------------------------------
+// YaPB can look for points by itself, but it checks the way between two points with a thin line and
+// takes a step of 45 units for flat ground: on maps made of blocks the bots run into corners and
+// crates. Here every connection is walked with the real size of a player first.
+#define WALK_STEP  18.0f  // highest step without a jump
+#define WALK_BODY  16.0f  // half of the width of a player
+#define WALK_ROOM  22.0f  // wanted half width between two points
+#define WALK_JUMP  41.0f  // highest jump (one block)
+#define WALK_FALL  170.0f // deepest fall that does not hurt
+#define WALK_LINKS 8      // of YaPB
+#define WALK_MAX   3000   // points, YaPB: 4096
+
+enum { YBF_CROUCH = 1 << 2, YBF_CROSSING = 1 << 3, YBF_GOAL = 1 << 4, YBF_LADDER = 1 << 5, YBF_CAMP = 1 << 7 };
+
+class CStudioWalk
+{
+public:
+	struct link_t { int to; bool jump; float vel[2]; };
+	struct node_t { float p[3]; int cell, flags; float radius, yaw[2]; std::vector<link_t> links; }; // p: feet
+	std::vector<node_t> nodes;
+
+	explicit CStudioWalk( const CStudioMap &map ) : m( map ), q( map.unit / 4 ), nx( map.sx * 4 ), ny( map.sy * 4 ) {}
+	bool Make( void );
+
+private:
+	struct gap_t { float lo, hi; };                          // free space over a small column
+	struct cell_t { int x, y; float px, py, z; bool low; int room, comp, near; int side[4]; }; // side: cell a player can walk to
+	const CStudioMap &m;
+	const int q, nx, ny;
+	std::vector<int> first;       // small columns, a quarter of a block wide
+	std::vector<gap_t> gaps;
+	std::vector<cell_t> cells;    // places to stand: feet in the middle of a block column
+	std::vector<std::vector<int> > column;
+	std::vector<std::vector<int> > grid; // nodes, by column
+
+	void Columns( void );
+	bool Stand( float x, float y, float half, float z, float &floor, float &ceil ) const;
+	bool Walk( const float a[3], const float b[3], float half, bool low ) const;
+	bool Both( const float a[3], const float b[3], float half, bool low ) const { return Walk( a, b, half, low ) && Walk( b, a, half, low ); }
+	void Cells( void );
+	int CellAt( int x, int y, float z, float range ) const;
+	void Center( const cell_t &c, float p[3] ) const { p[0] = c.px; p[1] = c.py; p[2] = c.z; }
+	int AddNode( int cell, int flags );
+	bool Linked( int a, int b ) const { for( size_t i = 0; i < nodes[a].links.size(); i++ ) if( nodes[a].links[i].to == b ) return true; return false; }
+	void Link( int a, int b, bool jump = false );
+	bool TryLink( int a, int b, float range );
+	void LinkNear( int a, float range );
+	void Near( const float p[3], float range, std::vector<int> &out ) const;
+	int Hops( int a, int b, int most ) const;
+	void Thin( void );
+	float Dist( const float a[3], const float b[3] ) const { return sqrtf(( a[0] - b[0] ) * ( a[0] - b[0] ) + ( a[1] - b[1] ) * ( a[1] - b[1] )); }
+};
+
+void CStudioWalk::Columns( void )
+{
+	first.assign( nx * ny + 1, 0 );
+	const float top = (float)( m.sz * m.unit );
+	for( int y = 0; y < ny; y++ ) for( int x = 0; x < nx; x++ )
+	{
+		first[y * nx + x] = (int)gaps.size();
+		float floor = 0;
+		bool open = false;
+		for( int z = 0; z < m.sz; z++ )
+		{
+			const int b = m.Get( x / 4, y / 4, z );
+			float h = Studio_IsSolid( b ) ? 1.0f : 0.0f; // filled from below up to here
+			if( Studio_IsShape( b )) h = Studio_ShapeTop( b, ( x & 3 ) * 0.25f, ( y & 3 ) * 0.25f, ( x & 3 ) * 0.25f + 0.25f, ( y & 3 ) * 0.25f + 0.25f );
+			if( h > 0 && open ) { const gap_t g = { floor, (float)( z * m.unit ) }; gaps.push_back( g ); open = false; }
+			if( h > 0 ) floor = ( z + h ) * m.unit;
+			if( h < 1 ) open = true;
+		}
+		if( open ) { const gap_t g = { floor, top }; gaps.push_back( g ); }
+	}
+	first[nx * ny] = (int)gaps.size();
+}
+
+// box of a player at x, y with the feet at z: where it comes to stand
+bool CStudioWalk::Stand( float x, float y, float half, float z, float &floor, float &ceil ) const
+{
+	const int x0 = (int)floorf(( x - half + 0.5f ) / q ), x1 = (int)floorf(( x + half - 0.5f ) / q );
+	const int y0 = (int)floorf(( y - half + 0.5f ) / q ), y1 = (int)floorf(( y + half - 0.5f ) / q );
+	if( x0 < 0 || y0 < 0 || x1 >= nx || y1 >= ny ) return false;
+	floor = -1; ceil = 1e6f;
+	for( int j = y0; j <= y1; j++ ) for( int i = x0; i <= x1; i++ )
+	{
+		int k = first[j * nx + i];
+		const int e = first[j * nx + i + 1];
+		while( k < e && gaps[k].hi <= z + WALK_STEP ) k++;
+		if( k == e || gaps[k].lo > z + WALK_STEP ) return false;
+		floor = std::max( floor, gaps[k].lo ); ceil = std::min( ceil, gaps[k].hi );
+	}
+	return true;
+}
+
+bool CStudioWalk::Walk( const float a[3], const float b[3], float half, bool low ) const
+{
+	const float need = low ? 37.0f : 72.0f;
+	const int steps = std::max( 1, (int)ceilf( Dist( a, b ) / 4 ));
+	float z = a[2], f, c;
+	for( int i = 0; i <= steps; i++ )
+	{
+		const float t = (float)i / steps;
+		if( !Stand( a[0] + ( b[0] - a[0] ) * t, a[1] + ( b[1] - a[1] ) * t, half, z, f, c )) return false;
+		if( f < z - WALK_STEP || c - f < need ) return false; // edge, low ceiling
+		z = f;
+	}
+	return fabsf( z - b[2] ) <= WALK_STEP;
+}
+
+int CStudioWalk::CellAt( int x, int y, float z, float range ) const
+{
+	if( x < 0 || y < 0 || x >= m.sx || y >= m.sy ) return -1;
+	int best = -1;
+	const std::vector<int> &c = column[y * m.sx + x];
+	for( size_t i = 0; i < c.size(); i++ )
+	{
+		const float d = fabsf( cells[c[i]].z - z );
+		if( d <= range ) { best = c[i]; range = d; }
+	}
+	return best;
+}
+
+static const int s_walkSide[4][2] = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } };
+
+void CStudioWalk::Cells( void )
+{
+	column.resize( m.sx * m.sy ); grid.resize( m.sx * m.sy );
+	for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const float cx = ( x + 0.5f ) * m.unit, cy = ( y + 0.5f ) * m.unit;
+		float last = -100;
+		for( int z = 0; z < m.sz; z++ )
+		{
+			float f, c;
+			if( !Stand( cx, cy, WALK_BODY, (float)( z * m.unit ) - WALK_STEP + 1, f, c ) && !Stand( cx, cy, WALK_BODY, (float)( z * m.unit ), f, c )) continue;
+			if( f <= last + 1 || f <= 0 || c - f < 37 ) continue;
+			// a bit away from the walls; a gap exactly as wide as the player is closed for the engine
+			static const float shift[3] = { 0, -6, 6 };
+			cell_t n;
+			bool ok = false;
+			for( int i = 0; i < 9 && !ok; i++ )
+			{
+				float g, h;
+				n.px = cx + shift[i % 3]; n.py = cy + shift[i / 3];
+				ok = Stand( n.px, n.py, WALK_BODY + 1.5f, f, g, h ) && fabsf( g - f ) <= WALK_STEP && h - f >= 37;
+			}
+			if( !ok ) continue;
+			last = f;
+			n.x = x; n.y = y; n.z = f; n.low = c - f < 72; n.room = 0; n.comp = -1; n.near = -1;
+			for( int k = 0; k < 4; k++ ) n.side[k] = -1;
+			column[y * m.sx + x].push_back( (int)cells.size( ));
+			cells.push_back( n );
+		}
+	}
+	for( size_t i = 0; i < cells.size(); i++ ) for( int k = 0; k < 2; k++ )
+	{
+		cell_t &a = cells[i];
+		const int j = CellAt( a.x + s_walkSide[k][0], a.y + s_walkSide[k][1], a.z, m.unit + 8.0f );
+		float p[3], r[3];
+		if( j < 0 ) continue;
+		Center( a, p ); Center( cells[j], r );
+		if( Both( p, r, WALK_BODY + 1.5f, a.low || cells[j].low )) { a.side[k] = j; cells[j].side[k + 2] = (int)i; }
+	}
+	// places that belong together
+	int comps = 0;
+	std::vector<int> queue;
+	for( size_t i = 0; i < cells.size(); i++ )
+	{
+		if( cells[i].comp >= 0 ) continue;
+		queue.assign( 1, (int)i ); cells[i].comp = comps;
+		for( size_t h = 0; h < queue.size(); h++ ) for( int k = 0; k < 4; k++ )
+		{
+			const int n = cells[queue[h]].side[k];
+			if( n >= 0 && cells[n].comp < 0 ) { cells[n].comp = comps; queue.push_back( n ); }
+		}
+		comps++;
+	}
+	// distance to the next wall or edge
+	queue.clear();
+	for( size_t i = 0; i < cells.size(); i++ )
+	{
+		bool edge = false;
+		for( int k = 0; k < 4; k++ )
+		{
+			const int n = cells[i].side[k];
+			if( n < 0 || cells[n].side[( k + 1 ) & 3] < 0 ) edge = true;
+		}
+		cells[i].room = edge ? 0 : -1;
+		if( edge ) queue.push_back( (int)i );
+	}
+	for( size_t h = 0; h < queue.size(); h++ ) for( int k = 0; k < 4; k++ )
+	{
+		const int n = cells[queue[h]].side[k];
+		if( n >= 0 && cells[n].room < 0 ) { cells[n].room = cells[queue[h]].room + 1; queue.push_back( n ); }
+	}
+}
+
+int CStudioWalk::AddNode( int cell, int flags )
+{
+	node_t n;
+	const cell_t &c = cells[cell];
+	Center( c, n.p );
+	n.cell = cell; n.flags = flags | ( c.low ? YBF_CROUCH : 0 ); n.radius = 0; n.yaw[0] = n.yaw[1] = 0;
+	nodes.push_back( n );
+	grid[c.y * m.sx + c.x].push_back( (int)nodes.size() - 1 );
+	return (int)nodes.size() - 1;
+}
+
+void CStudioWalk::Link( int a, int b, bool jump )
+{
+	if( a == b || Linked( a, b )) return;
+	link_t l;
+	l.to = b; l.jump = jump; l.vel[0] = l.vel[1] = 0;
+	if( jump )
+	{
+		// in the air above one block from 0.15 s to 0.52 s
+		const float speed = std::min( 230.0f, Dist( nodes[a].p, nodes[b].p ) / 0.37f ), d = std::max( 1.0f, Dist( nodes[a].p, nodes[b].p ));
+		for( int k = 0; k < 2; k++ ) l.vel[k] = ( nodes[b].p[k] - nodes[a].p[k] ) / d * speed;
+	}
+	nodes[a].links.push_back( l );
+}
+
+void CStudioWalk::Near( const float p[3], float range, std::vector<int> &out ) const
+{
+	out.clear();
+	const int r = (int)( range / m.unit ) + 1, cx = (int)( p[0] / m.unit ), cy = (int)( p[1] / m.unit );
+	for( int y = std::max( 0, cy - r ); y <= std::min( m.sy - 1, cy + r ); y++ ) for( int x = std::max( 0, cx - r ); x <= std::min( m.sx - 1, cx + r ); x++ )
+	{
+		const std::vector<int> &g = grid[y * m.sx + x];
+		for( size_t i = 0; i < g.size(); i++ )
+			if( Dist( p, nodes[g[i]].p ) <= range ) out.push_back( g[i] );
+	}
+}
+
+bool CStudioWalk::TryLink( int a, int b, float range )
+{
+	if( a == b || Linked( a, b )) return a != b;
+	const node_t &A = nodes[a], &B = nodes[b];
+	if( cells[A.cell].comp != cells[B.cell].comp ) return false;
+	const bool low = (( A.flags | B.flags ) & YBF_CROUCH ) != 0;
+	const float d = Dist( A.p, B.p );
+	if( d > range || !( Both( A.p, B.p, WALK_ROOM, low ) || ( d <= 130 && Both( A.p, B.p, WALK_BODY + 1.5f, low )))) return false;
+	Link( a, b ); Link( b, a );
+	return true;
+}
+
+void CStudioWalk::LinkNear( int a, float range )
+{
+	std::vector<int> near;
+	Near( nodes[a].p, range, near );
+	for( size_t i = 0; i < near.size(); i++ ) TryLink( a, near[i], range );
+}
+
+// number of connections from a to b, most + 1 = more
+int CStudioWalk::Hops( int a, int b, int most ) const
+{
+	std::vector<int> at( 1, a ), next, seen( 1, a );
+	for( int h = 0; h <= most; h++ )
+	{
+		next.clear();
+		for( size_t i = 0; i < at.size(); i++ )
+		{
+			if( at[i] == b ) return h;
+			for( size_t k = 0; k < nodes[at[i]].links.size(); k++ )
+			{
+				const int t = nodes[at[i]].links[k].to;
+				if( std::find( seen.begin(), seen.end(), t ) == seen.end( )) { seen.push_back( t ); next.push_back( t ); }
+			}
+		}
+		at.swap( next );
+	}
+	return most + 1;
+}
+
+// connections that are as good as two shorter ones, then the longest of too many
+void CStudioWalk::Thin( void )
+{
+	for( int pass = 0; pass < 2; pass++ ) for( size_t a = 0; a < nodes.size(); a++ )
+	{
+		for( ;; )
+		{
+			std::vector<link_t> &l = nodes[a].links;
+			if( pass && l.size() <= WALK_LINKS ) break;
+			int worst = -1;
+			float worstCost = pass ? 1e9f : 1.06f;
+			for( size_t i = 0; i < l.size(); i++ )
+			{
+				const int b = l[i].to;
+				if( l[i].jump || !Linked( b, (int)a ) || (( nodes[a].flags | nodes[b].flags ) & YBF_LADDER )) continue;
+				const float d = Dist( nodes[a].p, nodes[b].p );
+				for( size_t k = 0; k < l.size(); k++ )
+				{
+					const int c = l[k].to;
+					if( c == b || l[k].jump || !Linked( c, b ) || !Linked( b, c ) || !Linked( c, (int)a )) continue;
+					const float cost = ( Dist( nodes[a].p, nodes[c].p ) + Dist( nodes[c].p, nodes[b].p )) / std::max( 1.0f, d );
+					if( cost < worstCost ) { worstCost = cost; worst = (int)i; }
+				}
+			}
+			if( worst < 0 ) break;
+			const int b = l[worst].to;
+			l.erase( l.begin() + worst );
+			std::vector<link_t> &o = nodes[b].links;
+			for( size_t i = 0; i < o.size(); i++ ) if( o[i].to == (int)a ) { o.erase( o.begin() + i ); break; }
+		}
+		if( pass && nodes[a].links.size() > WALK_LINKS ) nodes[a].links.resize( WALK_LINKS );
+	}
+}
+
+bool CStudioWalk::Make( void )
+{
+	Columns();
+	Cells();
+	if( cells.empty( )) return false;
+
+	int comps = 0;
+	for( size_t i = 0; i < cells.size(); i++ ) comps = std::max( comps, cells[i].comp + 1 );
+	std::vector<int> size( comps, 0 );
+	std::vector<uint8_t> want( comps, 0 ), used( comps, 0 );
+	for( size_t i = 0; i < cells.size(); i++ ) size[cells[i].comp]++;
+
+	// ---- start, bomb places, ladders ----
+	std::vector<int> goals;
+	struct ladder_t { int foot, top, exit; };
+	std::vector<ladder_t> ladders;
+	std::vector<int> open;
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int b = m.Get( x, y, z );
+		if( !Studio_IsDevice( b )) continue;
+		const int c = CellAt( x, y, (float)( z * m.unit ), m.unit * 0.75f );
+		if( b == STU_DEV_LADDER )
+		{
+			if( c < 0 || m.Get( x, y, z - 1 ) == STU_DEV_LADDER ) continue;
+			ladder_t l;
+			l.foot = c; l.top = z; l.exit = -1;
+			while( m.Get( x, y, l.top ) == STU_DEV_LADDER ) l.top++;
+			for( int k = 0; k < 4; k++ )
+			{
+				const int e = CellAt( x + s_walkSide[k][0], y + s_walkSide[k][1], (float)( l.top * m.unit ), m.unit + 1.0f );
+				if( e >= 0 && cells[e].comp != cells[c].comp && ( l.exit < 0 || size[cells[e].comp] > size[cells[l.exit].comp] )) l.exit = e;
+			}
+			if( l.exit >= 0 ) ladders.push_back( l );
+			continue;
+		}
+		if( c < 0 ) continue;
+		if( b == STU_DEV_BOMBA || b == STU_DEV_BOMBB ) goals.push_back( c );
+		want[cells[c].comp] = 1;
+		if( b == STU_DEV_CT || b == STU_DEV_T ) open.push_back( cells[c].comp );
+	}
+	if( open.empty( )) // no start placed: the largest place
+		open.push_back( (int)( std::max_element( size.begin(), size.end( )) - size.begin( )));
+
+	// ---- steps of one block and falls between places that are not joined by walking ----
+	struct hop_t { int from, to; bool jump; };
+	std::vector<hop_t> hops;
+	for( size_t i = 0; i < cells.size(); i++ ) for( int k = 0; k < 4; k++ )
+	{
+		const cell_t &a = cells[i];
+		const int x = a.x + s_walkSide[k][0], y = a.y + s_walkSide[k][1];
+		if( a.low || x < 0 || y < 0 || x >= m.sx || y >= m.sy ) continue;
+		const std::vector<int> &col = column[y * m.sx + x];
+		for( size_t n = 0; n < col.size(); n++ )
+		{
+			const cell_t &b = cells[col[n]];
+			const float h = a.z - b.z; // a is the upper one
+			if( b.comp == a.comp || b.low || h <= 0 || h > WALK_FALL ) continue;
+			float p[3], r[3], f, c;
+			Center( a, p ); Center( b, r );
+			if( !Stand( r[0], r[1], WALK_BODY, a.z, f, c ) || f != b.z || c < a.z + 72 ) continue; // the way down is free
+			hop_t s;
+			s.from = (int)i; s.to = col[n]; s.jump = false;
+			hops.push_back( s );
+			if( h <= WALK_JUMP ) { s.from = col[n]; s.to = (int)i; s.jump = true; hops.push_back( s ); }
+		}
+	}
+	// places that can be reached from a start and left again
+	std::vector<uint8_t> out( comps, 0 ), back( comps, 0 );
+	for( size_t i = 0; i < open.size(); i++ ) out[open[i]] = back[open[i]] = 1;
+	for( bool more = true; more; )
+	{
+		more = false;
+		for( size_t i = 0; i < hops.size(); i++ )
+		{
+			const int a = cells[hops[i].from].comp, b = cells[hops[i].to].comp;
+			if( out[a] && !out[b] ) out[b] = 1, more = true;
+			if( back[b] && !back[a] ) back[a] = 1, more = true;
+		}
+		for( size_t i = 0; i < ladders.size(); i++ )
+		{
+			const int a = cells[ladders[i].foot].comp, b = cells[ladders[i].exit].comp;
+			if( out[a] != out[b] ) out[a] = out[b] = 1, more = true;
+			if( back[a] != back[b] ) back[a] = back[b] = 1, more = true;
+		}
+	}
+	// the top of a crate is no place to go to, but steps of small places can lead to a large one
+	for( int c = 0; c < comps; c++ ) used[c] = out[c] && back[c] && ( size[c] >= 40 || want[c] );
+	for( size_t i = 0; i < ladders.size(); i++ )
+	{
+		const int a = cells[ladders[i].foot].comp, b = cells[ladders[i].exit].comp;
+		if( out[a] && back[a] ) used[a] = used[b] = 1;
+	}
+	// shortest chains of steps from every start to these places and back
+	std::sort( open.begin(), open.end( ));
+	open.erase( std::unique( open.begin(), open.end( )), open.end( ));
+	const std::vector<uint8_t> large( used );
+	for( size_t o = 0; o < open.size(); o++ ) for( int way = 0; way < 2; way++ )
+	{
+		std::vector<int> from( comps, -1 ), queue( 1, open[o] );
+		std::vector<uint8_t> tied( comps, 0 );
+		tied[open[o]] = 1;
+		for( size_t h = 0; h < queue.size(); h++ )
+		{
+			for( size_t i = 0; i < hops.size() + ladders.size() * 2; i++ )
+			{
+				int a, b;
+				if( i < hops.size( )) { a = cells[hops[i].from].comp; b = cells[hops[i].to].comp; }
+				else
+				{
+					const ladder_t &l = ladders[( i - hops.size( )) / 2];
+					a = cells[l.foot].comp; b = cells[l.exit].comp;
+					if(( i - hops.size( )) & 1 ) std::swap( a, b );
+				}
+				if( way ) std::swap( a, b );
+				if( a == queue[h] && !tied[b] && out[b] && back[b] ) { tied[b] = 1; from[b] = a; queue.push_back( b ); }
+			}
+		}
+		for( int c = 0; c < comps; c++ ) if( large[c] )
+			for( int a = from[c]; a >= 0; a = from[a] ) used[a] = 1;
+	}
+
+	// ---- points ----
+	for( size_t i = 0; i < goals.size(); i++ ) if( used[cells[goals[i]].comp] ) AddNode( goals[i], YBF_GOAL );
+	std::vector<std::pair<int, int> > order;
+	for( size_t i = 0; i < cells.size(); i++ )
+		if( used[cells[i].comp] ) order.push_back( std::make_pair( -std::min( cells[i].room, 4 ), (int)i ));
+	std::sort( order.begin(), order.end( ));
+	std::vector<int> near;
+	for( size_t i = 0; i < order.size() && nodes.size() < WALK_MAX; i++ )
+	{
+		const cell_t &c = cells[order[i].second];
+		float p[3];
+		Center( c, p );
+		Near( p, c.room >= 2 ? 118.0f : 84.0f, near );
+		bool covered = false;
+		for( size_t k = 0; k < near.size() && !covered; k++ )
+		{
+			const node_t &n = nodes[near[k]];
+			covered = cells[n.cell].comp == c.comp && Both( n.p, p, WALK_BODY, c.low || ( n.flags & YBF_CROUCH ));
+		}
+		if( !covered ) AddNode( order[i].second, 0 );
+	}
+	for( size_t i = 0; i < nodes.size(); i++ ) LinkNear( (int)i, 200 );
+
+	// ---- the points must join the same places as walking does ----
+	for( int pass = 0; pass < 12; pass++ )
+	{
+		std::vector<int> queue;
+		for( size_t i = 0; i < cells.size(); i++ ) cells[i].near = -1;
+		for( size_t i = 0; i < nodes.size(); i++ ) if( cells[nodes[i].cell].near < 0 ) { cells[nodes[i].cell].near = (int)i; queue.push_back( nodes[i].cell ); }
+		for( size_t h = 0; h < queue.size(); h++ ) for( int k = 0; k < 4; k++ )
+		{
+			const int n = cells[queue[h]].side[k];
+			if( n >= 0 && cells[n].near < 0 ) { cells[n].near = cells[queue[h]].near; queue.push_back( n ); }
+		}
+		std::vector<std::pair<int, int> > done;
+		size_t added = 0;
+		for( size_t h = 0; h < queue.size() && nodes.size() < WALK_MAX; h++ ) for( int k = 0; k < 4; k++ )
+		{
+			const int i = queue[h], n = cells[i].side[k];
+			if( n < 0 || cells[n].near == cells[i].near ) continue;
+			const std::pair<int, int> pair( std::min( cells[n].near, cells[i].near ), std::max( cells[n].near, cells[i].near ));
+			if( std::find( done.begin(), done.end(), pair ) != done.end( )) continue;
+			done.push_back( pair );
+			if( Hops( pair.first, pair.second, 3 ) <= 3 ) continue;
+			const int at = cells[n].room > cells[i].room ? n : i;
+			const int place = nodes[cells[at].near].cell == at ? ( at == n ? i : n ) : at;
+			if( nodes[cells[place].near].cell == place ) continue;
+			LinkNear( AddNode( place, 0 ), 200 );
+			added++;
+		}
+		if( !added ) break;
+	}
+	Thin();
+
+	// ---- jumps, falls, ladders ----
+	std::vector<std::pair<int, int> > joined;
+	for( size_t i = 0; i < hops.size() && nodes.size() < WALK_MAX; i++ )
+	{
+		const cell_t &a = cells[hops[i].from], &b = cells[hops[i].to];
+		if( !used[a.comp] || !used[b.comp] ) continue;
+		// one for each pair of places every 5 blocks
+		bool have = false;
+		float pa[3], pb[3];
+		Center( a, pa ); Center( b, pb );
+		for( size_t k = 0; k < joined.size() && !have; k++ )
+		{
+			const node_t &x = nodes[joined[k].first], &y = nodes[joined[k].second];
+			have = cells[x.cell].comp == a.comp && cells[y.cell].comp == b.comp && Dist( x.p, pa ) < 5 * m.unit;
+		}
+		if( have ) continue;
+		int from = hops[i].from, to = hops[i].to;
+		if( hops[i].jump ) // a short run up
+		{
+			for( int k = 0; k < 4; k++ ) if( s_walkSide[k][0] == a.x - b.x && s_walkSide[k][1] == a.y - b.y && a.side[k] >= 0 ) { from = a.side[k]; break; }
+		}
+		int n[2];
+		for( int k = 0; k < 2; k++ )
+		{
+			const int cell = k ? to : from;
+			n[k] = -1;
+			const std::vector<int> &g = grid[cells[cell].y * m.sx + cells[cell].x];
+			for( size_t j = 0; j < g.size(); j++ ) if( nodes[g[j]].cell == cell ) n[k] = g[j];
+			if( n[k] < 0 ) { n[k] = AddNode( cell, 0 ); LinkNear( n[k], 130 ); }
+		}
+		if( nodes[n[0]].links.size() >= WALK_LINKS ) nodes[n[0]].links.pop_back();
+		Link( n[0], n[1], hops[i].jump );
+		joined.push_back( std::make_pair( n[0], n[1] ));
+	}
+	for( size_t i = 0; i < ladders.size() && nodes.size() + 4 < WALK_MAX; i++ )
+	{
+		if( !used[cells[ladders[i].foot].comp] || !used[cells[ladders[i].exit].comp] ) continue;
+		const int exit = AddNode( ladders[i].exit, 0 ), foot = AddNode( ladders[i].foot, YBF_LADDER );
+		// close to the wall with the ladder, the same choice as in the compiler: only there a player touches it
+		const cell_t &c = cells[ladders[i].foot];
+		const int z0 = (int)( c.z / m.unit + 0.5f );
+		static const int d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		int best = 0, score = -1;
+		for( int k = 0; k < 4; k++ )
+		{
+			int n = 0;
+			for( int z = z0; z < ladders[i].top; z++ ) n += m.Solid( c.x + d[k][0], c.y + d[k][1], z );
+			if( n > score ) { score = n; best = k; }
+		}
+		float at[2] = { ( c.x + 0.5f ) * m.unit, ( c.y + 0.5f ) * m.unit };
+		at[best / 2] += ( m.unit / 2 - 17.0f ) * ( best & 1 ? -1 : 1 );
+		for( int k = 0; k < 2; k++ ) nodes[foot].p[k] = at[k];
+		LinkNear( exit, 130 );
+		std::vector<int> close;
+		Near( nodes[foot].p, 130, close );
+		for( size_t k = 0; k < close.size(); k++ )
+		{
+			const node_t &n = nodes[close[k]];
+			float p[3];
+			Center( c, p );
+			if( close[k] == foot || cells[n.cell].comp != c.comp || ( n.flags & YBF_LADDER ) || !Both( n.p, p, WALK_BODY + 1.5f, ( n.flags & YBF_CROUCH ) || c.low )) continue;
+			Link( foot, close[k] ); Link( close[k], foot );
+		}
+		int last = foot;
+		const float top = ladders[i].top * (float)m.unit - 18;
+		for( float z = nodes[foot].p[2]; z < top; )
+		{
+			z = top - z > 200 ? z + 160 : top;
+			const int n = AddNode( ladders[i].foot, YBF_LADDER );
+			nodes[n].p[0] = at[0]; nodes[n].p[1] = at[1]; nodes[n].p[2] = z;
+			Link( last, n ); Link( n, last );
+			last = n;
+		}
+		Link( last, exit ); Link( exit, last );
+	}
+	Thin();
+	for( int pass = 0; pass < 3; pass++ ) // dead ends along a wall: nothing to do there
+	{
+		std::vector<int> in( nodes.size(), 0 );
+		for( size_t i = 0; i < nodes.size(); i++ ) for( size_t k = 0; k < nodes[i].links.size(); k++ ) in[nodes[i].links[k].to]++;
+		for( size_t i = 0; i < nodes.size(); i++ )
+		{
+			if( nodes[i].flags || nodes[i].links.size() != 1 || in[i] != 1 || cells[nodes[i].cell].room > 0 ) continue;
+			std::vector<link_t> &o = nodes[nodes[i].links[0].to].links;
+			for( size_t k = 0; k < o.size(); k++ ) if( o[k].to == (int)i ) { o.erase( o.begin() + k ); nodes[i].links.clear(); break; }
+		}
+	}
+
+	// ---- only points that belong to the start ----
+	{
+		std::vector<int> num( nodes.size(), -1 );
+		for( size_t o = 0; o < open.size(); o++ )
+		{
+			std::vector<uint8_t> go( nodes.size(), 0 ), home( nodes.size(), 0 ); // reached from the start, start reached from here
+			for( size_t i = 0; i < nodes.size(); i++ )
+				if( cells[nodes[i].cell].comp == open[o] && !nodes[i].links.empty( )) { go[i] = home[i] = 1; break; }
+			for( bool more = true; more; )
+			{
+				more = false;
+				for( size_t i = 0; i < nodes.size(); i++ ) for( size_t k = 0; k < nodes[i].links.size(); k++ )
+				{
+					const int t = nodes[i].links[k].to;
+					if( go[i] && !go[t] ) go[t] = 1, more = true;
+					if( home[t] && !home[i] ) home[i] = 1, more = true;
+				}
+			}
+			for( size_t i = 0; i < nodes.size(); i++ ) if( go[i] && home[i] ) num[i] = 0;
+		}
+		std::vector<node_t> keep;
+		for( size_t i = 0; i < nodes.size(); i++ ) { if( num[i] == 0 ) { num[i] = (int)keep.size(); keep.push_back( nodes[i] ); } else num[i] = -1; }
+		for( size_t i = 0; i < keep.size(); i++ ) for( size_t k = 0; k < keep[i].links.size(); )
+		{
+			const int t = num[keep[i].links[k].to];
+			if( t < 0 ) keep[i].links.erase( keep[i].links.begin() + k );
+			else keep[i].links[k++].to = t;
+		}
+		nodes.swap( keep );
+	}
+
+	// ---- free space around a point: the bots do not all walk the same line ----
+	for( size_t i = 0; i < nodes.size(); i++ )
+	{
+		node_t &n = nodes[i];
+		for( size_t k = 0; k < goals.size(); k++ ) // the bomb zone is 3 x 3 blocks
+			if( abs( cells[goals[k]].x - cells[n.cell].x ) <= 1 && abs( cells[goals[k]].y - cells[n.cell].y ) <= 1 && fabsf( cells[goals[k]].z - n.p[2] ) < m.unit ) n.flags |= YBF_GOAL;
+		bool plain = !( n.flags & ( YBF_GOAL | YBF_LADDER | YBF_CROUCH ));
+		for( size_t k = 0; k < n.links.size(); k++ ) if( n.links[k].jump || ( nodes[n.links[k].to].flags & YBF_LADDER )) plain = false;
+		for( float r = 16; plain && r <= 48; r += 16 )
+		{
+			for( int d = 0; d < 16 && plain; d++ )
+			{
+				const float e[3] = { n.p[0] + cosf( d * 0.3926991f ) * ( r + 8 ), n.p[1] + sinf( d * 0.3926991f ) * ( r + 8 ), n.p[2] };
+				float f, c;
+				plain = Stand( e[0], e[1], WALK_BODY, n.p[2], f, c ) && fabsf( f - n.p[2] ) < 12 && Walk( n.p, e, WALK_BODY, false );
+			}
+			if( plain ) n.radius = r;
+		}
+	}
+	return nodes.size() >= 8;
+}
+
+bool CStudioMap::BotGraph( bytes_t &out ) const
+{
+	CStudioWalk w( *this );
+	if( !w.Make( )) return false;
+	int off[3];
+	OriginOffset( off );
+
+	bytes_t raw;
+	for( size_t i = 0; i < w.nodes.size(); i++ )
+	{
+		const CStudioWalk::node_t &n = w.nodes[i];
+		const float up = ( n.flags & YBF_CROUCH ) ? 18.0f : 36.0f;
+		Put<int32_t>( raw, (int)i ); Put<int32_t>( raw, n.flags );
+		for( int k = 0; k < 3; k++ ) Put<float>( raw, n.p[k] + off[k] + ( k == 2 ? up : 0 ));
+		for( int k = 0; k < 6; k++ ) Put<float>( raw, 0 ); // directions of a camp point
+		Put<float>( raw, n.radius ); Put<float>( raw, -1 ); Put<float>( raw, 0 ); // light: measured by the bot
+		for( size_t k = 0; k < WALK_LINKS; k++ )
+		{
+			const bool have = k < n.links.size();
+			int dist = 0;
+			if( have )
+			{
+				const float *a = n.p, *b = w.nodes[n.links[k].to].p;
+				dist = (int)sqrtf(( a[0] - b[0] ) * ( a[0] - b[0] ) + ( a[1] - b[1] ) * ( a[1] - b[1] ) + ( a[2] - b[2] ) * ( a[2] - b[2] ));
+			}
+			Put<float>( raw, have ? n.links[k].vel[0] : 0 ); Put<float>( raw, have ? n.links[k].vel[1] : 0 ); Put<float>( raw, 0 );
+			Put<int32_t>( raw, dist );
+			Put<uint16_t>( raw, have && n.links[k].jump ? 1 : 0 );
+			Put<int16_t>( raw, have ? n.links[k].to : -1 );
+		}
+		Put<int32_t>( raw, 0 );
+	}
+
+	// packed format of YaPB (ULZ): everything as one run that is not packed
+	bytes_t pack;
+	pack.push_back( 7 << 5 );
+	unsigned run = (unsigned)raw.size() - 7;
+	while( run >= 128 ) { run -= 128; pack.push_back( (uint8_t)( 128 + ( run & 127 ))); run >>= 7; }
+	pack.push_back( (uint8_t)run );
+	pack.insert( pack.end(), raw.begin(), raw.end( ));
+
+	out.clear();
+	const char magic[4] = { 'B', 'P', 'A', 'Y' };
+	out.insert( out.end(), magic, magic + 4 );
+	Put<int32_t>( out, 2 );               // version of the graph file
+	Put<int32_t>( out, 8 | 64 );          // graph + author; not "analyzed": such bots jump on every slope
+	Put<int32_t>( out, (int)w.nodes.size( ));
+	Put<int32_t>( out, (int)pack.size( )); Put<int32_t>( out, (int)raw.size( ));
+	out.insert( out.end(), pack.begin(), pack.end( ));
+	char author[32];
+	memset( author, 0, sizeof( author ));
+	strcpy( author, "Map builder" );
+	out.insert( out.end(), author, author + 32 );
+	Put<int32_t>( out, 0 );               // size of the .bsp, 0 = not checked
+	memset( author, 0, sizeof( author ));
+	out.insert( out.end(), author, author + 32 );
+	return true;
 }
