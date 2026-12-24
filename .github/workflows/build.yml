@@ -141,6 +141,14 @@ jobs:
             echo "No regamedll_patch/patch_amxx_fix.py, server may crash with AMXX fake commands"
           fi
 
+      - name: Apply ReGameDLL patches (map builder)
+        run: |
+          if [ -f regamedll_patch/patch_studio.py ]; then
+            python3 regamedll_patch/patch_studio.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_studio.py, blocks of the map builder all sound like concrete"
+          fi
+
       - name: Configure (client + menu + server)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
