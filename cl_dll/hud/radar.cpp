@@ -1002,6 +1002,9 @@ void CHudRadar::LoadMinimap( const char *level )
 	// "maps/de_dust.bsp" -> "de_dust"
 	const char *start = strrchr( level, '/' );
 	start = start ? start + 1 : level;
+	// maps of the map builder: "maps/studio/x.bsp" -> "studio/x", the menu makes their picture
+	if( !strncmp( level, "maps/studio/", 12 ))
+		start = level + 5;
 	strncpy( name, start, sizeof( name ) - 1 );
 	name[sizeof( name ) - 1] = 0;
 
