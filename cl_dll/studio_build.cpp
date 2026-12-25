@@ -26,9 +26,17 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdio.h>
 #include <vector>
 
+#ifndef APIENTRY
+#ifdef _WIN32
+#define APIENTRY __stdcall
+#else
+#define APIENTRY
+#endif
+#endif
+
 static IStudioBuild *s_pBuild;
 static bool s_bActive;
-static int s_tex[64];             // engine textures
+static int s_tex[128];            // engine textures
 static vec3_t s_org, s_fwd, s_right, s_up;
 static float s_tanX, s_tanY;      // half of the view
 
@@ -147,7 +155,7 @@ static int Studio_Texture( int index )
 	if( !s_tex[index] )
 	{
 		char name[32];
-		snprintf( name, sizeof( name ), "*studio_block%d", index );
+		snprintf( name, sizeof( name ), "*studio%d_%d", s_pBuild->TextureVersion(), index );
 		s_tex[index] = gRenderAPI.GL_FindTexture( name );
 		if( !s_tex[index] )
 		{
@@ -161,60 +169,105 @@ static int Studio_Texture( int index )
 	return s_tex[index];
 }
 
+typedef void ( APIENTRY *pfnGlEnable_t )( unsigned int );
+typedef void ( APIENTRY *pfnGlAlphaFunc_t )( unsigned int, float );
+
+// pictures with holes: drawn like solid ones, but the empty points are left out. false = this
+// renderer cannot do it, then they are blended
+static bool Studio_AlphaTest( bool on )
+{
+	static pfnGlEnable_t enable, disable;
+	static pfnGlAlphaFunc_t func;
+	static bool tried;
+	if( !tried )
+	{
+		tried = true;
+		if( gRenderAPI.GL_GetProcAddress )
+		{
+			enable = (pfnGlEnable_t)gRenderAPI.GL_GetProcAddress( "glEnable" );
+			disable = (pfnGlEnable_t)gRenderAPI.GL_GetProcAddress( "glDisable" );
+			func = (pfnGlAlphaFunc_t)gRenderAPI.GL_GetProcAddress( "glAlphaFunc" );
+		}
+	}
+	if( !enable || !disable || !func )
+		return false;
+	const unsigned int ALPHA_TEST = 0x0BC0, GREATER = 0x0204;
+	if( on ) { enable( ALPHA_TEST ); func( GREATER, 0.5f ); }
+	else { disable( ALPHA_TEST ); func( GREATER, 0.0f ); }
+	return true;
+}
+
+static void Studio_DrawQuads( const studioBatch_t &b, float scale, float du, float dv, float alpha )
+{
+	triangleapi_t *tri = gEngfuncs.pTriAPI;
+	tri->Begin( TRI_QUADS );
+	int quads = 0;
+	for( int v = 0; v + 3 < b.numVerts; v += 4 )
+	{
+		const studioVert_t *q = b.verts + v;
+		if( q->side < 6 && b.kind < STUDIO_WATER )
+		{
+			// sides that look away from the camera
+			const int a = q->side >> 1;
+			const float d = s_org[a] - q->pos[a];
+			if(( q->side & 1 ) ? d >= 0 : d <= 0 )
+				continue;
+		}
+		if( ++quads > 512 )
+		{
+			// the GLES1 renderer has a small buffer and checks it only between two blocks
+			tri->End();
+			tri->Begin( TRI_QUADS );
+			quads = 1;
+		}
+		for( int k = 0; k < 4; k++, q++ )
+		{
+			tri->Color4ub( q->color[0], q->color[1], q->color[2], (unsigned char)( q->color[3] * alpha ));
+			tri->TexCoord2f( q->uv[0] * scale + du, q->uv[1] * scale + dv );
+			tri->Vertex3f( q->pos[0], q->pos[1], q->pos[2] );
+		}
+	}
+	tri->End();
+}
+
 void Studio_DrawBlocks( bool blend )
 {
 	if( !s_bActive )
 		return;
-
 	static const studioBatch_t *list;
 	static int count;
 	if( !blend ) // the first of the two calls of a frame
 		count = s_pBuild->Batches( &list );
 
 	triangleapi_t *tri = gEngfuncs.pTriAPI;
-	bool any = false;
+	const float now = fmodf( gEngfuncs.GetClientTime(), 400.0f );
+	int mode = -1; // kind of the last batch: solid, cut, see-through
+	bool test = false;
 	for( int i = 0; i < count; i++ )
 	{
 		const studioBatch_t &b = list[i];
-		if( b.blend != blend || !Studio_BoxVisible( b.mins, b.maxs ))
+		if(( b.kind != STUDIO_SOLID ) != blend || !Studio_BoxVisible( b.mins, b.maxs ))
 			continue;
-		if( !any )
+		const int want = b.kind < STUDIO_BLEND ? b.kind : (int)STUDIO_BLEND;
+		if( want != mode )
 		{
-			tri->RenderMode( blend ? kRenderTransAlpha : kRenderNormal );
+			if( test ) Studio_AlphaTest( false );
+			test = want == STUDIO_CUT && Studio_AlphaTest( true );
+			tri->RenderMode( want == STUDIO_SOLID || test ? kRenderNormal : kRenderTransAlpha );
 			tri->CullFace( TRI_NONE );
-			any = true;
+			mode = want;
 		}
 		gRenderAPI.GL_Bind( 0, Studio_Texture( b.texture ));
-		tri->Begin( TRI_QUADS );
-		int quads = 0;
-		for( int v = 0; v + 3 < b.numVerts; v += 4 )
+		if( b.kind == STUDIO_WATER )
 		{
-			const studioVert_t *q = b.verts + v;
-			if( q->side < 6 )
-			{
-				// sides that look away from the camera
-				const int a = q->side >> 1;
-				const float d = s_org[a] - q->pos[a];
-				if(( q->side & 1 ) ? d >= 0 : d <= 0 )
-					continue;
-			}
-			if( ++quads > 512 )
-			{
-				// the GLES1 renderer has a small buffer and checks it only between two blocks
-				tri->End();
-				tri->Begin( TRI_QUADS );
-				quads = 1;
-			}
-			for( int k = 0; k < 4; k++, q++ )
-			{
-				tri->Color4ub( q->color[0], q->color[1], q->color[2], q->color[3] );
-				tri->TexCoord2f( q->uv[0], q->uv[1] );
-				tri->Vertex3f( q->pos[0], q->pos[1], q->pos[2] );
-			}
+			Studio_DrawQuads( b, 1.0f, 0.04f * now + 0.03f * sinf( now * 0.9f ), 0.025f * now, 1.0f );
+			Studio_DrawQuads( b, 0.6f, -0.03f * now, 0.03f * now + 0.04f * sinf( now * 0.7f ), 0.6f );
 		}
-		tri->End();
+		else Studio_DrawQuads( b, 1.0f, 0.0f, b.kind == STUDIO_FALL ? -0.9f * now : 0.0f, 1.0f );
 	}
-	if( any )
+	if( test )
+		Studio_AlphaTest( false );
+	if( mode >= 0 )
 	{
 		tri->Color4f( 1, 1, 1, 1 );
 		tri->CullFace( TRI_FRONT );

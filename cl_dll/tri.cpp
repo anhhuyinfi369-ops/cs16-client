@@ -47,8 +47,15 @@ void RenderFog()
 	if( cl_fog_b )
 		fog.color[2] = cl_fog_b->value;
 	
-	gEngfuncs.pTriAPI->FogParams( fog.density, fog.affectsSkyBox );
-	gEngfuncs.pTriAPI->Fog( fog.color, 100.0f, 2000.0f, g_iWaterLevel <= 1 ? fog.density > 0.0f : 0 );
+	// [cs16-studio] FogParams also changes the density of the engine's own fog below the water
+	// surface. Without a fog of the level leave it alone, or water never has fog.
+	static bool s_bFogOn = false;
+	const bool bFog = fog.density > 0.0f && g_iWaterLevel <= 1;
+	if ( bFog )
+		gEngfuncs.pTriAPI->FogParams( fog.density, fog.affectsSkyBox );
+	if ( bFog || s_bFogOn )
+		gEngfuncs.pTriAPI->Fog( fog.color, 100.0f, 2000.0f, bFog );
+	s_bFogOn = bFog;
 }
 
 /*
