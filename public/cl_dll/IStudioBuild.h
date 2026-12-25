@@ -25,12 +25,22 @@ struct studioVert_t
 	unsigned char side;       // axis * 2 + (normal is negative), 6 = seen from both sides
 };
 
+// how the triangles are drawn; from CUT on after the world
+enum
+{
+	STUDIO_SOLID = 0,
+	STUDIO_CUT,               // picture with holes (plants)
+	STUDIO_BLEND,             // see-through, with the alpha of the vertices
+	STUDIO_WATER,             // see-through, the picture moves in two layers
+	STUDIO_FALL,              // see-through, the picture runs down
+};
+
 struct studioBatch_t          // quads, 4 vertices each
 {
 	const studioVert_t *verts;
 	int numVerts;
 	int texture;              // GetTexture index, -1 = white
-	bool blend;               // draw after the world, with alpha
+	int kind;                 // STUDIO_*
 	float mins[3], maxs[3];
 };
 
@@ -48,9 +58,10 @@ public:
 	virtual void Camera( float origin[3], float angles[3] ) = 0;      // called once per frame
 	virtual int  Batches( const studioBatch_t **list ) = 0;
 	virtual int  NumTextures( void ) = 0;
+	virtual int  TextureVersion( void ) = 0; // another number after the player changed the pictures
 	virtual const unsigned char *GetTexture( int index, int *width, int *height ) = 0; // RGBA
 };
 
-#define STUDIOBUILD_INTERFACE_VERSION "PCStudioBuild001"
+#define STUDIOBUILD_INTERFACE_VERSION "PCStudioBuild002"
 
 #endif // ISTUDIOBUILD_H
