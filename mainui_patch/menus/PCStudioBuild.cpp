@@ -26,6 +26,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <array>
 
 #define SHELL_NAME   "studio/_xay"
 #define TOUCH_TMP    "studio_touch_tmp.cfg"
@@ -59,7 +60,7 @@ struct studioFinger_t
 	float rawY;        // last y as the engine gave it
 };
 
-struct studioChange_t { int index; uint8_t before, after; };
+struct studioChange_t { int index; studioCell_t before, after; };
 typedef std::vector<studioChange_t> studioStep_t;
 
 struct studioChunk_t
@@ -106,6 +107,7 @@ private:
 	void EndStep( void );
 	void Revert( bool redo );
 	void MarkDirty( int x, int y );
+	void DoorDirty( int x, int y, int before, int after );
 
 	// view
 	float m_pos[3], m_vel[3], m_yaw, m_pitch; // m_pos: the eye
@@ -122,15 +124,24 @@ private:
 	int m_iTool, m_iSlot;
 	int m_hotbar[8];
 	int m_iShape, m_iTurn;      // shape of the new blocks, quarter turns added to the view direction
+	bool m_bSmall;              // blocks of half the size. Then cells, corners and areas of the tools are counted in small blocks
+	bool Small( void ) const { return m_bSmall && ( m_iTool == TOOL_SINGLE || m_iTool == TOOL_FILL ) && Studio_IsSolid( m_hotbar[m_iSlot] ); }
+	int GetUnit( const int c[3] ) const; // block of the current size
+	void SetUnit( int x, int y, int z, int b );
+	bool Free( const int c[3] ) const;   // a small block can be put there
+	void DoorPlace( std::vector<std::array<int, 3> > &cells ) const; // blocks of a new door
+	void RemoveWhole( const int c[3] );  // all of a door, of a high plant
 	int BlockAt( const int cell[3] ) const; // block with the chosen shape for this cell
 	int ShapeDir( void ) const;
 	int m_iMarks;               // corners set for fill / copy
 	int m_mark[2][3];
-	std::vector<uint8_t> m_clip;
+	bool m_bMarkSmall;          // the first corner is counted in small blocks
+	std::vector<studioCell_t> m_clip;
 	int m_clipSize[3];
 	bool m_bTarget, m_bHit;
 	int m_target[3];            // cell for a new block
 	int m_hitCell[3];           // block under the crosshair
+	int m_hitSmall[3];          // small block under the crosshair
 	double m_flNextAct;
 	void Aim( void );
 	void Act( bool place );
@@ -152,7 +163,7 @@ private:
 	void AddPlant( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] );
 	void BuildDevices( void );
 	void AddBox( std::vector<studioVert_t> &out, const float lo[3], const float hi[3], const uint8_t col[4], bool textured );
-	void AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4] );
+	void AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4], bool small = false );
 
 	// fingers and buttons
 	studioFinger_t m_fingers[MAX_FINGERS];
@@ -210,7 +221,7 @@ CStudioBuild::CStudioBuild()
 	m_stick[0] = m_stick[1] = 0;
 	m_bUp = m_bDown = m_bJump = false;
 	memset( m_keys, 0, sizeof( m_keys ));
-	m_iTool = 0; m_iSlot = 0; m_iMarks = 0; m_iShape = SHAPE_FULL; m_iTurn = 0;
+	m_iTool = 0; m_iSlot = 0; m_iMarks = 0; m_iShape = SHAPE_FULL; m_iTurn = 0; m_bSmall = m_bMarkSmall = false;
 	memset( m_mark, 0, sizeof( m_mark )); memset( m_clipSize, 0, sizeof( m_clipSize ));
 	m_bTarget = m_bHit = false;
 	memset( m_target, 0, sizeof( m_target )); memset( m_hitCell, 0, sizeof( m_hitCell ));
@@ -423,18 +434,78 @@ void CStudioBuild::MarkDirty( int x, int y )
 		if( i >= 0 && j >= 0 && i < m_cx && j < m_cy ) m_chunks[j * m_cx + i].dirty = true;
 }
 
+// the look of a door depends on all its blocks
+void CStudioBuild::DoorDirty( int x, int y, int before, int after )
+{
+	if( !Studio_IsDoor( before ) && !Studio_IsDoor( after )) return;
+	for( int k = -8; k <= 8; k += 4 ) { MarkDirty( Clamp( x + k, 0, m_map.sx - 1 ), y ); MarkDirty( x, Clamp( y + k, 0, m_map.sy - 1 )); }
+}
+
+int CStudioBuild::GetUnit( const int c[3] ) const
+{
+	if( !Small( )) return m_map.Get( c[0], c[1], c[2] );
+	if( c[0] < 0 || c[1] < 0 || c[2] < 0 ) return STU_AIR;
+	const int b = m_map.Get( c[0] >> 1, c[1] >> 1, c[2] >> 1 );
+	uint8_t part[8];
+	return Studio_MiniParts( b, part ) ? part[( c[0] & 1 ) + 2 * ( c[1] & 1 ) + 4 * ( c[2] & 1 )] : b;
+}
+
+bool CStudioBuild::Free( const int c[3] ) const
+{
+	uint8_t part[8];
+	return c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && m_map.Inside( c[0] >> 1, c[1] >> 1, c[2] >> 1 ) &&
+		Studio_MiniParts( m_map.Get( c[0] >> 1, c[1] >> 1, c[2] >> 1 ), part ) && !GetUnit( c );
+}
+
+void CStudioBuild::SetUnit( int x, int y, int z, int b )
+{
+	uint8_t part[8];
+	if( x < 0 || y < 0 || z < 0 || !Studio_MiniParts( m_map.Get( x >> 1, y >> 1, z >> 1 ), part )) return;
+	part[( x & 1 ) + 2 * ( y & 1 ) + 4 * ( z & 1 )] = (uint8_t)b;
+	const int cell = Studio_MiniCell( part );
+	if( cell < 0 ) { Note( "Too many different small blocks on this map", 4.0f ); return; }
+	SetCell( x >> 1, y >> 1, z >> 1, cell );
+}
+
+// a door is two blocks wide and high enough to walk through, across the direction of the view
+void CStudioBuild::DoorPlace( std::vector<std::array<int, 3> > &cells ) const
+{
+	cells.clear();
+	const int a = ( (int)floorf( m_yaw / 90.0f + 0.5f ) & 1 ) ? 0 : 1; // axis of the door
+	int side = 0;
+	for( int s = 1; s >= -1 && !side; s -= 2 )
+		if( !m_map.Get( m_target[0] + ( a ? 0 : s ), m_target[1] + ( a ? s : 0 ), m_target[2] ) &&
+			m_map.Inside( m_target[0] + ( a ? 0 : s ), m_target[1] + ( a ? s : 0 ), m_target[2] )) side = s;
+	for( int k = 0; k < ( side ? 2 : 1 ); k++ ) for( int z = 0; z < m_map.Headroom(); z++ )
+	{
+		const std::array<int, 3> c = { { m_target[0] + ( a ? 0 : k * side ), m_target[1] + ( a ? k * side : 0 ), m_target[2] + z } };
+		if( !m_map.Inside( c[0], c[1], c[2] ) || m_map.Get( c[0], c[1], c[2] )) break;
+		cells.push_back( c );
+	}
+}
+
+void CStudioBuild::RemoveWhole( const int c[3] )
+{
+	const int b = m_map.Get( c[0], c[1], c[2] );
+	int lo[3] = { c[0], c[1], c[2] }, hi[3] = { c[0] + 1, c[1] + 1, c[2] + 1 };
+	if( Studio_IsDoor( b )) m_map.DoorRect( c[0], c[1], c[2], lo, hi );
+	else if( b == STU_HIGHGRASS ) while( m_map.Get( c[0], c[1], hi[2] ) == b ) hi[2]++;
+	for( int z = lo[2]; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ ) SetCell( x, y, z, STU_AIR );
+}
+
 void CStudioBuild::SetCell( int x, int y, int z, int b )
 {
 	if( !m_map.Inside( x, y, z )) return;
 	studioChange_t c;
 	c.index = m_map.Index( x, y, z );
 	c.before = m_map.cells[c.index];
-	c.after = (uint8_t)b;
+	c.after = (studioCell_t)b;
 	if( c.before == c.after ) return;
 	m_map.cells[c.index] = c.after;
 	m_iBlocks += ( c.after != 0 ) - ( c.before != 0 );
 	m_step.push_back( c );
 	MarkDirty( x, y );
+	DoorDirty( x, y, c.before, c.after );
 	m_bDevsDirty |= Studio_IsDevice( c.before ) || Studio_IsDevice( c.after );
 }
 
@@ -463,10 +534,11 @@ void CStudioBuild::Revert( bool redo )
 	for( size_t n = 0; n < s.size(); n++ )
 	{
 		const studioChange_t &c = s[redo ? n : s.size() - 1 - n];
-		const uint8_t old = m_map.cells[c.index], v = redo ? c.after : c.before;
+		const studioCell_t old = m_map.cells[c.index], v = redo ? c.after : c.before;
 		m_map.cells[c.index] = v;
 		m_iBlocks += ( v != 0 ) - ( old != 0 );
 		MarkDirty( c.index % m_map.sx, c.index / m_map.sx % m_map.sy );
+		DoorDirty( c.index % m_map.sx, c.index / m_map.sx % m_map.sy, old, v );
 		m_bDevsDirty |= Studio_IsDevice( old ) || Studio_IsDevice( v );
 	}
 	to.push_back( s );
@@ -489,6 +561,7 @@ void CStudioBuild::SetTool( int tool )
 // what the crosshair points at
 void CStudioBuild::Aim( void )
 {
+	if( m_iMarks == 1 && m_bMarkSmall != Small( )) m_iMarks = 0; // another size since the first corner
 	const float d2r = 3.14159265f / 180.0f;
 	const float dir[3] = { cosf( m_pitch * d2r ) * cosf( m_yaw * d2r ), cosf( m_pitch * d2r ) * sinf( m_yaw * d2r ), -sinf( m_pitch * d2r ) };
 	studioHit_t h;
@@ -499,22 +572,36 @@ void CStudioBuild::Aim( void )
 		for( int a = 0; a < 3; a++ ) m_target[a] = m_hitCell[a] = h.cell[a];
 		m_target[h.axis] += h.dir;
 		m_bTarget = m_map.Inside( m_target[0], m_target[1], m_target[2] );
+		for( int a = 0; a < 3; a++ )
+		{
+			const float p = m_pos[a] + dir[a] * h.dist; // a little inside the side that was hit
+			m_hitSmall[a] = Clamp( (int)floorf(( p - h.n[a] * 0.01f ) * 2.0f ), h.cell[a] * 2, h.cell[a] * 2 + 1 );
+		}
+		if( Small( ))
+		{
+			for( int a = 0; a < 3; a++ ) m_target[a] = m_hitSmall[a];
+			m_target[h.axis] += h.dir;
+			// the upper half of a slope
+			if( GetUnit( m_target ) && h.axis == 2 ) m_target[2] += h.dir;
+			m_bTarget = Free( m_target );
+		}
 		return;
 	}
+	const int f = Small() ? 2 : 1;
 	// nothing there: the floor of an empty map, or a free cell in front of the player
 	if( dir[2] < -0.02f )
 	{
 		float t = m_pos[2] / -dir[2];
 		if( t < REACH )
 		{
-			m_target[0] = (int)floorf( m_pos[0] + dir[0] * t ); m_target[1] = (int)floorf( m_pos[1] + dir[1] * t ); m_target[2] = 0;
-			m_bTarget = m_map.Inside( m_target[0], m_target[1], 0 );
+			m_target[0] = (int)floorf(( m_pos[0] + dir[0] * t ) * f ); m_target[1] = (int)floorf(( m_pos[1] + dir[1] * t ) * f ); m_target[2] = 0;
+			m_bTarget = f == 2 ? Free( m_target ) : m_map.Inside( m_target[0], m_target[1], 0 );
 		}
 	}
 	if( !m_bTarget )
 	{
-		for( int a = 0; a < 3; a++ ) m_target[a] = (int)floorf( m_pos[a] + dir[a] * 5.0f );
-		m_bTarget = m_map.Inside( m_target[0], m_target[1], m_target[2] );
+		for( int a = 0; a < 3; a++ ) m_target[a] = (int)floorf(( m_pos[a] + dir[a] * 5.0f ) * f );
+		m_bTarget = f == 2 ? Free( m_target ) : m_map.Inside( m_target[0], m_target[1], m_target[2] );
 	}
 }
 
@@ -535,7 +622,7 @@ int CStudioBuild::BlockAt( const int c[3] ) const
 	if( m_iShape == SHAPE_HALF ) return Studio_MakeShape( block, STU_HALF, 0 );
 	// the gentle slope needs two blocks: the second half is put behind a first half
 	static const int dx[4] = { 1, 0, -1, 0 }, dy[4] = { 0, 1, 0, -1 };
-	const int b = m_map.Get( c[0] - dx[dir], c[1] - dy[dir], c[2] );
+	const int before[3] = { c[0] - dx[dir], c[1] - dy[dir], c[2] }, b = GetUnit( before );
 	return GentleHalf( block, Studio_IsShape( b ) && Studio_ShapeKind( b ) == STU_SLOPE_LOW && Studio_ShapeDir( b ) == dir, dir );
 }
 
@@ -547,7 +634,15 @@ void CStudioBuild::Act( bool place )
 	if( m_iTool == TOOL_PICK && place )
 	{
 		if( !m_bHit ) return;
-		const int b = m_map.Get( m_hitCell[0], m_hitCell[1], m_hitCell[2] );
+		int b = m_map.Get( m_hitCell[0], m_hitCell[1], m_hitCell[2] );
+		m_bSmall = Studio_IsMini( b );
+		if( m_bSmall )
+		{
+			uint8_t part[8];
+			Studio_MiniParts( b, part );
+			b = part[( m_hitSmall[0] & 1 ) + 2 * ( m_hitSmall[1] & 1 ) + 4 * ( m_hitSmall[2] & 1 )];
+			if( !b ) return;
+		}
 		m_hotbar[m_iSlot] = Studio_ShapeMaterial( b );
 		static const int shapes[STU_KINDS] = { SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_GENTLE, SHAPE_HALF };
 		m_iShape = Studio_IsShape( b ) ? shapes[Studio_ShapeKind( b )] : SHAPE_FULL;
@@ -565,10 +660,11 @@ void CStudioBuild::Act( bool place )
 		// corners: the block itself when copying or clearing, the free cell when filling
 		const bool onBlock = m_bHit && ( m_iTool == TOOL_COPY ? m_iMarks < 2 : !place );
 		if( !onBlock && !m_bTarget ) return;
-		const int *c = onBlock ? m_hitCell : m_target;
+		const bool small = Small();
+		const int *c = onBlock ? ( small ? m_hitSmall : m_hitCell ) : m_target;
 
 		if( m_iMarks < 2 ) memcpy( m_mark[m_iMarks], c, sizeof( m_mark[0] ));
-		if( m_iMarks == 0 ) { m_iMarks = 1; return; }
+		if( m_iMarks == 0 ) { m_iMarks = 1; m_bMarkSmall = small; return; }
 
 		int lo[3], hi[3];
 		if( m_iMarks == 1 )
@@ -578,16 +674,33 @@ void CStudioBuild::Act( bool place )
 		{
 			const int dir = ShapeDir(), a = dir & 1;
 			const bool sloped = place && Studio_IsShape( block ) && m_iShape != SHAPE_HALF, flight = sloped && hi[2] - lo[2] > 1;
-			for( int z = lo[2]; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
+			const int f = small ? 2 : 1;
+			for( int cz = lo[2] / f; cz * f < hi[2]; cz++ ) for( int cy = lo[1] / f; cy * f < hi[1]; cy++ ) for( int cx = lo[0] / f; cx * f < hi[0]; cx++ )
 			{
-				if( !sloped ) { SetCell( x, y, z, place ? block : STU_AIR ); continue; }
+			uint8_t part[8];
+			if( small && !Studio_MiniParts( m_map.Get( cx, cy, cz ), part ))
+			{
+				if( place ) continue;
+				memset( part, 0, sizeof( part )); // cannot be divided: cleared as a whole
+			}
+			for( int k = 0; k < f * f * f; k++ )
+			{
+				const int x = cx * f + ( k & 1 ), y = cy * f + ( k >> 1 & 1 ), z = cz * f + ( k >> 2 );
+				if( x < lo[0] || y < lo[1] || z < lo[2] || x >= hi[0] || y >= hi[1] || z >= hi[2] ) continue;
+				const auto set = [&]( int b ) { if( small ) part[k] = (uint8_t)b; else SetCell( x, y, z, b ); };
+				if( !sloped ) { set( place ? block : STU_AIR ); continue; }
 				// one layer: all blocks; more layers: stairs or a ramp over the whole area, solid below,
 				// and the blocks that are already there stay
 				const int t = dir >= 2 ? hi[a] - 1 - ( a ? y : x ) : ( a ? y : x ) - lo[a];
 				const int shape = m_iShape == SHAPE_GENTLE ? GentleHalf( block, ( t & 1 ) != 0, dir ) : block;
 				const int top = lo[2] + ( m_iShape == SHAPE_GENTLE ? t / 2 : t );
-				if( !flight ) SetCell( x, y, z, shape );
-				else if( z <= top && !m_map.Get( x, y, z )) SetCell( x, y, z, z == top ? shape : Studio_ShapeMaterial( block ));
+				if( !flight ) set( shape );
+				else if( z <= top && !( small ? part[k] : m_map.Get( x, y, z ))) set( z == top ? shape : Studio_ShapeMaterial( block ));
+			}
+			if( !small ) continue;
+			const int cell = Studio_MiniCell( part );
+			if( cell >= 0 ) SetCell( cx, cy, cz, cell );
+			else Note( "Too many different small blocks on this map", 4.0f );
 			}
 			m_iMarks = 0;
 			EndStep();
@@ -596,7 +709,7 @@ void CStudioBuild::Act( bool place )
 		{
 			m_clip.clear();
 			for( int z = lo[2]; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
-				m_clip.push_back( (uint8_t)m_map.Get( x, y, z ));
+				m_clip.push_back( (studioCell_t)m_map.Get( x, y, z ));
 			for( int a = 0; a < 3; a++ ) m_clipSize[a] = hi[a] - lo[a];
 			m_iMarks = 2;
 			Note( "Copied. Place = paste here", 4.0f );
@@ -614,19 +727,47 @@ void CStudioBuild::Act( bool place )
 	if( place )
 	{
 		if( !m_bTarget || m_iTool == TOOL_PICK ) return;
+		if( Studio_IsDoor( block ))
+		{
+			std::vector<std::array<int, 3> > door;
+			DoorPlace( door );
+			for( size_t i = 0; i < door.size(); i++ ) SetCell( door[i][0], door[i][1], door[i][2], block );
+			if( (int)door.size() < 2 * m_map.Headroom( )) Note( "There is not enough room: a door needs 2 free blocks in width", 5.0f );
+			EndStep();
+			return;
+		}
+		const bool small = Small();
+		const int cell[3] = { m_target[0] / ( small ? 2 : 1 ), m_target[1] / ( small ? 2 : 1 ), m_target[2] / ( small ? 2 : 1 ) };
+		int put = block;
+		if( small )
+		{
+			uint8_t part[8];
+			Studio_MiniParts( m_map.Get( cell[0], cell[1], cell[2] ), part );
+			part[( m_target[0] & 1 ) + 2 * ( m_target[1] & 1 ) + 4 * ( m_target[2] & 1 )] = (uint8_t)block;
+			put = std::max( Studio_MiniCell( part ), 0 );
+		}
 		if( !m_bFly && ( Studio_IsSolid( block ) || Studio_IsModel( block ) || Studio_IsGlass( block )))
 		{
 			// not into the player
-			const int old = m_map.Get( m_target[0], m_target[1], m_target[2] );
-			m_map.Set( m_target[0], m_target[1], m_target[2], block );
-			const bool in = Blocked( m_pos );
-			m_map.Set( m_target[0], m_target[1], m_target[2], old );
+			const int old = m_map.Get( cell[0], cell[1], cell[2] );
+			const bool before = Blocked( m_pos );
+			m_map.Set( cell[0], cell[1], cell[2], put );
+			const bool in = Blocked( m_pos ) && !before;
+			m_map.Set( cell[0], cell[1], cell[2], old );
 			if( in ) return;
 		}
-		SetCell( m_target[0], m_target[1], m_target[2], block );
+		if( small ) SetUnit( m_target[0], m_target[1], m_target[2], block );
+		else SetCell( cell[0], cell[1], cell[2], block );
+		if( block == STU_HIGHGRASS && !m_map.Get( cell[0], cell[1], cell[2] + 1 )) SetCell( cell[0], cell[1], cell[2] + 1, block );
 	}
 	else if( m_bHit )
-		SetCell( m_hitCell[0], m_hitCell[1], m_hitCell[2], STU_AIR );
+	{
+		uint8_t part[8];
+		const int b = m_map.Get( m_hitCell[0], m_hitCell[1], m_hitCell[2] );
+		if( m_bSmall && ( Studio_IsMini( b ) || Studio_IsSolid( b ) || Studio_IsShape( b )) && Studio_MiniParts( b, part ))
+			SetUnit( m_hitSmall[0], m_hitSmall[1], m_hitSmall[2], STU_AIR );
+		else RemoveWhole( m_hitCell );
+	}
 	EndStep();
 }
 
@@ -642,7 +783,13 @@ bool CStudioBuild::Blocked( const float p[3] ) const
 			{
 				const int b = m_map.Get( x, y, z );
 				if( z < 0 || Studio_IsSolid( b ) || b == STU_GLASS ) return true;
-				if(( Studio_IsModel( b ) || b == STU_WINDOW ) && feet < z + Studio_ShapeTop( m_map.Model( x, y, z ), p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y )) return true;
+				if( Studio_IsMini( b ))
+				{
+					float span[STU_PIECES][2];
+					const int n = Studio_ShapeFill( b, p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y, span );
+					for( int i = 0; i < n; i++ ) if( feet < z + span[i][1] && head > z + span[i][0] ) return true;
+				}
+				else if(( Studio_IsModel( b ) || b == STU_WINDOW ) && feet < z + Studio_ShapeTop( m_map.Model( x, y, z ), p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y )) return true;
 			}
 	return false;
 }
@@ -776,7 +923,7 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 	studioQuad_t quads[STU_QUADS];
 	const int model = block, cell[3] = { x, y, z };
 	const int n = Studio_ShapeQuads( model, quads );
-	block &= 255;
+	block %= STU_JOIN;
 	const bool shape = Studio_IsShape( block );
 	for( int i = 0; i < n; i++ )
 	{
@@ -787,7 +934,7 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 			int c[3] = { x, y, z };
 			c[a] += ( q.side & 1 ) ? -1 : 1;
 			if( m_map.Solid( c[0], c[1], c[2] ) || c[2] < 0 ) continue;
-			if(( shape ? a < 2 && a != ( Studio_ShapeDir( block ) & 1 ) : block != STU_BOX && block != STU_LANTERN ) && m_map.Get( c[0], c[1], c[2] ) == block ) continue;
+			if( !Studio_IsMini( block ) && ( shape ? a < 2 && a != ( Studio_ShapeDir( block ) & 1 ) : block != STU_BOX && block != STU_LANTERN ) && m_map.Get( c[0], c[1], c[2] ) == block ) continue;
 		}
 		const float shade = q.side == 6 ? 0.92f : s_shade[q.side];
 		for( int k = 0; k < 4; k++ )
@@ -797,6 +944,7 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 			for( int j = 0; j < 3; j++ ) { p[j] = cell[j] + q.p[k][j]; v.pos[j] = p[j] * m_map.unit + off[j]; }
 			v.uv[0] = a == 0 ? p[1] : p[0];
 			v.uv[1] = a == 2 ? -p[1] : -p[2];
+			if( q.fine ) { v.uv[0] *= 2; v.uv[1] *= 2; }
 			for( int j = 0; j < 3; j++ ) v.color[j] = (uint8_t)( col[j] * shade );
 			v.color[3] = col[3];
 			v.side = (uint8_t)q.side;
@@ -809,9 +957,11 @@ void CStudioBuild::AddPlant( std::vector<std::vector<studioVert_t> > &out, int x
 {
 	int off[3];
 	m_map.OriginOffset( off );
+	// the pictures of a high plant meet one unit above the edge, see Studio_Plants
+	const float top = block > STU_JOIN ? 1.03f : 0.97f, low = block % STU_JOIN == STU_HIGHGRASS && m_map.Get( x, y, z - 1 ) == STU_HIGHGRASS ? 0.03f : 0.0f;
 	for( int k = 0; k < 2; k++ ) for( int i = 0; i < 4; i++ )
 	{
-		const float f = i == 1 || i == 2 ? 1.0f : 0.0f, t = i >= 2 ? 0.97f : 0.0f;
+		const float f = i == 1 || i == 2 ? 1.0f : 0.0f, t = i >= 2 ? top : low;
 		studioVert_t v;
 		v.pos[0] = ( x + ( k ? f : 1.0f - f )) * m_map.unit + off[0];
 		v.pos[1] = ( y + f ) * m_map.unit + off[1];
@@ -819,7 +969,7 @@ void CStudioBuild::AddPlant( std::vector<std::vector<studioVert_t> > &out, int x
 		v.uv[0] = f; v.uv[1] = 1.0f - t;
 		memcpy( v.color, col, 4 );
 		v.side = 6;
-		out[Studio_BlockTexture( block, 1 )].push_back( v );
+		out[block > STU_JOIN ? (int)STUT_HIGHSTEM : Studio_BlockTexture( block, 1 )].push_back( v );
 	}
 }
 
@@ -829,7 +979,7 @@ static int TextureKind( int t )
 	if( t == STUT_WATER ) return STUDIO_WATER;
 	if( t == STUT_FALL ) return STUDIO_FALL;
 	if( t == STUT_GLASS || t == STUT_WINDOW ) return STUDIO_BLEND;
-	return t >= STUT_ROSE && t <= STUT_REED ? STUDIO_CUT : STUDIO_SOLID;
+	return Studio_IsPlantTexture( t ) ? STUDIO_CUT : STUDIO_SOLID;
 }
 
 void CStudioBuild::BuildChunk( int cx, int cy )
@@ -933,9 +1083,9 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 	for( int z = 0; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
 	{
 		const int b = m_map.cells[m_map.Index( x, y, z )];
-		if( !Studio_IsShape( b ) && !Studio_IsDecor( b )) continue;
+		if( !Studio_IsShape( b ) && !Studio_IsDecor( b ) && !Studio_IsMini( b )) continue;
 		const uint8_t l = z < roof[y - lo[1] + 1][x - lo[0] + 1] && b != STU_LANTERN ? 178 : 255, col[4] = { l, l, l, (uint8_t)( b == STU_WINDOW ? 160 : 255 ) };
-		if( Studio_IsPlant( b )) AddPlant( c.verts, x, y, z, b, col );
+		if( Studio_IsPlant( b )) AddPlant( c.verts, x, y, z, m_map.Model( x, y, z ), col );
 		else AddShape( c.verts, x, y, z, m_map.Model( x, y, z ), col, true );
 		topZ = std::max( topZ, z + 1 );
 	}
@@ -972,10 +1122,10 @@ void CStudioBuild::AddBox( std::vector<studioVert_t> &out, const float lo[3], co
 }
 
 // edges of a box as thin bars (lines are one pixel wide on phones)
-void CStudioBuild::AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4] )
+void CStudioBuild::AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4], bool small )
 {
-	const float o = 0.012f;
-	const float a0[3] = { lo[0] - o, lo[1] - o, lo[2] - o }, a1[3] = { hi[0] + o, hi[1] + o, hi[2] + o };
+	const float o = 0.012f, f = small ? 0.5f : 1.0f;
+	const float a0[3] = { lo[0] * f - o, lo[1] * f - o, lo[2] * f - o }, a1[3] = { hi[0] * f + o, hi[1] * f + o, hi[2] * f + o };
 	const float c[3] = { ClampF( m_pos[0], a0[0], a1[0] ) - m_pos[0], ClampF( m_pos[1], a0[1], a1[1] ) - m_pos[1], ClampF( m_pos[2], a0[2], a1[2] ) - m_pos[2] };
 	const float t = ClampF( 0.0022f * sqrtf( c[0] * c[0] + c[1] * c[1] + c[2] * c[2] ), 0.008f, 0.06f );
 	for( int a = 0; a < 3; a++ )
@@ -1083,16 +1233,31 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 				for( int a = 0; a < 3; a++ ) { lo[a] = std::min( m_mark[0][a], c[a] ); hi[a] = std::max( m_mark[0][a], c[a] ) + 1; }
 			else if( m_iMarks == 2 && m_iTool == TOOL_COPY )
 				for( int a = 0; a < 3; a++ ) hi[a] = lo[a] + m_clipSize[a];
-			AddWireBox( lo, hi, m_iMarks ? yellow : white );
+			const bool small = Small();
+			std::vector<std::array<int, 3> > door;
+			if( m_iTool == TOOL_SINGLE && m_bTarget && Studio_IsDoor( m_hotbar[m_iSlot] ))
+			{
+				DoorPlace( door );
+				for( size_t i = 0; i < door.size(); i++ ) for( int a = 0; a < 3; a++ ) { lo[a] = std::min( lo[a], door[i][a] ); hi[a] = std::max( hi[a], door[i][a] + 1 ); }
+			}
+			AddWireBox( lo, hi, m_iMarks ? yellow : white, small );
 
 			const int shape = BlockAt( m_target );
 			for( size_t t = 0; t < ghost.size(); t++ ) ghost[t].clear();
-			if( m_iTool == TOOL_SINGLE && m_bTarget && ( Studio_IsShape( shape ) || Studio_IsDecor( shape )))
+			if( m_iTool == TOOL_SINGLE && m_bTarget && ( Studio_IsShape( shape ) || Studio_IsDecor( shape )) && !Studio_IsDoor( shape ))
 			{
 				// the shape as it would be placed
 				const uint8_t glass[4] = { 255, 255, 255, 150 };
 				ghost.resize( STUT_COUNT );
 				if( Studio_IsPlant( shape )) AddPlant( ghost, c[0], c[1], c[2], shape, glass );
+				else if( small )
+				{
+					uint8_t part[8];
+					memset( part, 0, sizeof( part ));
+					part[( c[0] & 1 ) + 2 * ( c[1] & 1 ) + 4 * ( c[2] & 1 )] = (uint8_t)shape;
+					const int one = Studio_MiniCell( part );
+					if( one > 0 ) AddShape( ghost, c[0] >> 1, c[1] >> 1, c[2] >> 1, one, glass, false );
+				}
 				else
 				{
 					// joined with its neighbours like after placing it
@@ -1192,6 +1357,7 @@ bool CStudioBuild::Key( int key, bool down )
 	else if( key == 'q' ) Act( false );
 	else if( key == 'f' ) { m_bFly = !m_bFly; m_vel[2] = 0; }
 	else if( key == 'r' ) m_iTurn = ( m_iTurn + 1 ) & 3;
+	else if( key == 'h' ) { m_bSmall = !m_bSmall; m_iMarks = 0; }
 	else if( key == 'g' ) m_iShape = ( m_iShape + 1 ) % SHAPE_COUNT;
 	else if( key == 'b' ) m_iModal = m_iModal == MODAL_BLOCKS ? MODAL_NONE : MODAL_BLOCKS;
 	else if( !strchr( "wasd", key ) && key != K_SPACE && key != K_CTRL ) { m_keys[key] = false; return false; }
@@ -1327,7 +1493,7 @@ enum
 {
 	ID_UNDO = 1, ID_REDO, ID_SETTINGS, ID_SAVE, ID_PLAY, ID_MENU, ID_UP, ID_DOWN, ID_FLY, ID_PLACE, ID_BREAK, ID_BLOCKS,
 	ID_CLOSE, ID_USE, ID_TOBAR, ID_A, ID_B, ID_C, ID_D, ID_E, ID_F, ID_G, ID_H, ID_I,
-	ID_TURN, ID_SKY,
+	ID_TURN, ID_SKY, ID_SMALL,
 	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_CELL = 100
 };
 
@@ -1366,6 +1532,12 @@ void CStudioBuild::DrawHud( void )
 	static const char *const tools[TOOL_COUNT] = { "Single block", "Fill area", "Copy area", "Pick block" };
 	for( int i = 0; i < TOOL_COUNT; i++ )
 		if( Btn( ID_TOOL + i, left + U( 20 ), U( 84.0f + i * 66 ), U( 200 ), U( 58 ), tools[i], m_iTool == i )) SetTool( i );
+
+	if( Btn( ID_SMALL, left + U( 20 ), U( 84.0f + TOOL_COUNT * 66 ), U( 200 ), U( 58 ), m_bSmall ? "Block size: 0.5" : "Block size: 1", m_bSmall ))
+	{
+		m_bSmall = !m_bSmall;
+		if( m_bSmall ) Note( Studio_IsSolid( m_hotbar[m_iSlot] ) ? "Blocks of half the size, also stairs and slopes. Break takes away a small piece" : "This block has no small size, choose another one", 5.0f );
+	}
 
 	// shapes, drawn with the chosen block
 	static const char *const shapes[SHAPE_COUNT] = { "Whole block", "Stairs", "Slope", "Gentle slope", "Half block" };
@@ -1412,7 +1584,7 @@ void CStudioBuild::DrawHud( void )
 	}
 	else if(( hp || hb ) && m_iTool == TOOL_SINGLE && now >= m_flNextAct )
 	{
-		Act( hp );
+		if( !hp || !Studio_IsDoor( m_hotbar[m_iSlot] )) Act( hp ); // one door for each press
 		m_flNextAct = now + 0.12;
 	}
 
@@ -1486,10 +1658,10 @@ static const studioCategory_t s_categories[] =
 {
 	{ "Earth and rock", { STU_GRASS, STU_DIRT, STU_STONE, STU_MOSS, STU_SANDSTONE, STU_SAND, STU_SNOW, STU_WATER, STU_LOG, STU_LEAVES, 0 } },
 	{ "Building", { STU_BRICK, STU_GRAYBRICK, STU_PLANK, STU_CONCRETE, STU_METAL, STU_STONE, STU_SANDSTONE, STU_MARBLE,
-		STU_TILE, STU_CHECKER, STU_ROOF, STU_HAZARD, STU_GLASS, STU_WINDOW, STU_FENCE, STU_RAILING, 0 } },
+		STU_TILE, STU_CHECKER, STU_ROOF, STU_HAZARD, STU_GLASS, STU_WINDOW, STU_FENCE, STU_RAILING, STU_DOORWOOD, STU_DOORIRON, 0 } },
 	{ "Decoration", { STU_LAMP, STU_NEON, STU_LANTERN, STU_CRATE, STU_AMMO, STU_BARREL, STU_BOX, STU_SANDBAG,
 		STU_TABLE, STU_BOOKS, STU_HAY, STU_CLOTHRED, STU_CLOTHBLUE, STU_CARPETRED, STU_CARPETBLUE, 0 } },
-	{ "Plants", { STU_ROSE, STU_DAISY, STU_TALLGRASS, STU_BUSH, STU_REED, STU_HEDGE, STU_LEAVES, STU_LOG, 0 } },
+	{ "Plants", { STU_ROSE, STU_DAISY, STU_TALLGRASS, STU_HIGHGRASS, STU_BUSH, STU_REED, STU_HEDGE, STU_LEAVES, STU_LOG, 0 } },
 	{ "Devices", { 0 } },
 };
 
@@ -1546,13 +1718,14 @@ void CStudioBuild::DrawBlocks( void )
 	}
 	else
 	{
-		static const char *const help[4][2] = {
-			{ "Water: players can swim in it, and it falls down where its side is open.", NULL },
-			{ "Fences, railings and windows join with the blocks next to them.", "Glass and windows break when they are shot, and are whole again in the next round." },
-			{ "Lamps and lanterns light the blocks around them.", NULL },
-			{ "Players and bullets go through plants.", NULL } };
-		for( int i = 0; i < 2 && help[m_iTab][i]; i++ )
-			Text( x0 + U( 44 ), y0 + U( 606.0f + i * 34 ), U( 970 ), U( 30 ), help[m_iTab][i], 18, s.textDim, QM_LEFT );
+		static const char *const help[4][3] = {
+			{ "Water: players can swim in it, and it falls down where its side is open.", NULL, NULL },
+			{ "Fences, railings and windows join with the blocks next to them.", "Glass and windows break when they are shot, and are whole again in the next round.",
+				"Doors open when somebody walks against them, and close by themselves." },
+			{ "Lamps and lanterns light the blocks around them.", NULL, NULL },
+			{ "Players and bullets go through plants.", "High grass hides a player. Put more of it on top to make it higher.", NULL } };
+		for( int i = 0; i < 3 && help[m_iTab][i]; i++ )
+			Text( x0 + U( 44 ), y0 + U( 584.0f + i * 34 ), U( 970 ), U( 30 ), help[m_iTab][i], 18, s.textDim, QM_LEFT );
 	}
 
 	// selected block
@@ -1562,12 +1735,15 @@ void CStudioBuild::DrawBlocks( void )
 	Text( gx, y0 + U( 352 ), U( 270 ), U( 40 ), Studio_BlockName( m_iPick ), 24, s.text, QM_CENTER );
 	static const char *const sounds[STU_LASTBLOCK + 1] = { "", "Dirt", "Dirt", "Concrete", "Concrete", "Wood", "Wood", "Metal", "Concrete", "Dirt", "Wood", "Dirt", "Concrete", "Tile", "Concrete", "Water", "Snow",
 		"Wood", "Dirt", "Concrete", "Tile", "Tile", "Tile", "Dirt", "Dirt", "Metal", "Tile", "Dirt", "Wood", "Dirt", "Glass", "Tile" };
-	static const char *const decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] = { "Wood", "Metal", "Glass", "Wood", "Wood", "Wood", "Metal", "Dirt", "Dirt", "-", "-", "-", "-", "-" };
-	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) || Studio_IsModel( m_iPick ) || Studio_IsGlass( m_iPick ) ? "Yes" : "No" },
+	static const char *const decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] = { "Wood", "Metal", "Glass", "Wood", "Wood", "Wood", "Metal", "Dirt", "Dirt", "-", "-", "-", "-", "-", "Wood", "Metal", "-" };
+	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) || Studio_IsModel( m_iPick ) || Studio_IsGlass( m_iPick ) || Studio_IsDoor( m_iPick ) ? "Yes" : "No" },
 		{ "Surface", m_iPick <= STU_LASTBLOCK ? sounds[m_iPick] : ( Studio_IsDecor( m_iPick ) ? decor[m_iPick - STU_FIRSTDECOR] : "-" ) },
 		{ "Stairs and slopes", Studio_MakeShape( m_iPick, STU_HALF, 0 ) ? "Yes" : "No" } };
 	if( m_iPick == STU_DEV_BOMBA || m_iPick == STU_DEV_BOMBB ) rows[0][1] = "3 x 3";
 	if( m_iPick == STU_DEV_BUY ) rows[0][1] = "5 x 5";
+	if( Studio_IsDoor( m_iPick )) rows[0][1] = m_map.Headroom() == 3 ? "2 x 3" : "2 x 2";
+	if( m_iPick == STU_HIGHGRASS ) rows[0][1] = "1 x 2";
+	if( Studio_IsSolid( m_iPick )) rows[0][1] = "1 or 0.5";
 	for( int i = 0; i < 4; i++ )
 	{
 		Text( gx + U( 16 ), y0 + U( 400.0f + i * 38 ), U( 238 ), U( 36 ), rows[i][0], 18, s.textDim, QM_LEFT );

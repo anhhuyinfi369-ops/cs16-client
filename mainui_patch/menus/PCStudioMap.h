@@ -44,11 +44,17 @@ enum
 	// decoration: smaller than a block. Fences, railings and windows join with their neighbours
 	STU_FENCE = 38, STU_RAILING, STU_WINDOW, STU_BARREL, STU_BOX, STU_TABLE, STU_LANTERN, STU_CARPETRED, STU_CARPETBLUE,
 	STU_ROSE, STU_DAISY, STU_TALLGRASS, STU_BUSH, STU_REED, // plants: two crossed pictures, not solid
-	STU_FIRSTDECOR = STU_FENCE, STU_LASTDECOR = STU_REED,
+	STU_DOORWOOD, STU_DOORIRON, // the blocks of a door that touch each other are one door
+	STU_HIGHGRASS,              // a plant that can be put on top of itself
+	STU_FIRSTDECOR = STU_FENCE, STU_LASTDECOR = STU_HIGHGRASS,
 
 	// stairs, slopes, half blocks: STU_SHAPE_FIRST + material * STU_VARIANTS + variant
-	STU_SHAPE_FIRST = 64
+	STU_SHAPE_FIRST = 64,
+
+	// a block divided into 2 x 2 x 2 small ones: STU_MINI_FIRST + number, see Studio_MiniCell
+	STU_MINI_FIRST = 256
 };
+typedef uint16_t studioCell_t;
 
 // variant = kind * 4 + direction it goes up to (0 +x, 1 +y, 2 -x, 3 -y); the half block has one
 enum { STU_STAIRS = 0, STU_SLOPE, STU_SLOPE_LOW, STU_SLOPE_HIGH, STU_HALF, STU_KINDS };
@@ -65,6 +71,8 @@ enum
 	STUT_HAZARD, STUT_ROOF, STUT_SANDBAG, STUT_AMMOTOP, STUT_AMMO, STUT_HEDGE, STUT_GLASS, STUT_NEON, STUT_WINDOW,
 	STUT_IRON, STUT_BARRELTOP, STUT_BARREL, STUT_BOXTOP, STUT_BOX, STUT_LANTERN,
 	STUT_ROSE, STUT_DAISY, STUT_TALLGRASS, STUT_BUSH, STUT_REED,
+	STUT_HIGHGRASS, STUT_HIGHSTEM, // top, and the part below another one
+	STUT_DOORWOOD, STUT_DOORIRON,
 	STUT_FALL, // side of water: the water picture, moving down
 	STUT_DEV_CT, STUT_DEV_T, STUT_DEV_A, STUT_DEV_B, STUT_DEV_BUY, STUT_DEV_LADDER,
 	STUT_COUNT
@@ -77,28 +85,40 @@ inline bool Studio_IsDevice( int b ) { return b >= STU_DEV_CT && b <= STU_LASTDE
 inline bool Studio_IsSolid( int b ) { return b > STU_AIR && b <= STU_LASTBLOCK && b != STU_WATER && b != STU_GLASS; }
 inline bool Studio_IsGlass( int b ) { return b == STU_GLASS || b == STU_WINDOW; } // solid, but seen through; can be broken
 inline bool Studio_IsDecor( int b ) { return b >= STU_FIRSTDECOR && b <= STU_LASTDECOR; }
-inline bool Studio_IsPlant( int b ) { return b >= STU_ROSE && b <= STU_REED; }
+inline bool Studio_IsPlant( int b ) { return ( b >= STU_ROSE && b <= STU_REED ) || b == STU_HIGHGRASS; }
+inline bool Studio_IsPlantTexture( int t ) { return t >= STUT_ROSE && t <= STUT_HIGHSTEM; }
+inline bool Studio_IsDoor( int b ) { return b == STU_DOORWOOD || b == STU_DOORIRON; } // an entity, open for everything that looks for a way
+inline bool Studio_IsMini( int b ) { return b >= STU_MINI_FIRST; }
 inline bool Studio_IsCarpet( int b ) { return b == STU_CARPETRED || b == STU_CARPETBLUE; }
 inline bool Studio_IsLight( int b ) { return b == STU_LAMP || b == STU_NEON || b == STU_LANTERN; }
 inline bool Studio_IsShape( int b ) { return b >= STU_SHAPE_FIRST && b <= STU_SHAPE_LAST; }
-inline bool Studio_IsModel( int b ) { return Studio_IsShape( b ) || ( Studio_IsDecor( b ) && !Studio_IsPlant( b ) && b != STU_WINDOW ); } // part of the level, made of pieces
+inline bool Studio_IsModel( int b ) { return Studio_IsShape( b ) || Studio_IsMini( b ) || ( Studio_IsDecor( b ) && !Studio_IsPlant( b ) && !Studio_IsDoor( b ) && b != STU_WINDOW ); } // part of the level, made of pieces
 inline bool Studio_IsValid( int b ) { return ( b >= STU_AIR && b <= STU_LASTBLOCK ) || Studio_IsDevice( b ) || Studio_IsDecor( b ) || Studio_IsShape( b ); }
 inline int Studio_ShapeKind( int b ) { return ( b - STU_SHAPE_FIRST ) % STU_VARIANTS / 4; }
 inline int Studio_ShapeDir( int b ) { return ( b - STU_SHAPE_FIRST ) % STU_VARIANTS % 4; }
 int Studio_ShapeMaterial( int b );                      // the whole block (b itself when it is no shape)
 int Studio_MakeShape( int block, int kind, int dir );   // 0 = this block has no shapes
 
+// Small blocks, half as wide and as high. A cell holds 8 of them: x + 2 * y + 4 * z. Each one is a whole block
+// (no water, no glass) or a shape, 0 = empty. Cells with the same content share one number
+int Studio_MiniCell( const uint8_t part[8] );           // block for this content (also 0, a whole or a half block); -1 = too many different ones
+bool Studio_MiniParts( int block, uint8_t part[8] );    // false = this block cannot be divided
+inline bool Studio_CanBeSmall( int b ) { return Studio_IsSolid( b ) || Studio_IsShape( b ); }
+
 // A shape or a decoration is made of convex pieces: a box in 1/8 of a block, cut by n * p <= d.
-// model: the block + 256 * sides it is joined with (CStudioMap::Model)
-#define STU_PIECES 9
+// model: the block + STU_JOIN * sides it is joined with (CStudioMap::Model)
+#define STU_JOIN   65536
+#define STU_PIECES 16
 #define STU_QUADS  ( STU_PIECES * 6 )
-struct studioPiece_t { int lo[3], hi[3]; int n[3], d; int tex; }; // n = 0 0 0: only a box; tex -1: of the block
+struct studioPiece_t { int lo[3], hi[3]; int n[3], d; int tex, block; bool fine; }; // n = 0 0 0: only a box; tex -1: of the block; block 0: the model; fine: picture at half the size
 int Studio_ShapePieces( int model, studioPiece_t out[STU_PIECES] );
 // height of the shape (0..1) below a rectangle, 0..1 of the cell; 0 = nothing there
 float Studio_ShapeTop( int model, float x0, float y0, float x1, float y1 );
+// the same as parts from below to above: there can be free space under small blocks. Number of parts
+int Studio_ShapeFill( int model, float x0, float y0, float x1, float y1, float span[STU_PIECES][2] );
 
 // sides of a shape for drawing: corners in blocks, side as in studioVert_t (6 = the slope)
-struct studioQuad_t { float p[4][3]; int side; float n[3]; bool border; int tex; }; // border: lies on the side of the cell
+struct studioQuad_t { float p[4][3]; int side; float n[3]; bool border; int tex; bool fine; }; // border: lies on the side of the cell
 int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] );
 
 const char *Studio_BlockName( int block );              // English key, translated by the menu
@@ -119,6 +139,7 @@ struct studioHit_t
 	float n[3];        // exact normal
 	float dist;        // in blocks
 	int tex;           // texture of that side
+	bool fine;         // at half the size
 };
 
 struct studioCompileInfo_t
@@ -140,7 +161,7 @@ public:
 	int sky;             // light of the map: STU_SKY_*
 	std::string skyName; // sky box chosen by the player, "" = one that fits the light
 	int unit;            // STU_SMALL or STU_LARGE
-	std::vector<uint8_t> cells;
+	std::vector<studioCell_t> cells;
 
 	bool Inside( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz; }
 	int Index( int x, int y, int z ) const { return ( z * sy + y ) * sx + x; }
@@ -150,8 +171,10 @@ public:
 	bool Glass( int x, int y, int z ) const { return Studio_IsGlass( Get( x, y, z )); }
 	bool Blocked( int x, int y, int z ) const { const int b = Get( x, y, z ); return Studio_IsSolid( b ) || Studio_IsModel( b ) || Studio_IsGlass( b ); }
 	int Model( int x, int y, int z ) const; // the block and the sides it is joined with
+	int DoorAxis( int x, int y, int z ) const; // 0: the door goes along x, 1: along y
+	void DoorRect( int x, int y, int z, int lo[3], int hi[3] ) const; // the whole door of this block, end not included
 	int Headroom( void ) const { return ( 72 + unit - 1 ) / unit; } // blocks a standing player needs
-	void Set( int x, int y, int z, int b ) { if( Inside( x, y, z )) cells[Index( x, y, z )] = (uint8_t)b; }
+	void Set( int x, int y, int z, int b ) { if( Inside( x, y, z )) cells[Index( x, y, z )] = (studioCell_t)b; }
 	void Fill( int x0, int y0, int z0, int x1, int y1, int z1, int b ); // end not included
 	int NumBlocks( void ) const;
 	void OriginOffset( int out[3] ) const { out[0] = -sx * unit / 2; out[1] = -sy * unit / 2; out[2] = 0; }
