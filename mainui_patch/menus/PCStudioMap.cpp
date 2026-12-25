@@ -23,7 +23,7 @@ typedef std::vector<uint8_t> bytes_t;
 template<class T> static inline T Clamp( T v, T lo, T hi ) { return v < lo ? lo : ( v > hi ? hi : v ); }
 
 // ---------------------------------------------------------------------------
-// textures: 16x16 pixel art made in code, doubled to 32x32
+// textures: 16x16 pixel art made in code, doubled to 32x32. Own pictures can take their place
 // ---------------------------------------------------------------------------
 #define ART 16
 
@@ -78,8 +78,84 @@ static const char *const s_glyphT[7] = { "#####", "..#..", "..#..", "..#..", "..
 static const char *const s_glyphS[7] = { "..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.." };
 static const char *const s_glyphH[7] = { ".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#." };
 
-static uint8_t s_tex[STUT_COUNT][STU_TEX * STU_TEX * 4];
+struct stuTexture_t
+{
+	int w;
+	bool own;
+	bytes_t rgba;
+};
+static stuTexture_t s_tex[STUT_COUNT];
 static bool s_texReady;
+
+static void Studio_DrawPlant( int t, stuArt_t &a )
+{
+	for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ ) a.Px( x, y, 60, 110, 46, 0 );
+	if( t == STUT_ROSE || t == STUT_DAISY )
+	{
+		static const int at[3][2] = { { 4, 6 }, { 11, 4 }, { 8, 9 } };
+		for( int i = 0; i < 3; i++ )
+		{
+			const int x = at[i][0], y = at[i][1];
+			a.V( x, y + 1, 15, 66, 124, 52 );
+			a.Px( x + 1, y + 4, 84, 146, 62 ); a.Px( x - 1, y + 5, 74, 134, 56 );
+			for( int k = 0; k < 9; k++ )
+			{
+				const int dx = k % 3 - 1, dy = k / 3 - 1;
+				if( t == STUT_ROSE ) a.Px( x + dx, y + dy, k == 4 ? 232 : 190 + dy * 14, 34 - dy * 6, 44 );
+				else if(( dx + dy ) & 1 ) a.Px( x + dx, y + dy, 246, 244, 236 );
+				else if( !dx && !dy ) a.Px( x, y, 240, 190, 50 );
+			}
+			if( t == STUT_DAISY ) { a.Px( x - 1, y - 1, 226, 224, 216 ); a.Px( x + 1, y + 1, 226, 224, 216 ); }
+		}
+	}
+	else if( t == STUT_TALLGRASS || t == STUT_REED )
+	{
+		const bool reed = t == STUT_REED;
+		for( int x = 1; x < 15; x += reed ? 2 : 1 )
+		{
+			const int top = reed ? 1 + a.Rnd( 5 ) : 2 + ( x * x * 5 + x * 3 ) % 9, d = a.Rnd( 40 ) - 20;
+			a.V( x, top, 15, reed ? 118 + d : 78 + d, reed ? 146 + d : 142 + d, reed ? 70 : 52 );
+			if( !reed ) { a.Px( x + ( a.Rnd( 2 ) ? 1 : -1 ), top, 98 + d, 160 + d, 62 ); }
+			else if( a.Rnd( 2 )) a.Rect( x, top, x, top + 3, 104, 68, 38 );
+			else a.Px( x + 1, top + 5 + a.Rnd( 4 ), 128 + d, 158 + d, 78 );
+		}
+	}
+	else // bush
+	{
+		for( int y = 3; y < ART; y++ ) for( int x = 0; x < ART; x++ )
+		{
+			const float dx = ( x - 7.5f ) / 8.0f, dy = ( y - 10.0f ) / 7.0f;
+			if( dx * dx + dy * dy > 0.98f || a.Rnd( 9 ) == 0 ) continue;
+			const int d = a.Rnd( 44 ) - 22 - ( y > 11 ? 14 : 0 );
+			a.Px( x, y, 66 + d, 120 + d, 50 + d );
+		}
+		for( int i = 0; i < 6; i++ ) a.Px( 3 + ( i * 5 ) % 11, 5 + ( i * 3 ) % 8, 196, 48, 48 );
+	}
+}
+
+// 64 x 64, repeats without a seam: waves of several directions, bright where their tops meet
+static void Studio_DrawWater( bytes_t &out )
+{
+	const int W = STU_WATERTEX;
+	out.resize( W * W * 4 );
+	static const int wave[7][2] = { { 1, 2 }, { 2, -1 }, { 3, 2 }, { -2, 3 }, { 4, -3 }, { 1, 5 }, { 5, 3 } };
+	const float k = 6.2831853f / W;
+	for( int y = 0; y < W; y++ ) for( int x = 0; x < W; x++ )
+	{
+		float v = 0, u = 0;
+		const float bx = x + 3.0f * sinf( k * ( 2 * y + x )), by = y + 3.0f * cosf( k * ( 2 * x - y ));
+		for( int i = 0; i < 7; i++ )
+		{
+			const float s = sinf( k * ( wave[i][0] * bx + wave[i][1] * by ) + i * 1.7f );
+			v += ( 1.0f - fabsf( s )) / 7.0f;
+			u += s / 7.0f;
+		}
+		const float line = std::max( 0.0f, v - 0.52f ) * 3.4f; // thin bright net, like light on the ground of a pool
+		const float c[3] = { 34 + 18 * u + 116 * line, 84 + 26 * u + 116 * line, 104 + 28 * u + 104 * line };
+		for( int i = 0; i < 3; i++ ) out[( y * W + x ) * 4 + i] = (uint8_t)Clamp( (int)c[i], 0, 255 );
+		out[( y * W + x ) * 4 + 3] = 255;
+	}
+}
 
 static void Studio_DrawArt( int t, stuArt_t &a )
 {
@@ -151,10 +227,6 @@ static void Studio_DrawArt( int t, stuArt_t &a )
 		a.Frame( 2, 2, 13, 13, 255, 236, 160 );
 		a.Rect( 5, 5, 10, 10, 255, 250, 220 );
 		break;
-	case STUT_WATER:
-		a.Noise( 58, 116, 190, 7 );
-		for( int k = 0; k < 4; k++ ) { int y = k * 4 + 1, x = ( k * 5 ) % 11; a.H( x, x + 4, y, 92, 150, 214 ); }
-		break;
 	case STUT_SNOW: a.Noise( 236, 242, 246, 5 ); break;
 	case STUT_BOMBA:
 	case STUT_BOMBB:
@@ -167,6 +239,158 @@ static void Studio_DrawArt( int t, stuArt_t &a )
 		for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ ) a.Px( x, y, 0, 0, 0, 0 );
 		for( int x = 2; x <= 12; x += 9 ) { a.V( x, 0, 15, 128, 96, 58 ); a.V( x + 1, 0, 15, 150, 114, 70 ); }
 		for( int y = 1; y < ART; y += 4 ) { a.H( 2, 13, y, 170, 130, 80 ); a.H( 2, 13, y + 1, 118, 88, 52 ); }
+		break;
+	case STUT_BOOKS:
+		a.Noise( 168, 126, 76, 6 );
+		for( int k = 0; k < 2; k++ )
+		{
+			a.Rect( 0, k * 8 + 1, 15, k * 8 + 6, 60, 42, 26 );
+			for( int x = 1; x < 15; x++ )
+			{
+				static const uint8_t c[6][3] = { { 160, 52, 44 }, { 56, 96, 150 }, { 70, 128, 72 }, { 196, 160, 74 }, { 110, 70, 130 }, { 190, 186, 170 } };
+				const int i = a.Rnd( 6 ), top = k * 8 + 1 + a.Rnd( 3 );
+				if( a.Rnd( 9 ) == 0 ) continue;
+				a.V( x, top, k * 8 + 6, c[i][0], c[i][1], c[i][2] );
+				a.Px( x, top + 1, c[i][0] + 40, c[i][1] + 40, c[i][2] + 40 );
+			}
+		}
+		break;
+	case STUT_HAYTOP:
+		a.Noise( 206, 170, 74, 14 );
+		a.Frame( 2, 2, 13, 13, 178, 142, 54 ); a.Frame( 5, 5, 10, 10, 178, 142, 54 );
+		break;
+	case STUT_HAY:
+		a.Noise( 200, 164, 70, 10 );
+		for( int x = 0; x < ART; x++ ) { const int d = a.Rnd( 40 ) - 26; for( int y = a.Rnd( 5 ); y < ART; y++ ) if( a.Rnd( 4 )) a.Px( x, y, 200 + d, 164 + d, 70 + d / 2 ); }
+		for( int k = 0; k < 2; k++ ) { a.H( 0, 15, 4 + k * 7, 130, 60, 40 ); a.H( 0, 15, 5 + k * 7, 100, 44, 30 ); }
+		break;
+	case STUT_MOSS:
+		a.Noise( 124, 128, 124, 8 );
+		for( int k = 0; k < 4; k++ ) { a.H( 0, 15, k * 4 + 3, 86, 90, 86 ); a.V(( k & 1 ) ? 5 : 11, k * 4, k * 4 + 3, 86, 90, 86 ); }
+		for( int i = 0; i < 74; i++ )
+		{
+			const int x = a.Rnd( 16 ), y = ( a.Rnd( 4 ) * 4 + 3 + a.Rnd( 3 ) - 1 ) & 15, d = a.Rnd( 24 ) - 12;
+			a.Px( x, y, 78 + d, 116 + d, 54 + d );
+		}
+		break;
+	case STUT_TILE:
+		a.Noise( 226, 232, 236, 3 );
+		for( int y = 0; y < 8; y++ ) for( int x = 0; x < 8; x++ )
+		{
+			// a small star, the same in each quarter
+			const int u = x > 3 ? x - 4 : 3 - x, v = y > 3 ? y - 4 : 3 - y;
+			if( u + v == 3 || ( u == v && u < 2 ))
+				for( int k = 0; k < 4; k++ ) a.Px( x + ( k & 1 ) * 8, y + ( k >> 1 ) * 8, 48, 96, 164 );
+		}
+		for( int k = 0; k < 2; k++ ) { a.H( 0, 15, k * 8, 188, 198, 206 ); a.V( k * 8, 0, 15, 188, 198, 206 ); }
+		break;
+	case STUT_CHECKER:
+		a.Noise( 222, 218, 208, 5 );
+		for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ ) if((( x >> 3 ) ^ ( y >> 3 )) & 1 ) { const int d = a.Rnd( 9 ); a.Px( x, y, 40 + d, 42 + d, 48 + d ); }
+		break;
+	case STUT_MARBLE:
+		a.Noise( 232, 230, 226, 4 );
+		for( int k = 0; k < 3; k++ )
+			for( int i = 0, y = k * 6 + 1; i < ART; i++ ) { a.Px( i, y & 15, 196, 194, 196 ); if( a.Rnd( 3 ) == 0 ) y += a.Rnd( 3 ) - ( i > 7 ); }
+		a.H( 0, 15, 15, 206, 204, 202 ); a.V( 15, 0, 15, 206, 204, 202 );
+		break;
+	case STUT_CLOTHRED:
+	case STUT_CLOTHBLUE:
+	{
+		const bool red = t == STUT_CLOTHRED;
+		for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ )
+		{
+			const int d = (( x + y ) & 1 ? 8 : -4 ) + a.Rnd( 7 );
+			if( red ) a.Px( x, y, 158 + d, 36 + d / 2, 38 + d / 2 ); else a.Px( x, y, 40 + d / 2, 70 + d, 148 + d );
+		}
+		break;
+	}
+	case STUT_HAZARD:
+		for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ )
+		{
+			const int d = a.Rnd( 13 ) - 6;
+			if((( x + y ) & 7 ) < 4 ) a.Px( x, y, 224 + d, 176 + d, 32 + d ); else a.Px( x, y, 40 + d, 40 + d, 42 + d );
+		}
+		break;
+	case STUT_ROOF:
+		a.Noise( 176, 84, 54, 8 );
+		for( int k = 0; k < 4; k++ )
+		{
+			a.H( 0, 15, k * 4 + 3, 112, 48, 32 ); a.H( 0, 15, k * 4, 200, 106, 72 );
+			for( int x = ( k & 1 ) * 2; x < 16; x += 4 ) a.V( x, k * 4 + 1, k * 4 + 3, 122, 54, 36 );
+		}
+		break;
+	case STUT_SANDBAG:
+		a.Noise( 178, 156, 112, 9 );
+		for( int k = 0; k < 3; k++ )
+		{
+			const int y = k * 5, x0 = ( k & 1 ) * 4;
+			a.H( 0, 15, y + 4, 104, 88, 58 ); a.H( 0, 15, y, 200, 180, 134 );
+			for( int x = x0; x < 16; x += 8 ) { a.V( x, y, y + 4, 112, 94, 62 ); a.Px( x + 1, y, 150, 130, 92 ); a.Px( x + 3, y + 2, 146, 124, 84 ); }
+		}
+		a.H( 0, 15, 15, 104, 88, 58 );
+		break;
+	case STUT_AMMOTOP:
+	case STUT_AMMO:
+		a.Noise( 84, 98, 62, 6 );
+		a.Frame( 0, 0, 15, 15, 50, 60, 36 );
+		if( t == STUT_AMMOTOP ) { a.H( 1, 14, 5, 62, 74, 46 ); a.H( 1, 14, 10, 62, 74, 46 ); a.Rect( 6, 7, 9, 8, 40, 46, 32 ); break; }
+		a.H( 1, 14, 4, 50, 60, 36 );
+		a.Rect( 3, 3, 4, 5, 168, 160, 120 ); a.Rect( 11, 3, 12, 5, 168, 160, 120 );
+		for( int x = 4; x < 12; x += 2 ) a.V( x, 8, 11, 196, 186, 130 ); // paint marks
+		a.H( 4, 11, 13, 196, 186, 130 );
+		break;
+	case STUT_HEDGE:
+		a.Noise( 52, 108, 46, 18 );
+		for( int i = 0; i < 9; i++ )
+		{
+			const int x = ( i * 7 + 2 ) & 15, y = ( i * 5 + a.Rnd( 3 )) & 15;
+			if( i % 3 ) { a.Px( x, y, 226, 110, 150 ); a.Px( ( x + 1 ) & 15, y, 240, 164, 188 ); }
+			else { a.Px( x, y, 244, 236, 214 ); a.Px( x, ( y + 1 ) & 15, 236, 206, 90 ); }
+		}
+		break;
+	case STUT_GLASS:
+	case STUT_WINDOW:
+		for( int y = 0; y < ART; y++ ) for( int x = 0; x < ART; x++ ) a.Px( x, y, 176, 210, 220 );
+		for( int i = 0; i < 5; i++ ) { a.Px( 3 + i, 8 - i, 236, 248, 250 ); a.Px( 9 + i / 2, 12 - i / 2, 220, 238, 244 ); }
+		a.Px( 4, 8, 236, 248, 250 ); a.Px( 5, 7, 236, 248, 250 );
+		if( t == STUT_GLASS ) { a.Frame( 0, 0, 15, 15, 206, 230, 236 ); break; }
+		a.Frame( 0, 0, 15, 15, 96, 72, 46 ); a.V( 8, 0, 15, 96, 72, 46 ); a.H( 0, 15, 8, 96, 72, 46 );
+		break;
+	case STUT_NEON:
+		a.Noise( 214, 236, 250, 3 );
+		a.Frame( 0, 0, 15, 15, 120, 150, 176 );
+		a.Rect( 3, 3, 12, 12, 242, 252, 255 );
+		a.H( 1, 14, 7, 168, 208, 236 ); a.H( 1, 14, 8, 168, 208, 236 );
+		break;
+	case STUT_IRON: a.Noise( 70, 74, 82, 5 ); for( int x = 0; x < 16; x += 4 ) a.V( x, 0, 15, 92, 98, 108 ); break;
+	case STUT_BARRELTOP:
+		a.Noise( 150, 108, 62, 8 );
+		for( int x = 4; x < 13; x += 3 ) a.V( x, 2, 13, 104, 72, 40 );
+		a.Frame( 2, 2, 13, 13, 74, 76, 82 );
+		break;
+	case STUT_BARREL:
+		a.Noise( 142, 100, 56, 8 );
+		for( int x = 2; x < 14; x += 3 ) a.V( x, 0, 15, 98, 66, 36 );
+		for( int k = 0; k < 2; k++ ) { a.H( 0, 15, 2 + k * 10, 98, 100, 108 ); a.H( 0, 15, 3 + k * 10, 66, 68, 74 ); }
+		break;
+	case STUT_BOXTOP:
+	case STUT_BOX:
+		a.Noise( 190, 152, 100, 5 );
+		if( t == STUT_BOX ) { a.Frame( 2, 4, 13, 15, 150, 116, 72 ); a.Rect( 7, 4, 8, 15, 214, 186, 138 ); a.Rect( 4, 11, 5, 13, 120, 90, 54 ); }
+		else { a.Frame( 2, 2, 13, 13, 150, 116, 72 ); a.Rect( 7, 2, 8, 13, 214, 186, 138 ); }
+		break;
+	case STUT_LANTERN:
+		a.Noise( 255, 226, 140, 6 );
+		a.Frame( 4, 4, 11, 15, 58, 50, 44 ); a.V( 7, 4, 15, 90, 76, 60 );
+		a.Rect( 5, 8, 6, 12, 255, 246, 206 ); a.Rect( 8, 8, 10, 12, 255, 246, 206 );
+		break;
+	case STUT_ROSE:
+	case STUT_DAISY:
+	case STUT_TALLGRASS:
+	case STUT_BUSH:
+	case STUT_REED:
+		Studio_DrawPlant( t, a );
 		break;
 	case STUT_DEV_CT:
 		a.Noise( 60, 100, 180, 3 );
@@ -182,22 +406,50 @@ static void Studio_DrawArt( int t, stuArt_t &a )
 		a.Frame( 0, 0, 15, 15, 235, 235, 235 );
 }
 
-const uint8_t *Studio_TextureRGBA( int tex )
+static void Studio_BuiltIn( int t )
+{
+	stuTexture_t &q = s_tex[t];
+	q.own = false;
+	if( t == STUT_WATER || t == STUT_FALL ) { q.w = STU_WATERTEX; Studio_DrawWater( q.rgba ); return; }
+	stuArt_t a;
+	memset( a.p, 0, sizeof( a.p ));
+	a.seed = 7919u * ( t + 1 );
+	Studio_DrawArt( t, a );
+	q.w = STU_TEX;
+	q.rgba.resize( STU_TEX * STU_TEX * 4 );
+	for( int y = 0; y < STU_TEX; y++ ) for( int x = 0; x < STU_TEX; x++ )
+		memcpy( &q.rgba[( y * STU_TEX + x ) * 4], a.p[y * ART / STU_TEX][x * ART / STU_TEX], 4 );
+}
+
+static const stuTexture_t &Studio_Tex( int tex )
 {
 	if( !s_texReady )
 	{
-		for( int t = 0; t < STUT_COUNT; t++ )
-		{
-			stuArt_t a;
-			memset( a.p, 0, sizeof( a.p ));
-			a.seed = 7919u * ( t + 1 );
-			Studio_DrawArt( t, a );
-			for( int y = 0; y < STU_TEX; y++ ) for( int x = 0; x < STU_TEX; x++ )
-				memcpy( &s_tex[t][( y * STU_TEX + x ) * 4], a.p[y * ART / STU_TEX][x * ART / STU_TEX], 4 );
-		}
 		s_texReady = true;
+		for( int t = 0; t < STUT_COUNT; t++ ) if( s_tex[t].rgba.empty( )) Studio_BuiltIn( t );
 	}
 	return s_tex[Clamp( tex, 0, STUT_COUNT - 1 )];
+}
+
+const uint8_t *Studio_TextureRGBA( int tex ) { return &Studio_Tex( tex ).rgba[0]; }
+int Studio_TextureSize( int tex ) { return Studio_Tex( tex ).w; }
+
+// texel at u, v (0..1 = once over the block)
+static inline const uint8_t *Studio_Texel( int tex, float u, float v )
+{
+	const stuTexture_t &t = s_tex[tex];
+	const int x = (int)(( u - floorf( u )) * t.w ), y = (int)(( v - floorf( v )) * t.w );
+	return &t.rgba[( std::min( y, t.w - 1 ) * t.w + std::min( x, t.w - 1 )) * 4];
+}
+
+// pictures with holes: only fully open or fully closed
+static bool Studio_HasHoles( int t ) { return t == STUT_LADDER || ( t >= STUT_ROSE && t <= STUT_REED ); }
+
+static void Studio_Average( int tex, float c[3] )
+{
+	const stuTexture_t &t = Studio_Tex( tex );
+	c[0] = c[1] = c[2] = 0;
+	for( int i = 0; i < t.w * t.w; i++ ) for( int k = 0; k < 3; k++ ) c[k] += t.rgba[i * 4 + k] / (float)( t.w * t.w );
 }
 
 // the letter after "stu_" is the surface sound (PM_FindTextureType: C concrete, D dirt, M metal,
@@ -207,8 +459,133 @@ static const char *const s_texName[STUT_COUNT] =
 	"stu_D_grass", "stu_D_grass2", "stu_D_dirt", "stu_C_stone", "stu_C_brick", "stu_W_plank", "stu_W_crate", "stu_M_metal",
 	"stu_C_sandst", "stu_D_sand", "stu_W_logtop", "stu_W_log", "stu_D_leaves", "stu_C_concr", "stu_T_lamp", "stu_C_gbrick",
 	"!stu_S_water", "stu_N_snow", "stu_C_bomba", "stu_C_bombb", "{stu_W_ladder",
+	"stu_W_books", "stu_D_haytop", "stu_D_hay", "stu_C_moss", "stu_T_tile", "stu_T_checker", "stu_T_marble", "stu_D_clothr", "stu_D_clothb",
+	"stu_M_hazard", "stu_T_roof", "stu_D_sandbag", "stu_W_ammotop", "stu_W_ammo", "stu_D_hedge", "stu_T_glass", "stu_T_neon", "stu_T_window",
+	"stu_M_iron", "stu_W_barrelt", "stu_W_barrel", "stu_W_boxtop", "stu_W_box", "stu_M_lantern",
+	"{stu_D_rose", "{stu_D_daisy", "{stu_D_grass3", "{stu_D_bush", "{stu_D_reed",
+	"scroll_stu_S", // sides of water: the engine moves the picture (name: "scroll...")
 	"", "", "", "", "", ""
 };
+
+// own pictures: gfx/studio/<name>.tga
+static const char *const s_texFile[STUT_COUNT] =
+{
+	"grass_top", "grass_side", "dirt", "stone", "brick", "plank", "crate", "metal",
+	"sandstone", "sand", "log_top", "log_side", "leaves", "concrete", "lamp", "gray_brick",
+	"water", "snow", "bomb_a", "bomb_b", "ladder",
+	"bookshelf", "hay_top", "hay_side", "mossy_stone", "tile", "checker", "marble", "cloth_red", "cloth_blue",
+	"hazard", "roof", "sandbag", "ammo_top", "ammo_side", "hedge", "glass", "neon", "window",
+	"iron", "barrel_top", "barrel_side", "box_top", "box_side", "lantern",
+	"rose", "daisy", "tall_grass", "bush", "reed",
+	NULL, // the water picture
+	NULL, NULL, NULL, NULL, NULL, NULL
+};
+
+const char *Studio_TextureFile( int t ) { return t >= 0 && t < STUT_COUNT ? s_texFile[t] : NULL; }
+
+uint32_t Studio_TextureHash( void )
+{
+	uint32_t h = 2166136261u;
+	bool any = false;
+	for( int t = 0; t < STUT_COUNT; t++ )
+	{
+		if( !s_tex[t].own ) continue;
+		any = true;
+		h = ( h ^ (uint32_t)t ) * 16777619u;
+		for( size_t i = 0; i < s_tex[t].rgba.size(); i++ ) h = ( h ^ s_tex[t].rgba[i] ) * 16777619u;
+	}
+	return any ? ( h ? h : 1 ) : 0;
+}
+
+bool Studio_ReadTGA( const uint8_t *d, int len, bytes_t &rgba, int &w, int &h )
+{
+	if( !d || len < 18 ) return false;
+	const int type = d[2] & 7, bpp = d[16], bytes = bpp / 8, pals = d[1] ? d[5] | d[6] << 8 : 0, palBytes = d[7] / 8;
+	const bool rle = ( d[2] & 8 ) != 0;
+	w = d[12] | d[13] << 8; h = d[14] | d[15] << 8;
+	if( w < 1 || h < 1 || w > 8192 || h > 8192 ) return false;
+	if( !(( type == 1 && bpp == 8 && pals && palBytes >= 3 && palBytes <= 4 ) || ( type == 2 && ( bpp == 24 || bpp == 32 )) || ( type == 3 && bpp == 8 ))) return false;
+	const uint8_t *p = d + 18 + d[0], *end = d + len, *pal = p;
+	if( d[1] ) p += pals * palBytes;
+	if( p > end ) return false;
+	const size_t num = (size_t)w * h;
+	if( num / 128 > (size_t)( end - p )) return false; // cut file: do not reserve the memory
+	rgba.resize( num * 4 );
+	const bool up = !( d[17] & 32 ); // first line = bottom
+	size_t i = 0;
+	while( i < num )
+	{
+		size_t run = 1;
+		bool same = false;
+		if( rle )
+		{
+			if( p >= end ) return false;
+			run = ( *p & 127 ) + 1;
+			same = ( *p & 128 ) != 0;
+			p++;
+		}
+		for( size_t k = 0; k < run && i < num; k++, i++ )
+		{
+			if( p + bytes > end ) return false;
+			const size_t x = i % w, y = i / w;
+			uint8_t *o = &rgba[(( up ? h - 1 - y : y ) * w + x ) * 4];
+			if( type == 3 ) { o[0] = o[1] = o[2] = p[0]; o[3] = 255; }
+			else
+			{
+				const uint8_t *c = p;
+				if( type == 1 ) { if( p[0] >= pals ) return false; c = pal + p[0] * palBytes; }
+				o[0] = c[2]; o[1] = c[1]; o[2] = c[0];
+				o[3] = ( type == 1 ? palBytes : bytes ) == 4 ? c[3] : 255;
+			}
+			if( !same || k + 1 == run ) p += bytes;
+		}
+	}
+	return true;
+}
+
+// smaller: average of the covered area; bigger: nearest point (pixel art stays sharp)
+void Studio_ScaleImage( const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh )
+{
+	for( int y = 0; y < dh; y++ ) for( int x = 0; x < dw; x++ )
+	{
+		const int x0 = (int)( (int64_t)x * sw / dw ), x1 = std::max( x0 + 1, (int)( (int64_t)( x + 1 ) * sw / dw ));
+		const int y0 = (int)( (int64_t)y * sh / dh ), y1 = std::max( y0 + 1, (int)( (int64_t)( y + 1 ) * sh / dh ));
+		uint64_t c[3] = { 0, 0, 0 }, a = 0;
+		for( int j = y0; j < y1; j++ ) for( int i = x0; i < x1; i++ )
+		{
+			const uint8_t *p = src + ( (size_t)j * sw + i ) * 4;
+			for( int k = 0; k < 3; k++ ) c[k] += (uint64_t)p[k] * p[3];
+			a += p[3];
+		}
+		uint8_t *o = dst + ( y * dw + x ) * 4;
+		const uint8_t *p = src + ( (size_t)y0 * sw + x0 ) * 4;
+		for( int k = 0; k < 3; k++ ) o[k] = a ? (uint8_t)( c[k] / a ) : p[k];
+		o[3] = (uint8_t)( a / ( (uint64_t)( x1 - x0 ) * ( y1 - y0 )));
+	}
+}
+
+bool Studio_SetTexture( int t, const uint8_t *tga, int len )
+{
+	if( !Studio_TextureFile( t )) return false;
+	Studio_Tex( 0 );
+	bytes_t px;
+	int w = 0, h = 0;
+	if( !tga || !Studio_ReadTGA( tga, len, px, w, h ))
+	{
+		if( s_tex[t].own ) { Studio_BuiltIn( t ); if( t == STUT_WATER ) Studio_BuiltIn( STUT_FALL ); }
+		return !tga;
+	}
+	const int big = std::max( w, h ), size = big <= 48 ? 32 : ( big <= 96 ? 64 : 128 );
+	stuTexture_t &q = s_tex[t];
+	q.own = true;
+	q.w = size;
+	q.rgba.resize( size * size * 4 );
+	Studio_ScaleImage( &px[0], w, h, &q.rgba[0], size, size );
+	const bool holes = Studio_HasHoles( t );
+	for( int i = 0; i < size * size; i++ ) q.rgba[i * 4 + 3] = holes && q.rgba[i * 4 + 3] < 128 ? 0 : 255;
+	if( t == STUT_WATER ) { s_tex[STUT_FALL].w = q.w; s_tex[STUT_FALL].rgba = q.rgba; }
+	return true;
+}
 
 static const struct { const char *name; uint8_t top, side, bottom; } s_blocks[STU_LASTBLOCK + 1] =
 {
@@ -229,6 +606,38 @@ static const struct { const char *name; uint8_t top, side, bottom; } s_blocks[ST
 	{ "Gray brick", STUT_GRAYBRICK, STUT_GRAYBRICK, STUT_GRAYBRICK },
 	{ "Water block", STUT_WATER, STUT_WATER, STUT_WATER },
 	{ "Snow", STUT_SNOW, STUT_SNOW, STUT_SNOW },
+	{ "Bookshelf", STUT_PLANK, STUT_BOOKS, STUT_PLANK },
+	{ "Hay bale", STUT_HAYTOP, STUT_HAY, STUT_HAYTOP },
+	{ "Mossy stone", STUT_MOSS, STUT_MOSS, STUT_MOSS },
+	{ "Painted tiles", STUT_TILE, STUT_TILE, STUT_TILE },
+	{ "Checkered tiles", STUT_CHECKER, STUT_CHECKER, STUT_CHECKER },
+	{ "Marble", STUT_MARBLE, STUT_MARBLE, STUT_MARBLE },
+	{ "Red cloth", STUT_CLOTHRED, STUT_CLOTHRED, STUT_CLOTHRED },
+	{ "Blue cloth", STUT_CLOTHBLUE, STUT_CLOTHBLUE, STUT_CLOTHBLUE },
+	{ "Warning stripes", STUT_HAZARD, STUT_HAZARD, STUT_HAZARD },
+	{ "Roof tiles", STUT_ROOF, STUT_ROOF, STUT_ROOF },
+	{ "Sandbags", STUT_SANDBAG, STUT_SANDBAG, STUT_SANDBAG },
+	{ "Ammo crate", STUT_AMMOTOP, STUT_AMMO, STUT_AMMOTOP },
+	{ "Flower hedge", STUT_HEDGE, STUT_HEDGE, STUT_HEDGE },
+	{ "Glass", STUT_GLASS, STUT_GLASS, STUT_GLASS },
+	{ "Neon lamp", STUT_NEON, STUT_NEON, STUT_NEON },
+};
+static const struct { const char *name; uint8_t top, side; } s_decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] =
+{
+	{ "Wooden fence", STUT_LOG, STUT_LOG },
+	{ "Metal railing", STUT_IRON, STUT_IRON },
+	{ "Window", STUT_WINDOW, STUT_WINDOW },
+	{ "Barrel", STUT_BARRELTOP, STUT_BARREL },
+	{ "Cardboard box", STUT_BOXTOP, STUT_BOX },
+	{ "Table", STUT_PLANK, STUT_PLANK },
+	{ "Lantern", STUT_IRON, STUT_LANTERN },
+	{ "Red carpet", STUT_CLOTHRED, STUT_CLOTHRED },
+	{ "Blue carpet", STUT_CLOTHBLUE, STUT_CLOTHBLUE },
+	{ "Roses", STUT_ROSE, STUT_ROSE },
+	{ "Daisies", STUT_DAISY, STUT_DAISY },
+	{ "Tall grass", STUT_TALLGRASS, STUT_TALLGRASS },
+	{ "Bush", STUT_BUSH, STUT_BUSH },
+	{ "Reed", STUT_REED, STUT_REED },
 };
 static const char *const s_devName[] = { "CT spawn", "T spawn", "Bomb site A", "Bomb site B", "Buy zone", "Ladder block" };
 
@@ -255,21 +664,73 @@ int Studio_MakeShape( int block, int kind, int dir )
 	return 0;
 }
 
-int Studio_ShapePieces( int b, studioPiece_t out[4] )
+static void Studio_Piece( studioPiece_t &p, int x0, int y0, int z0, int x1, int y1, int z1, int tex = -1 )
 {
+	memset( &p, 0, sizeof( p ));
+	p.lo[0] = x0; p.lo[1] = y0; p.lo[2] = z0; p.hi[0] = x1; p.hi[1] = y1; p.hi[2] = z1;
+	p.tex = tex;
+}
+
+static bool Studio_Joins( int b ) { return b == STU_FENCE || b == STU_RAILING || b == STU_WINDOW; }
+
+static int Studio_DecorPieces( int b, int arms, studioPiece_t *out )
+{
+	int n = 0;
+	if( !arms ) arms = 1 | 4; // alone: along x
+	switch( b )
+	{
+	case STU_FENCE:
+	case STU_RAILING:
+	{
+		const bool wood = b == STU_FENCE;
+		const int tex = wood ? STUT_PLANK : STUT_IRON, w1 = wood ? 4 : 5;
+		static const int level[2][2][2] = { { { 2, 3 }, { 5, 7 } }, { { 3, 4 }, { 7, 8 } } };
+		Studio_Piece( out[n++], 3, 3, 0, 5, 5, 8 );
+		for( int d = 0; d < 4; d++ ) for( int k = 0; k < 2; k++ ) // from the post to the side of the cell
+		{
+			if( !( arms >> d & 1 )) continue;
+			studioPiece_t &p = out[n++];
+			Studio_Piece( p, 3, 3, level[!wood][k][0], w1, w1, level[!wood][k][1], tex );
+			p.lo[d & 1] = d < 2 ? 5 : 0; p.hi[d & 1] = d < 2 ? 8 : 3;
+		}
+		return n;
+	}
+	case STU_WINDOW: // the way with more joined sides
+		if(( arms & 5 ) == 5 || (( arms & 5 ) && ( arms & 10 ) != 10 )) Studio_Piece( out[0], 0, 3, 0, 8, 5, 8 );
+		else Studio_Piece( out[0], 3, 0, 0, 5, 8, 8 );
+		return 1;
+	case STU_BARREL: Studio_Piece( out[0], 1, 1, 0, 7, 7, 8 ); return 1;
+	case STU_BOX: Studio_Piece( out[0], 1, 1, 0, 7, 7, 6 ); return 1;
+	case STU_TABLE:
+		Studio_Piece( out[0], 0, 0, 6, 8, 8, 7 );
+		Studio_Piece( out[1], 3, 3, 0, 5, 5, 6, STUT_LOG );
+		return 2;
+	case STU_LANTERN:
+		Studio_Piece( out[0], 2, 2, 0, 6, 6, 6 );
+		Studio_Piece( out[1], 3, 3, 6, 5, 5, 7, STUT_IRON );
+		return 2;
+	case STU_CARPETRED:
+	case STU_CARPETBLUE: Studio_Piece( out[0], 0, 0, 0, 8, 8, 1 ); return 1;
+	}
+	return 0;
+}
+
+int Studio_ShapePieces( int model, studioPiece_t out[STU_PIECES] )
+{
+	const int b = model & 255;
+	if( Studio_IsDecor( b )) return Studio_DecorPieces( b, model >> 8, out );
 	if( !Studio_IsShape( b )) return 0;
 	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b ), a = dir & 1;
 	const bool back = dir >= 2; // goes up to the negative side
-	memset( out, 0, sizeof( studioPiece_t ) * 4 );
-	for( int i = 0; i < 4; i++ ) for( int k = 0; k < 3; k++ ) out[i].hi[k] = 4;
-	if( kind == STU_HALF ) { out[0].hi[2] = 2; return 1; }
+	for( int i = 0; i < 4; i++ ) Studio_Piece( out[i], 0, 0, 0, 8, 8, 8 );
+	if( kind == STU_HALF ) { out[0].hi[2] = 4; return 1; }
 	if( kind == STU_STAIRS )
 	{
 		for( int i = 0; i < 4; i++ ) // columns
 		{
-			out[i].lo[a] = back ? 3 - i : i;
-			out[i].hi[a] = out[i].lo[a] + 1;
-			out[i].hi[2] = i + 1;
+			out[i].lo[a] = ( back ? 3 - i : i ) * 2;
+			out[i].hi[a] = out[i].lo[a] + 2;
+			out[i].hi[2] = ( i + 1 ) * 2;
 		}
 		return 4;
 	}
@@ -277,13 +738,23 @@ int Studio_ShapePieces( int b, studioPiece_t out[4] )
 	const int m = kind == STU_SLOPE ? 1 : 2;
 	out[0].n[a] = back ? 1 : -1;
 	out[0].n[2] = m;
-	out[0].d = ( back ? 4 : 0 ) + ( kind == STU_SLOPE_HIGH ? 4 : 0 );
-	if( kind == STU_SLOPE_LOW ) out[0].hi[2] = 2;
+	out[0].d = ( back ? 8 : 0 ) + ( kind == STU_SLOPE_HIGH ? 8 : 0 );
+	if( kind == STU_SLOPE_LOW ) out[0].hi[2] = 4;
 	return 1;
 }
 
-float Studio_ShapeTop( int b, float x0, float y0, float x1, float y1 )
+float Studio_ShapeTop( int model, float x0, float y0, float x1, float y1 )
 {
+	const int b = model & 255;
+	if( !Studio_IsShape( b ))
+	{
+		studioPiece_t pc[STU_PIECES];
+		const int n = Studio_ShapePieces( model, pc );
+		float top = 0;
+		for( int i = 0; i < n; i++ )
+			if( x0 * 8 < pc[i].hi[0] && x1 * 8 > pc[i].lo[0] && y0 * 8 < pc[i].hi[1] && y1 * 8 > pc[i].lo[1] ) top = std::max( top, pc[i].hi[2] * 0.125f );
+		return top;
+	}
 	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
 	if( kind == STU_HALF ) return 0.5f;
 	float t = dir == 0 ? x1 : ( dir == 1 ? y1 : ( dir == 2 ? 1.0f - x0 : 1.0f - y0 ));
@@ -292,19 +763,45 @@ float Studio_ShapeTop( int b, float x0, float y0, float x1, float y1 )
 	return kind == STU_SLOPE ? t : ( kind == STU_SLOPE_LOW ? t * 0.5f : 0.5f + t * 0.5f );
 }
 
-int Studio_ShapeQuads( int b, studioQuad_t out[20] )
+static int Studio_PieceTexture( int block, const studioPiece_t &p, int side ) { return p.tex >= 0 ? p.tex : Studio_BlockTexture( block, side ); }
+
+int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 {
-	studioPiece_t pc[4];
-	const int num = Studio_ShapePieces( b, pc ), kind = Studio_ShapeKind( b ), a = Studio_ShapeDir( b ) & 1, o = 1 - a;
-	const bool back = Studio_ShapeDir( b ) >= 2 && kind != STU_HALF;
+	studioPiece_t pc[STU_PIECES];
+	const int b = model & 255, num = Studio_ShapePieces( model, pc );
+	const bool shape = Studio_IsShape( b );
+	const int kind = shape ? Studio_ShapeKind( b ) : (int)STU_HALF, a = shape ? Studio_ShapeDir( b ) & 1 : 0, o = 1 - a;
+	const bool back = shape && Studio_ShapeDir( b ) >= 2 && kind != STU_HALF;
 	int n = 0;
 	for( int i = 0; i < num; i++ )
 	{
 		const studioPiece_t &p = pc[i];
+		if( !shape )
+		{
+			for( int side = 0; side < 6; side++ )
+			{
+				studioQuad_t q;
+				memset( &q, 0, sizeof( q ));
+				const int ax = side / 2, u = ax == 0 ? 1 : 0, v = ax == 2 ? 1 : 2;
+				const bool neg = ( side & 1 ) != 0;
+				q.side = side;
+				q.n[ax] = neg ? -1.0f : 1.0f;
+				for( int k = 0; k < 4; k++ )
+				{
+					q.p[k][ax] = ( neg ? p.lo[ax] : p.hi[ax] ) * 0.125f;
+					q.p[k][u] = (( k == 1 || k == 2 ) ? p.hi[u] : p.lo[u] ) * 0.125f;
+					q.p[k][v] = ( k >= 2 ? p.hi[v] : p.lo[v] ) * 0.125f;
+				}
+				q.border = neg ? p.lo[ax] == 0 : p.hi[ax] == 8;
+				q.tex = Studio_PieceTexture( b, p, ax == 2 ? ( neg ? 2 : 0 ) : 1 );
+				out[n++] = q;
+			}
+			continue;
+		}
 		// heights at the low and the high end of the piece
-		float hl = p.hi[2] * 0.25f, hh = hl;
+		float hl = p.hi[2] * 0.125f, hh = hl;
 		if( p.n[2] ) hl = kind == STU_SLOPE_HIGH ? 0.5f : 0.0f;
-		const float lo = p.lo[a] * 0.25f, hi = p.hi[a] * 0.25f;
+		const float lo = p.lo[a] * 0.125f, hi = p.hi[a] * 0.125f;
 		const float h0 = back ? hh : hl, h1 = back ? hl : hh; // at lo, at hi
 		for( int side = 0; side < 6; side++ )
 		{
@@ -324,7 +821,7 @@ int Studio_ShapeQuads( int b, studioQuad_t out[20] )
 					q.p[k][a] = far_ ? h : l; q.p[k][o] = k >= 2 ? 1.0f : 0.0f;
 					q.p[k][2] = neg ? 0.0f : ( far_ ? h1 : h0 );
 				}
-				q.border = neg || ( !p.n[2] && p.hi[2] == 4 );
+				q.border = neg || ( !p.n[2] && p.hi[2] == 8 );
 				if( !neg && p.n[2] )
 				{
 					const float l2 = sqrtf( 1.0f + (float)( p.n[2] * p.n[2] ));
@@ -343,7 +840,7 @@ int Studio_ShapeQuads( int b, studioQuad_t out[20] )
 				}
 				if( h <= z0 ) continue;
 				for( int k = 0; k < 4; k++ ) { q.p[k][a] = neg ? lo : hi; q.p[k][o] = ( k == 1 || k == 2 ) ? 1.0f : 0.0f; q.p[k][2] = k >= 2 ? h : z0; }
-				q.border = neg ? p.lo[a] == 0 : p.hi[a] == 4;
+				q.border = neg ? p.lo[a] == 0 : p.hi[a] == 8;
 			}
 			else
 			{
@@ -355,6 +852,7 @@ int Studio_ShapeQuads( int b, studioQuad_t out[20] )
 				}
 				q.border = true;
 			}
+			q.tex = Studio_BlockTexture( b, ax == 2 ? ( neg ? 2 : 0 ) : 1 );
 			out[n++] = q;
 		}
 	}
@@ -365,12 +863,14 @@ const char *Studio_BlockName( int b )
 {
 	b = Studio_ShapeMaterial( b );
 	if( Studio_IsDevice( b )) return s_devName[b - STU_DEV_CT];
+	if( Studio_IsDecor( b )) return s_decor[b - STU_FIRSTDECOR].name;
 	return ( b >= 0 && b <= STU_LASTBLOCK ) ? s_blocks[b].name : "";
 }
 
 int Studio_BlockTexture( int b, int side )
 {
 	if( Studio_IsDevice( b )) return STUT_DEV_CT + ( b - STU_DEV_CT );
+	if( Studio_IsDecor( b )) return side == 1 ? s_decor[b - STU_FIRSTDECOR].side : s_decor[b - STU_FIRSTDECOR].top;
 	if( Studio_IsShape( b ))
 	{
 		b = Studio_ShapeMaterial( b );
@@ -389,6 +889,19 @@ void CStudioMap::Fill( int x0, int y0, int z0, int x1, int y1, int z1, int b )
 		for( int y = std::max( y0, 0 ); y < std::min( y1, sy ); y++ )
 			for( int x = std::max( x0, 0 ); x < std::min( x1, sx ); x++ )
 				cells[Index( x, y, z )] = (uint8_t)b;
+}
+
+int CStudioMap::Model( int x, int y, int z ) const
+{
+	const int b = Get( x, y, z );
+	if( !Studio_Joins( b )) return b;
+	int arms = 0;
+	for( int k = 0; k < 4; k++ )
+	{
+		const int n = Get( x + s_dirX[k], y + s_dirY[k], z );
+		if( Studio_IsSolid( n ) || ( b == STU_WINDOW ? Studio_IsGlass( n ) : n == STU_FENCE || n == STU_RAILING )) arms |= 1 << k;
+	}
+	return b | arms << 8;
 }
 
 int CStudioMap::NumBlocks( void ) const
@@ -526,9 +1039,10 @@ void CStudioMap::Create( int size, int ground, int skyType, int blockUnit )
 
 // ---------------------------------------------------------------------------
 // map file: "XSTU", version, sizes, sky, number of blocks, title, run-length coded cells
-// version 1: blocks of 40 units, no shapes; version 2: the block size is in the high byte of the sky
+// version 1: blocks of 40 units, no shapes; version 2: the block size is in the high byte of the sky;
+// version 3: length and name of the sky box before the cells
 // ---------------------------------------------------------------------------
-#define STU_FILE_VERSION 2
+#define STU_FILE_VERSION 3
 
 static void PutLE( bytes_t &b, uint32_t v, int n ) { for( int i = 0; i < n; i++ ) b.push_back( (uint8_t)( v >> ( i * 8 ))); }
 static uint32_t GetLE( const uint8_t *p, int n ) { uint32_t v = 0; for( int i = 0; i < n; i++ ) v |= (uint32_t)p[i] << ( i * 8 ); return v; }
@@ -537,12 +1051,18 @@ void CStudioMap::Save( bytes_t &out ) const
 {
 	out.clear();
 	out.push_back( 'X' ); out.push_back( 'S' ); out.push_back( 'T' ); out.push_back( 'U' );
-	PutLE( out, STU_FILE_VERSION, 4 );
+	PutLE( out, skyName.empty() ? 2 : 3, 4 ); // a map without the new part can still be opened by older versions
 	PutLE( out, sx, 2 ); PutLE( out, sy, 2 ); PutLE( out, sz, 2 ); PutLE( out, sky | unit << 8, 2 );
 	PutLE( out, NumBlocks(), 4 );
 	std::string t = title.substr( 0, 63 );
 	PutLE( out, (uint32_t)t.size(), 4 );
 	out.insert( out.end(), t.begin(), t.end( ));
+	if( !skyName.empty( ))
+	{
+		const std::string s = skyName.substr( 0, 31 );
+		out.push_back( (uint8_t)s.size( ));
+		out.insert( out.end(), s.begin(), s.end( ));
+	}
 	for( size_t i = 0; i < cells.size( ); )
 	{
 		size_t e = i + 1;
@@ -572,15 +1092,26 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 	if( !PeekHeader( d, len, t, blocks, size )) return false;
 	int x = GetLE( d + 8, 2 ), y = GetLE( d + 10, 2 ), z = GetLE( d + 12, 2 );
 	if( x < 4 || y < 4 || z < 4 || x > STU_MAXXY || y > STU_MAXXY || z > 64 || ( x & 1 ) || ( y & 1 )) return false;
+	int at = 24 + (int)t.size();
+	std::string box;
+	if( GetLE( d + 4, 4 ) >= 3 )
+	{
+		if( at >= len || at + 1 + d[at] > len || d[at] > 31 ) return false;
+		box.assign( (const char *)d + at + 1, d[at] );
+		at += 1 + d[at];
+		// a file name, also written into the level
+		for( size_t i = 0; i < box.size(); i++ )
+			if( (uint8_t)box[i] <= 32 || strchr( "\"\\/:;*?", box[i] )) { box.clear(); break; }
+	}
 	bytes_t c;
 	c.reserve( x * y * z );
-	for( int i = 24 + (int)t.size(); i + 1 < len; i += 2 )
+	for( int i = at; i + 1 < len; i += 2 )
 	{
 		if( c.size() + d[i] > (size_t)( x * y * z )) return false;
 		c.insert( c.end(), d[i], Studio_IsValid( d[i + 1] ) ? d[i + 1] : (uint8_t)STU_AIR );
 	}
 	if( c.size() != (size_t)( x * y * z )) return false; // cut file
-	title = t; sx = x; sy = y; sz = z;
+	title = t; skyName = box; sx = x; sy = y; sz = z;
 	sky = Clamp( (int)d[14], 0, STU_SKY_COUNT - 1 );
 	unit = GetLE( d + 4, 4 ) == 1 || d[15] == STU_LARGE ? STU_LARGE : STU_SMALL;
 	cells.swap( c );
@@ -592,10 +1123,10 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 // ---------------------------------------------------------------------------
 // ray against a shape; org in blocks from the corner of the cell. A ray that starts inside a piece
 // passes it (light samples next to a slope)
-static bool Studio_RayShape( int b, const float org[3], const float dir[3], float &dist, int &axis, int &side, float n[3] )
+static bool Studio_RayShape( int model, const float org[3], const float dir[3], float &dist, int &axis, int &side, float n[3], int &tex )
 {
-	studioPiece_t pc[4];
-	const int num = Studio_ShapePieces( b, pc );
+	studioPiece_t pc[STU_PIECES];
+	const int b = model & 255, num = Studio_ShapePieces( model, pc );
 	bool found = false;
 	for( int i = 0; i < num; i++ )
 	{
@@ -609,13 +1140,13 @@ static bool Studio_RayShape( int b, const float org[3], const float dir[3], floa
 				if( !pc[i].n[2] ) break;
 				d = v = 0;
 				for( int a = 0; a < 3; a++ ) { d += pc[i].n[a] * org[a]; v += pc[i].n[a] * dir[a]; }
-				d -= pc[i].d * 0.25f;
+				d -= pc[i].d * 0.125f;
 			}
 			else
 			{
 				const int a = k / 2;
-				if( k & 1 ) { d = pc[i].lo[a] * 0.25f - org[a]; v = -dir[a]; }
-				else { d = org[a] - pc[i].hi[a] * 0.25f; v = dir[a]; }
+				if( k & 1 ) { d = pc[i].lo[a] * 0.125f - org[a]; v = -dir[a]; }
+				else { d = org[a] - pc[i].hi[a] * 0.125f; v = dir[a]; }
 			}
 			if( fabsf( v ) < 1e-8f ) { if( d > 0 ) { t0 = 1e30f; break; } continue; }
 			const float t = -d / v;
@@ -633,11 +1164,31 @@ static bool Studio_RayShape( int b, const float org[3], const float dir[3], floa
 			axis = 2; side = 1;
 		}
 		else { axis = best / 2; side = ( best & 1 ) ? -1 : 1; n[axis] = (float)side; }
+		tex = Studio_PieceTexture( b, pc[i], axis == 2 ? ( side > 0 ? 0 : 2 ) : 1 );
 	}
 	return found;
 }
 
-bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, studioHit_t &hit, bool dev, bool water ) const
+// ray against the two crossed pictures of a plant; org from the corner of the cell
+static bool Studio_RayPlant( int b, const float org[3], const float dir[3], float &dist )
+{
+	const int tex = Studio_BlockTexture( b, 1 );
+	bool found = false;
+	for( int k = 0; k < 2; k++ )
+	{
+		const float s = k ? -1.0f : 1.0f, v = dir[0] + s * dir[1];
+		if( fabsf( v ) < 1e-6f ) continue;
+		const float t = (( k ? 0.0f : 1.0f ) - org[0] - s * org[1] ) / v;
+		if( t < 1e-5f || t >= dist ) continue;
+		const float y = org[1] + dir[1] * t, z = org[2] + dir[2] * t;
+		if( y < 0 || y >= 1 || z < 0 || z >= 1 || Studio_Texel( tex, y, 1.0f - z )[3] < 128 ) continue;
+		dist = t;
+		found = true;
+	}
+	return found;
+}
+
+bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, studioHit_t &hit, bool dev, bool water, bool clear ) const
 {
 	int c[3], step[3];
 	float tMax[3], tDelta[3];
@@ -656,19 +1207,33 @@ bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, stu
 		if( Inside( c[0], c[1], c[2] ))
 		{
 			int b = cells[Index( c[0], c[1], c[2] )];
-			if( b && ( Studio_IsSolid( b ) || ( dev && Studio_IsDevice( b )) || ( water && b == STU_WATER )))
+			if( b && ( Studio_IsSolid( b ) || ( dev && ( Studio_IsDevice( b ) || ( clear && Studio_IsPlant( b )))) || ( water && b == STU_WATER ) || ( clear && b == STU_GLASS )))
 			{
 				hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
 				hit.axis = axis; hit.dir = -step[axis]; hit.dist = t;
 				hit.n[0] = hit.n[1] = hit.n[2] = 0;
 				hit.n[axis] = (float)hit.dir;
+				hit.tex = Studio_BlockTexture( b, axis == 2 ? ( hit.dir > 0 ? 0 : 2 ) : 1 );
 				return true;
 			}
-			if( Studio_IsShape( b ))
+			if( clear && Studio_IsPlant( b ))
 			{
 				const float o[3] = { org[0] - c[0], org[1] - c[1], org[2] - c[2] };
 				float dist = maxDist;
-				if( Studio_RayShape( b, o, dir, dist, hit.axis, hit.dir, hit.n ))
+				if( Studio_RayPlant( b, o, dir, dist ))
+				{
+					hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
+					hit.axis = 0; hit.dir = 1; hit.dist = dist;
+					hit.n[0] = hit.n[1] = 0; hit.n[2] = 1; // light as on the ground
+					hit.tex = Studio_BlockTexture( b, 1 );
+					return true;
+				}
+			}
+			if( Studio_IsModel( b ) || ( clear && b == STU_WINDOW ))
+			{
+				const float o[3] = { org[0] - c[0], org[1] - c[1], org[2] - c[2] };
+				float dist = maxDist;
+				if( Studio_RayShape( Model( c[0], c[1], c[2] ), o, dir, dist, hit.axis, hit.dir, hit.n, hit.tex ))
 				{
 					hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
 					hit.dist = dist;
@@ -747,7 +1312,7 @@ struct stuLight_t
 			}
 		}
 		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
-			if( m.cells[m.Index( x, y, z )] == STU_LAMP )
+			if( Studio_IsLight( m.cells[m.Index( x, y, z )] ))
 				lamps.push_back( std::array<int, 3>{ { x, y, z } } );
 	}
 
@@ -796,7 +1361,9 @@ struct stuLight_t
 			if( !m.Ray( p, d, len + 1.0f, h ) || h.cell[0] != l[0] || h.cell[1] != l[1] || h.cell[2] != l[2] ) continue;
 			float f = 1.0f - len / STU_LAMP_RANGE;
 			w = ( w * 0.7f + 0.3f ) * f * f;
-			c[0] += 210 * w; c[1] += 180 * w; c[2] += 120 * w;
+			static const float color[3][3] = { { 210, 180, 120 }, { 150, 190, 215 }, { 170, 120, 62 } }; // lamp, neon lamp, lantern
+			const int b = m.Get( l[0], l[1], l[2] ), kind = b == STU_LAMP ? 0 : ( b == STU_NEON ? 1 : 2 );
+			for( int k = 0; k < 3; k++ ) c[k] += color[kind][k] * w;
 		}
 		for( int k = 0; k < 3; k++ ) out[k] = (uint8_t)Clamp( (int)( c[k] + 0.5f ), 6, 255 );
 	}
@@ -822,39 +1389,56 @@ void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float 
 		for( int k = 0; k < 3; k++ ) d[k] /= l;
 
 		uint8_t *o = rgba + ( y * w + x ) * 4;
-		float skyT = Clamp( d[2] * 2.2f + 0.25f, 0.0f, 1.0f ), skyc[3];
+		float skyT = Clamp( d[2] * 2.2f + 0.25f, 0.0f, 1.0f ), skyc[3], sum[3] = { 0, 0, 0 }, left = 1.0f, from = 0;
 		for( int k = 0; k < 3; k++ ) skyc[k] = sun.skyLow[k] + ( sun.skyTop[k] - sun.skyLow[k] ) * skyT;
 		o[3] = 255;
 
-		studioHit_t hit;
-		if( !Ray( org, d, 300.0f, hit, false, true ))
+		// glass and water let a part of the light through
+		int last[3] = { -1, -1, -1 };
+		for( int layer = 0; layer < 12 && left > 0.03f; layer++ )
 		{
-			for( int k = 0; k < 3; k++ ) o[k] = (uint8_t)skyc[k];
-			continue;
-		}
-		float p[3];
-		for( int k = 0; k < 3; k++ ) p[k] = org[k] + d[k] * hit.dist;
-		int side = hit.axis == 2 ? ( hit.dir > 0 ? 0 : 2 ) : 1;
-		int tex = Studio_BlockTexture( Get( hit.cell[0], hit.cell[1], hit.cell[2] ), side );
-		float s = hit.axis == 0 ? p[1] : p[0], t = hit.axis == 2 ? -p[1] : -p[2];
-		int si = (int)(( s - floorf( s )) * STU_TEX ) & ( STU_TEX - 1 ), ti = (int)(( t - floorf( t )) * STU_TEX ) & ( STU_TEX - 1 );
-		const uint8_t *tc = &s_tex[tex][( ti * STU_TEX + si ) * 4];
+			float p[3];
+			for( int k = 0; k < 3; k++ ) p[k] = org[k] + d[k] * from;
+			studioHit_t hit;
+			if( !Ray( p, d, 300.0f - from, hit, false, last[0] != -2, true )) { for( int k = 0; k < 3; k++ ) sum[k] += skyc[k] * left; left = 0; break; }
+			for( int k = 0; k < 3; k++ ) p[k] += d[k] * hit.dist;
+			from += hit.dist;
+			const int b = Get( hit.cell[0], hit.cell[1], hit.cell[2] );
+			const bool glass = Studio_IsGlass( b ), water = b == STU_WATER;
+			if( glass )
+			{
+				// go on behind this cell
+				float out = 1e30f;
+				for( int k = 0; k < 3; k++ ) if( fabsf( d[k] ) > 1e-6f ) out = std::min( out, ( hit.cell[k] + ( d[k] > 0 ? 1 : 0 ) - p[k] ) / d[k] );
+				from += std::max( out, 0.0f ) + 0.0005f;
+				if( b == STU_GLASS && last[0] >= 0 && b == Get( last[0], last[1], last[2] ) && abs( last[0] - hit.cell[0] ) + abs( last[1] - hit.cell[1] ) + abs( last[2] - hit.cell[2] ) == 1 )
+				{
+					memcpy( last, hit.cell, sizeof( last ));
+					continue; // the same piece of glass
+				}
+			}
+			if( last[0] != -2 ) memcpy( last, hit.cell, sizeof( last ));
 
-		float nl = sun.dir[0] * hit.n[0] + sun.dir[1] * hit.n[1] + sun.dir[2] * hit.n[2], sh = 0;
-		if( nl > 0 )
-		{
-			float q[3];
-			for( int k = 0; k < 3; k++ ) q[k] = p[k] + hit.n[k] * 0.02f;
-			studioHit_t h2;
-			if( !Ray( q, sun.dir, 200.0f, h2 )) sh = nl;
+			float nl = sun.dir[0] * hit.n[0] + sun.dir[1] * hit.n[1] + sun.dir[2] * hit.n[2], sh = 0;
+			if( nl > 0 )
+			{
+				float q[3];
+				for( int k = 0; k < 3; k++ ) q[k] = p[k] + hit.n[k] * 0.02f;
+				studioHit_t h2;
+				if( !Ray( q, sun.dir, 200.0f, h2 )) sh = nl;
+			}
+			const uint8_t *tc = Studio_Texel( hit.tex, hit.axis == 0 ? p[1] : p[0], hit.axis == 2 ? -p[1] : -p[2] );
+			const float amb = hit.axis == 2 ? ( hit.dir > 0 ? 1.0f : 0.5f ) : ( hit.axis == 0 ? 0.85f : 0.72f );
+			const float fog = Clamp(( from - 30 ) / 120.0f, 0.0f, 0.5f ), part = left * ( glass ? 0.3f : ( water ? 0.65f : 1.0f ));
+			for( int k = 0; k < 3; k++ )
+			{
+				const float lm = Studio_IsLight( b ) ? 1.2f : ( sun.ambient[k] * amb + sun.sun[k] * sh ) / 190.0f;
+				sum[k] += ( std::min( tc[k] * lm, 255.0f ) * ( 1 - fog ) + skyc[k] * fog ) * part;
+			}
+			left -= part;
+			if( water ) last[0] = -2; // the ground below
 		}
-		float amb = hit.axis == 2 ? ( hit.dir > 0 ? 1.0f : 0.5f ) : ( hit.axis == 0 ? 0.85f : 0.72f );
-		float fog = Clamp(( hit.dist - 30 ) / 120.0f, 0.0f, 0.5f );
-		for( int k = 0; k < 3; k++ )
-		{
-			float lm = tex == STUT_LAMP ? 1.2f : ( sun.ambient[k] * amb + sun.sun[k] * sh ) / 190.0f;
-			o[k] = (uint8_t)Clamp( tc[k] * lm * ( 1 - fog ) + skyc[k] * fog, 0.0f, 255.0f );
-		}
+		for( int k = 0; k < 3; k++ ) o[k] = (uint8_t)Clamp( sum[k] + skyc[k] * left, 0.0f, 255.0f );
 	}
 }
 
@@ -876,8 +1460,9 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 	memset( rgba, 0, size * size * 4 );
 	const float c = size * 0.5f, a = size * 0.43f, b = a * 0.5f, hh = size * 0.46f, y0 = size * 0.05f;
 	const int SS = 3;
-	const bool flat = Studio_IsDevice( block );
-	const bool shape = Studio_IsShape( block );
+	const bool flat = Studio_IsDevice( block ) || Studio_IsPlant( block );
+	const bool shape = Studio_IsShape( block ) || ( Studio_IsDecor( block ) && !flat );
+	const int alpha = Studio_IsGlass( block ) ? 170 : 255;
 	CStudioMap one; // shapes: rays against a map of one block, same view as the whole blocks
 	if( shape )
 	{
@@ -892,7 +1477,7 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 		for( int j = 0; j < SS; j++ ) for( int i = 0; i < SS; i++ )
 		{
 			float px = x + ( i + 0.5f ) / SS, py = y + ( j + 0.5f ) / SS, u, v, m;
-			int side;
+			int side, tex = -1;
 			if( flat )
 			{
 				u = ( px - size * 0.12f ) / ( size * 0.76f ); v = ( py - size * 0.12f ) / ( size * 0.76f );
@@ -908,10 +1493,11 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 				const float l = sqrtf( 2 * k * k + 1.0f );
 				for( int q = 0; q < 3; q++ ) { d[q] /= l; o[q] -= d[q] * 4.0f; }
 				studioHit_t hit;
-				if( !one.Ray( o, d, 20.0f, hit )) continue;
+				if( !one.Ray( o, d, 20.0f, hit, false, false, true )) continue;
 				float p[3];
 				for( int q = 0; q < 3; q++ ) p[q] = o[q] + d[q] * hit.dist;
 				side = hit.axis == 2 ? 0 : 1;
+				tex = hit.tex;
 				m = hit.axis == 2 ? ( hit.n[2] > 0.99f ? 1.0f : 0.90f ) : ( hit.axis == 0 ? 0.80f : 0.62f );
 				u = hit.axis == 0 ? p[1] : p[0]; v = hit.axis == 2 ? p[1] : 1.0f - p[2];
 				u = Clamp( u, 0.0f, 0.999f ); v = Clamp( v, 0.0f, 0.999f );
@@ -930,27 +1516,29 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 					if( u < 0 || v < 0 || u >= 1 || v >= 1 ) continue;
 				}
 			}
-			const uint8_t *t = &s_tex[Studio_BlockTexture( block, side )][( (int)( v * STU_TEX ) * STU_TEX + (int)( u * STU_TEX )) * 4];
+			const uint8_t *t = Studio_Texel( tex >= 0 ? tex : Studio_BlockTexture( block, side ), u, v );
+			if( t[3] < 128 ) continue;
 			for( int k = 0; k < 3; k++ ) sum[k] += t[k] * m;
 			n++;
 		}
 		if( !n ) continue;
 		uint8_t *o = rgba + ( y * size + x ) * 4;
 		for( int k = 0; k < 3; k++ ) o[k] = (uint8_t)( sum[k] / n );
-		o[3] = (uint8_t)( 255 * n / ( SS * SS ));
+		o[3] = (uint8_t)( alpha * n / ( SS * SS ));
 	}
 }
 
-void Studio_MakeTGA( bytes_t &out, const uint8_t *rgba, int w, int h )
+void Studio_MakeTGA( bytes_t &out, const uint8_t *rgba, int w, int h, bool alpha )
 {
-	const uint8_t head[18] = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, (uint8_t)w, (uint8_t)( w >> 8 ), (uint8_t)h, (uint8_t)( h >> 8 ), 32, 8 };
+	const uint8_t head[18] = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, (uint8_t)w, (uint8_t)( w >> 8 ), (uint8_t)h, (uint8_t)( h >> 8 ), (uint8_t)( alpha ? 32 : 24 ), (uint8_t)( alpha ? 8 : 0 ) };
 	out.assign( head, head + 18 );
 	out.reserve( 18 + w * h * 4 );
 	for( int y = h - 1; y >= 0; y-- ) // bottom line first
 		for( int x = 0; x < w; x++ )
 		{
 			const uint8_t *p = rgba + ( y * w + x ) * 4;
-			out.push_back( p[2] ); out.push_back( p[1] ); out.push_back( p[0] ); out.push_back( p[3] );
+			out.push_back( p[2] ); out.push_back( p[1] ); out.push_back( p[0] );
+			if( alpha ) out.push_back( p[3] );
 		}
 }
 
@@ -1120,6 +1708,7 @@ struct stuSolid_t
 struct stuBrush_t
 {
 	int lo[3], hi[3];
+	int block, tex;            // tex -1: of the block
 	std::vector<stuPlane_t> p; // outwards
 
 	// grown by a player box of +-mx: the exact sum of both bodies
@@ -1136,11 +1725,12 @@ struct stuBrush_t
 // cells: number of equal cells in a row (from x, y, z along the axis "along")
 static void Studio_Brushes( int block, int x, int y, int z, int along, int cells, int unit, std::vector<stuBrush_t> &out )
 {
-	studioPiece_t pc[4];
-	const int num = Studio_ShapePieces( block, pc ), c[3] = { x * unit, y * unit, z * unit }, q = unit / 4;
+	studioPiece_t pc[STU_PIECES];
+	const int num = Studio_ShapePieces( block, pc ), c[3] = { x * unit, y * unit, z * unit }, q = unit / 8;
 	for( int i = 0; i < num; i++ )
 	{
 		stuBrush_t b;
+		b.block = block & 255; b.tex = pc[i].tex;
 		for( int a = 0; a < 3; a++ ) { b.lo[a] = c[a] + pc[i].lo[a] * q; b.hi[a] = c[a] + pc[i].hi[a] * q; }
 		b.hi[along] += ( cells - 1 ) * unit;
 		for( int a = 0; a < 3; a++ )
@@ -1160,7 +1750,9 @@ static void Studio_Brushes( int block, int x, int y, int z, int along, int cells
 }
 
 // axis along which equal shapes continue each other
-static int Studio_ShapeAlong( int b ) { return Studio_ShapeKind( b ) == STU_HALF ? 0 : 1 - ( Studio_ShapeDir( b ) & 1 ); }
+static int Studio_ShapeAlong( int b ) { return !Studio_IsShape( b ) || Studio_ShapeKind( b ) == STU_HALF ? 0 : 1 - ( Studio_ShapeDir( b ) & 1 ); }
+// shapes with the same number have the same form from side to side, so a row of them is one piece; -1 = never
+static int Studio_ShapeForm( int b ) { return Studio_IsShape( b ) ? ( b - STU_SHAPE_FIRST ) % STU_VARIANTS : ( Studio_IsCarpet( b ) ? 1000 : -1 ); }
 
 // kd tree over the grid (hull 0) or over the grid grown by a player box (clip hulls)
 struct stuTree_t
@@ -1496,16 +2088,17 @@ static void Studio_ShapeFaces( const CStudioMap &m, const stuTree_t &T, int root
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
 		const int idx = m.Index( x, y, z ), b = m.cells[idx];
-		if( !Studio_IsShape( b )) continue;
+		if( !Studio_IsModel( b )) continue;
 		const int al = Studio_ShapeAlong( b ), c[3] = { x, y, z };
+		const bool row = Studio_ShapeForm( b ) >= 0;
 		int before = 0; // position in the row of equal shapes
-		while( c[al] - before > 0 && m.cells[idx - ( before + 1 ) * step[al]] == b ) before++;
+		while( row && c[al] - before > 0 && m.cells[idx - ( before + 1 ) * step[al]] == b ) before++;
 		if( before % MAXFACE ) continue;
 		int num = 1;
-		while( num < MAXFACE && c[al] + num < size[al] && m.cells[idx + num * step[al]] == b ) num++;
+		while( row && num < MAXFACE && c[al] + num < size[al] && m.cells[idx + num * step[al]] == b ) num++;
 
 		std::vector<stuBrush_t> pieces;
-		Studio_Brushes( b, x, y, z, al, num, m.unit, pieces );
+		Studio_Brushes( m.Model( x, y, z ), x, y, z, al, num, m.unit, pieces );
 		for( size_t i = 0; i < pieces.size(); i++ )
 		{
 			stuSolid_t s, t;
@@ -1519,7 +2112,7 @@ static void Studio_ShapeFaces( const CStudioMap &m, const stuTree_t &T, int root
 				const int a = F.p.Axis();
 				F.axis = a == 3 ? 2 : a;
 				F.normal = a < 3 ? a * 2 + F.neg : ( F.p.n[2] == 1 ? 6 : 10 ) + Studio_ShapeDir( b );
-				F.tex = Studio_BlockTexture( b, F.axis == 2 ? ( F.neg ? 2 : 0 ) : 1 );
+				F.tex = pieces[i].tex >= 0 ? pieces[i].tex : Studio_BlockTexture( b, F.axis == 2 ? ( F.neg ? 2 : 0 ) : 1 );
 				F.leaf = F.node = -1;
 				Studio_PushFace( T, root, s.f[k].second, F, faces );
 			}
@@ -1565,21 +2158,72 @@ struct stuBrushEnt_t
 {
 	int lo[3], hi[3];      // units, map coordinates (before the offset)
 	std::string keys;      // entity keys without the model
-	int ladderAxis, ladderNeg; // >= 0: one textured face
+	std::vector<stuFace_t> faces;
+	bool ofWorld;          // hull 0 is the one of the level: water where the level has water
+	stuBrushEnt_t() : ofWorld( false ) { memset( lo, 0, sizeof( lo )); memset( hi, 0, sizeof( hi )); }
 };
 
-static void Studio_Palettize( bytes_t &out, const uint8_t *rgba, int w, bool alpha )
+// at most "most" colors: the box of colors with the longest side is cut in two halves again and again
+static void Studio_Palette( const uint8_t *rgba, int num, bool alpha, size_t most, std::vector<std::array<uint8_t, 3> > &pal )
 {
-	// the art has at most 256 colors (16x16)
+	typedef std::array<uint8_t, 3> color_t;
+	std::vector<color_t> all;
+	for( int i = 0; i < num; i++ )
+	{
+		if( alpha && rgba[i * 4 + 3] < 128 ) continue;
+		const color_t c = { { rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2] } };
+		all.push_back( c );
+	}
+	std::vector<color_t> single = all;
+	std::sort( single.begin(), single.end( ));
+	single.erase( std::unique( single.begin(), single.end( )), single.end( ));
+	if( single.size() <= most ) { pal = single; return; }
+
+	std::vector<std::pair<int, int> > box( 1, std::make_pair( 0, (int)all.size( )));
+	while( box.size() < most )
+	{
+		int best = -1, axis = 0;
+		double score = 0;
+		for( size_t i = 0; i < box.size(); i++ )
+		{
+			int lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
+			for( int k = box[i].first; k < box[i].second; k++ ) for( int a = 0; a < 3; a++ ) { lo[a] = std::min( lo[a], (int)all[k][a] ); hi[a] = std::max( hi[a], (int)all[k][a] ); }
+			for( int a = 0; a < 3; a++ )
+			{
+				const double s = ( hi[a] - lo[a] ) * sqrt( (double)( box[i].second - box[i].first ));
+				if( s > score ) { score = s; best = (int)i; axis = a; }
+			}
+		}
+		if( best < 0 ) break;
+		const int f = box[best].first, e = box[best].second, mid = ( f + e ) / 2;
+		std::nth_element( all.begin() + f, all.begin() + mid, all.begin() + e, [axis]( const color_t &a, const color_t &b ) { return a[axis] < b[axis]; } );
+		box[best].second = mid;
+		box.push_back( std::make_pair( mid, e ));
+	}
+	for( size_t i = 0; i < box.size(); i++ )
+	{
+		const int n = box[i].second - box[i].first;
+		if( n < 1 ) continue;
+		color_t c;
+		for( int a = 0; a < 3; a++ ) { int s = 0; for( int k = box[i].first; k < box[i].second; k++ ) s += all[k][a]; c[a] = (uint8_t)( s / n ); }
+		pal.push_back( c );
+	}
+}
+
+// mip levels and palette. fog (water): color and density below the surface, kept in entries 3 and 4
+static void Studio_Palettize( bytes_t &out, const uint8_t *rgba, int w, bool alpha, const uint8_t *fog = NULL )
+{
 	std::vector<std::array<uint8_t, 3> > pal;
 	std::vector<bytes_t> mips( 4 );
 	std::vector<float> cur( w * w * 4 );
-	for( int i = 0; i < w * w; i++ )
+	for( int i = 0; i < w * w * 4; i++ ) cur[i] = rgba[i];
+	Studio_Palette( rgba, w * w, alpha, alpha ? 255 : ( fog ? 250 : 256 ), pal );
+	if( fog )
 	{
-		for( int k = 0; k < 4; k++ ) cur[i * 4 + k] = rgba[i * 4 + k];
-		if( alpha && rgba[i * 4 + 3] < 128 ) continue;
-		std::array<uint8_t, 3> c = { { rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2] } };
-		if( std::find( pal.begin(), pal.end(), c ) == pal.end() && pal.size() < ( alpha ? 255u : 256u )) pal.push_back( c );
+		const std::array<uint8_t, 3> black = { { 0, 0, 0 } }, color = { { fog[0], fog[1], fog[2] } }, dens = { { fog[3], 0, 0 } };
+		pal.insert( pal.begin(), 3, black );
+		pal.insert( pal.begin() + 3, color );
+		pal.insert( pal.begin() + 4, dens );
 	}
 	int s = w;
 	for( int m = 0; m < 4; m++, s /= 2 )
@@ -1587,9 +2231,9 @@ static void Studio_Palettize( bytes_t &out, const uint8_t *rgba, int w, bool alp
 		for( int i = 0; i < s * s; i++ )
 		{
 			if( alpha && cur[i * 4 + 3] < 128 ) { mips[m].push_back( 255 ); continue; }
-			int best = 0;
+			int best = fog ? 5 : 0;
 			float bd = 1e30f;
-			for( size_t j = 0; j < pal.size(); j++ )
+			for( size_t j = best; j < pal.size(); j++ )
 			{
 				float a = cur[i * 4] - pal[j][0], b = cur[i * 4 + 1] - pal[j][1], c = cur[i * 4 + 2] - pal[j][2], d = a * a + b * b + c * c;
 				if( d < bd ) { bd = d; best = (int)j; if( d < 0.5f ) break; }
@@ -1656,7 +2300,6 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 		const int li = LEAF_BASE - it.code;
 		const stuTree_t::leaf_t &leaf = T.leafs[li];
 		if( leaf.cls == CLS_SOLID ) continue;
-		const int open = Studio_OpenClass( leaf.cls );
 
 		bool done[3][2] = { { false, false }, { false, false }, { false, false } };
 		for( int q = (int)w.path.size() - 1; q >= 0; q-- )
@@ -1687,7 +2330,6 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 						t = Studio_BlockTexture( m.cells[idx], a == 2 ? ( s == 0 ? 0 : 2 ) : 1 );
 						if( a == 2 && s == 0 && paint[idx] ) t = paint[idx];
 					}
-					else if( Studio_OpenClass( c ) != open ) t = STUT_WATER; // water surface, seen from both sides
 				}
 				g2[j * nu + i] = t + 1;
 			}
@@ -1724,18 +2366,34 @@ static void Studio_WorldFaces( const CStudioMap &m, const std::vector<uint8_t> &
 static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, const int off[3], bytes_t &out )
 {
 	const int a = F.axis, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2, unit = light.m.unit;
-	const double k = (double)STU_TEX / unit;
+	const double step = unit / 2.0; // between two light samples
 	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 }, mid[3] = { 0, 0, 0 };
 	for( size_t i = 0; i < F.v.size(); i++ ) for( int x = 0; x < 3; x++ )
 	{
 		const double q = (double)F.v[i][x] / STU_FIX;
 		lo[x] = std::min( lo[x], q ); hi[x] = std::max( hi[x], q ); mid[x] += q / F.v.size();
 	}
-	// one sample every 16 texels, the same grid as in the engine (t goes down)
-	const int s0 = (int)floor(( lo[u] + off[u] ) * k / 16 + 1e-4 ), s1 = (int)ceil(( hi[u] + off[u] ) * k / 16 - 1e-4 );
-	const int t0 = (int)floor( -( hi[v] + off[v] ) * k / 16 + 1e-4 ), t1 = (int)ceil( -( lo[v] + off[v] ) * k / 16 - 1e-4 );
+	if( F.tex == STUT_FALL )
+	{
+		// here s goes down (the engine moves pictures along s) and a sample stands for 16 units; one light for all
+		float p[3];
+		for( int x = 0; x < 3; x++ ) p[x] = ( (float)mid[x] + light.normal[F.normal][x] ) / unit;
+		uint8_t c[3];
+		light.At( p, F.normal, NULL, c );
+		int n = 1;
+		for( int i = 0; i < 2; i++ )
+		{
+			const int x = i ? v : u;
+			n *= (int)ceil(( hi[x] + off[x] ) / 16 - 1e-4 ) - (int)floor(( lo[x] + off[x] ) / 16 + 1e-4 ) + 1;
+		}
+		for( int i = 0; i < n; i++ ) out.insert( out.end(), c, c + 3 );
+		return;
+	}
+	// the same grid as in the engine (t goes down)
+	const int s0 = (int)floor(( lo[u] + off[u] ) / step + 1e-4 ), s1 = (int)ceil(( hi[u] + off[u] ) / step - 1e-4 );
+	const int t0 = (int)floor( -( hi[v] + off[v] ) / step + 1e-4 ), t1 = (int)ceil( -( lo[v] + off[v] ) / step - 1e-4 );
 	const int nu = s1 - s0 + 1, nv = t1 - t0 + 1;
-	if( F.tex == STUT_LAMP ) { out.assign( nu * nv * 3, 250 ); return; }
+	if( F.tex == STUT_LAMP || F.tex == STUT_NEON || F.tex == STUT_LANTERN ) { out.assign( nu * nv * 3, 250 ); return; }
 	out.resize( nu * nv * 3 );
 
 	std::vector<int> nearLamps;
@@ -1759,8 +2417,8 @@ static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, const
 	{
 		// a little inside the face, so the sample is never in the wall next to it
 		double q[3];
-		q[u] = ( s0 + i ) * 16 / k - off[u];
-		q[v] = -( t0 + j ) * 16 / k - off[v];
+		q[u] = ( s0 + i ) * step - off[u];
+		q[v] = -( t0 + j ) * step - off[v];
 		for( int x = 0; x < 3; x++ ) if( x != a )
 			q[x] = hi[x] - lo[x] > 2.0 ? Clamp( q[x], lo[x] + 1.0, hi[x] - 1.0 ) : mid[x];
 		float p[3];
@@ -1780,12 +2438,12 @@ static bool Studio_Walkable( const CStudioMap &m, int x, int y, int z )
 {
 	if( !m.Inside( x, y, z ) || m.Get( x, y, z ) == STU_WATER ) return false;
 	for( int k = 0; k < m.Headroom(); k++ )
-		if( z + k >= m.sz || m.Solid( x, y, z + k ) || m.Shape( x, y, z + k )) return false;
+		if( z + k >= m.sz || ( m.Blocked( x, y, z + k ) && !( k == 0 && Studio_IsCarpet( m.Get( x, y, z ))))) return false;
 	return m.Solid( x, y, z - 1 ) || m.Shape( x, y, z - 1 );
 }
 static bool Studio_Standable( const CStudioMap &m, int x, int y, int z )
 {
-	return Studio_Walkable( m, x, y, z ) && m.Solid( x, y, z - 1 );
+	return Studio_Walkable( m, x, y, z ) && m.Solid( x, y, z - 1 ) && !m.Shape( x, y, z ); // no carpet
 }
 
 // A player is as wide as a small block, and a body that touches a wall exactly counts as stuck for
@@ -1798,7 +2456,7 @@ static bool Studio_SpawnPlace( const CStudioMap &m, int x, int y, int z, int shi
 		const int c[2] = { x * m.unit + m.unit / 2 + d[i % 3], y * m.unit + m.unit / 2 + d[i / 3] };
 		bool ok = c[0] > 16 && c[1] > 16 && c[0] < m.sx * m.unit - 16 && c[1] < m.sy * m.unit - 16; // solid outside
 		for( int v = ( c[1] - 17 ) / m.unit; v <= ( c[1] + 16 ) / m.unit; v++ ) for( int u = ( c[0] - 17 ) / m.unit; u <= ( c[0] + 16 ) / m.unit; u++ )
-			for( int k = 0; k < m.Headroom() && ok; k++ ) ok = !m.Solid( u, v, z + k ) && !m.Shape( u, v, z + k );
+			for( int k = 0; k < m.Headroom() && ok; k++ ) ok = !m.Blocked( u, v, z + k );
 		if( !ok ) continue;
 		shift[0] = d[i % 3]; shift[1] = d[i / 3];
 		return true;
@@ -1890,6 +2548,204 @@ static std::string Studio_Vec( int x, int y, int z )
 	return b;
 }
 
+// --- see-through things: entities, because the level itself has only solid pictures ------------------------
+#define STU_REGION 32  // blocks: plants and water of one entity, so that the engine can skip far ones
+#define WATER_DROP 5   // units from the edge of the block down to the surface: room for the waves
+
+// joins equal cells (value > 0) of a layer to rectangles
+template<class T> static void Studio_Rects( std::vector<int> &g, int nu, int nv, int most, T add )
+{
+	for( int j = 0; j < nv; j++ ) for( int i = 0; i < nu; i++ )
+	{
+		const int t = g[j * nu + i];
+		if( !t ) continue;
+		int e = 1, f = 1;
+		while( i + e < nu && e < most && g[j * nu + i + e] == t ) e++;
+		for( ; j + f < nv && f < most; f++ )
+		{
+			bool ok = true;
+			for( int k = 0; k < e && ok; k++ ) ok = g[( j + f ) * nu + i + k] == t;
+			if( !ok ) break;
+		}
+		for( int b = 0; b < f; b++ ) for( int k = 0; k < e; k++ ) g[( j + b ) * nu + i + k] = 0;
+		add( i, j, e, f, t );
+	}
+}
+
+static void Studio_Water( const CStudioMap &m, const std::vector<uint8_t> &cls, std::vector<stuBrushEnt_t> &ents )
+{
+	const int size[3] = { m.sx, m.sy, m.sz };
+	#define WET( x, y, z ) ( m.Inside( x, y, z ) && Studio_OpenClass( cls[m.Index( x, y, z )] ) == CLS_WATER )
+	#define FREE( x, y, z ) ( m.Inside( x, y, z ) && Studio_OpenClass( cls[m.Index( x, y, z )] ) == CLS_EMPTY )
+	for( int ry = 0; ry < m.sy; ry += STU_REGION ) for( int rx = 0; rx < m.sx; rx += STU_REGION )
+	{
+		const int lo[3] = { rx, ry, 0 }, hi[3] = { std::min( rx + STU_REGION, m.sx ), std::min( ry + STU_REGION, m.sy ), m.sz };
+		const int nx = hi[0] - lo[0], ny = hi[1] - lo[1];
+		stuBrushEnt_t top, side;
+		int zTop = 0;
+		for( int z = 0; z < m.sz; z++ )
+		{
+			std::vector<int> g( nx * ny, 0 );
+			bool any = false;
+			for( int y = 0; y < ny; y++ ) for( int x = 0; x < nx; x++ )
+				if( WET( lo[0] + x, lo[1] + y, z ) && FREE( lo[0] + x, lo[1] + y, z + 1 )) { g[y * nx + x] = 1; any = true; }
+			if( !any ) continue;
+			zTop = z + 1;
+			const int at = zTop * m.unit - WATER_DROP;
+			Studio_Rects( g, nx, ny, 16, [&]( int x, int y, int e, int f, int ) {
+				top.faces.push_back( Studio_RectFace( 2, 0, at, ( lo[0] + x ) * m.unit, ( lo[1] + y ) * m.unit, ( lo[0] + x + e ) * m.unit, ( lo[1] + y + f ) * m.unit, STUT_WATER ));
+			} );
+		}
+		// falls and water that hangs in the air: seen from both sides
+		for( int s = 0; s < 6; s++ )
+		{
+			if( s == 4 ) continue; // the surface
+			const int a = s / 2, dir = ( s & 1 ) ? -1 : 1, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2, nu = hi[u] - lo[u], nv = hi[v] - lo[v];
+			for( int d = lo[a]; d < hi[a]; d++ )
+			{
+				std::vector<int> g( nu * nv, 0 );
+				for( int j = 0; j < nv; j++ ) for( int i = 0; i < nu; i++ )
+				{
+					int p[3];
+					p[a] = d; p[u] = lo[u] + i; p[v] = lo[v] + j;
+					if( !WET( p[0], p[1], p[2] )) continue;
+					const bool surface = !WET( p[0], p[1], p[2] + 1 );
+					p[a] += dir;
+					if( p[a] >= 0 && p[a] < size[a] && FREE( p[0], p[1], p[2] ) && !m.Shape( p[0], p[1], p[2] )) g[j * nu + i] = surface && a < 2 ? 1000 + p[2] : 1;
+				}
+				Studio_Rects( g, nu, nv, MAXFACE, [&]( int i, int j, int e, int f, int t ) {
+					for( int neg = 0; neg < 2; neg++ )
+						side.faces.push_back( Studio_RectFace( a, neg, ( d + ( dir > 0 )) * m.unit, ( lo[u] + i ) * m.unit, ( lo[v] + j ) * m.unit,
+							( lo[u] + i + e ) * m.unit, ( lo[v] + j + f ) * m.unit - ( t >= 1000 ? WATER_DROP : 0 ), STUT_FALL ));
+				} );
+			}
+		}
+		for( int a = 0; a < 3; a++ ) { top.lo[a] = side.lo[a] = lo[a] * m.unit; top.hi[a] = side.hi[a] = hi[a] * m.unit; }
+		top.hi[2] = zTop * m.unit;
+		// skin -3 = water: the engine looks here for the color of the fog below the surface
+		top.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"2\"\n\"renderamt\" \"165\"\n\"skin\" \"-3\"\n\"scale\" \"0.17\"\n";
+		top.ofWorld = true;
+		side.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"2\"\n\"renderamt\" \"170\"\n\"skin\" \"-1\"\n\"rendercolor\" \"0 5 0\"\n";
+		if( !top.faces.empty( )) ents.push_back( top );
+		if( !side.faces.empty( )) ents.push_back( side );
+	}
+	#undef WET
+	#undef FREE
+}
+
+static void Studio_Plants( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents )
+{
+	for( int ry = 0; ry < m.sy; ry += STU_REGION ) for( int rx = 0; rx < m.sx; rx += STU_REGION )
+	{
+		stuBrushEnt_t e;
+		int zl = m.sz, zh = 0;
+		for( int z = 0; z < m.sz; z++ ) for( int y = ry; y < std::min( ry + STU_REGION, m.sy ); y++ ) for( int x = rx; x < std::min( rx + STU_REGION, m.sx ); x++ )
+		{
+			const int b = m.cells[m.Index( x, y, z )], u = m.unit;
+			if( !Studio_IsPlant( b )) continue;
+			zl = std::min( zl, z ); zh = std::max( zh, z + 1 );
+			for( int k = 0; k < 4; k++ ) // two planes, both sides
+			{
+				const int s = ( k & 1 ) ? -1 : 1;
+				stuFace_t F;
+				const stuPlane_t p = { { 1, s, 0 }, x * u + s * y * u + ( s > 0 ? u : 0 ) };
+				F.p = p;
+				F.neg = k >> 1; F.axis = 0; F.normal = 4; F.tex = Studio_BlockTexture( b, 1 ); F.leaf = F.node = -1; // light as on the ground
+				stuPoly_t q( 4 );
+				for( int i = 0; i < 4; i++ )
+				{
+					const int far_ = i == 1 || i == 2;
+					q[i][0] = ( x + ( s > 0 ? 1 - far_ : far_ )) * u; q[i][1] = ( y + far_ ) * u; q[i][2] = ( z + ( i >= 2 )) * u - ( i >= 2 ); // not the last unit: the filter mixes in the other end of the picture
+				}
+				Studio_SetPoly( F, q );
+				e.faces.push_back( F );
+			}
+		}
+		if( e.faces.empty( )) continue;
+		e.lo[0] = rx * m.unit; e.lo[1] = ry * m.unit; e.lo[2] = zl * m.unit;
+		e.hi[0] = std::min( rx + STU_REGION, m.sx ) * m.unit; e.hi[1] = std::min( ry + STU_REGION, m.sy ) * m.unit; e.hi[2] = zh * m.unit;
+		e.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n\"skin\" \"-1\"\n";
+		ents.push_back( e );
+	}
+}
+
+// Panes of a few blocks, each one breaks alone and is whole again in the next round
+static void Studio_Glass( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents )
+{
+	struct box_t { int lo[3], hi[3]; };
+	std::vector<box_t> boxes;
+	const int step[3] = { 1, m.sx, m.sx * m.sy };
+	for( int most = 3; ; most *= 2 ) // very much glass: bigger panes, the number of entities is limited
+	{
+		boxes.clear();
+		std::vector<int> g( m.cells.size(), 0 );
+		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+		{
+			const int b = m.Get( x, y, z );
+			if( b == STU_GLASS ) g[m.Index( x, y, z )] = 1;
+			else if( b == STU_WINDOW ) { studioPiece_t pc[STU_PIECES]; Studio_ShapePieces( m.Model( x, y, z ), pc ); g[m.Index( x, y, z )] = pc[0].lo[0] ? 3 : 2; } // 2: along x, 3: along y
+		}
+		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+		{
+			const int t = g[m.Index( x, y, z )];
+			if( !t ) continue;
+			box_t q = { { x, y, z }, { x + 1, y + 1, z + 1 } };
+			const int size[3] = { m.sx, m.sy, m.sz };
+			for( int k = 0; k < 3; k++ )
+			{
+				static const int order[3] = { 0, 1, 2 };
+				const int a = order[k];
+				if(( t == 2 && a == 1 ) || ( t == 3 && a == 0 )) continue;
+				while( q.hi[a] < size[a] && q.hi[a] - q.lo[a] < most )
+				{
+					bool ok = true;
+					int lo[3] = { q.lo[0], q.lo[1], q.lo[2] }, hi[3] = { q.hi[0], q.hi[1], q.hi[2] };
+					lo[a] = q.hi[a]; hi[a] = lo[a] + 1;
+					for( int c = lo[2]; c < hi[2] && ok; c++ ) for( int b = lo[1]; b < hi[1] && ok; b++ ) for( int i = lo[0]; i < hi[0] && ok; i++ ) ok = g[c * step[2] + b * step[1] + i] == t;
+					if( !ok ) break;
+					q.hi[a]++;
+				}
+			}
+			for( int c = q.lo[2]; c < q.hi[2]; c++ ) for( int b = q.lo[1]; b < q.hi[1]; b++ ) for( int i = q.lo[0]; i < q.hi[0]; i++ ) g[c * step[2] + b * step[1] + i] = 0;
+			boxes.push_back( q );
+		}
+		if( boxes.size() <= 160 || most > 40 ) break;
+	}
+	for( size_t i = 0; i < boxes.size() && i < 300; i++ )
+	{
+		const box_t &q = boxes[i];
+		const int b = m.Get( q.lo[0], q.lo[1], q.lo[2] );
+		stuBrushEnt_t e;
+		for( int a = 0; a < 3; a++ ) { e.lo[a] = q.lo[a] * m.unit; e.hi[a] = q.hi[a] * m.unit; }
+		int thin = -1;
+		if( b == STU_WINDOW )
+		{
+			studioPiece_t pc[STU_PIECES];
+			Studio_ShapePieces( m.Model( q.lo[0], q.lo[1], q.lo[2] ), pc );
+			thin = pc[0].lo[0] ? 0 : 1;
+			e.hi[thin] = e.lo[thin] + pc[0].hi[thin] * m.unit / 8;
+			e.lo[thin] += pc[0].lo[thin] * m.unit / 8;
+		}
+		for( int s = 0; s < 6; s++ )
+		{
+			const int a = s / 2, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2, neg = s & 1;
+			// the side is left out when it lies on blocks or on more glass
+			bool open = a == thin;
+			for( int j = q.lo[v]; j < q.hi[v] && !open; j++ ) for( int k = q.lo[u]; k < q.hi[u] && !open; k++ )
+			{
+				int p[3];
+				p[a] = neg ? q.lo[a] - 1 : q.hi[a]; p[u] = k; p[v] = j;
+				open = m.Inside( p[0], p[1], p[2] ) && !m.Solid( p[0], p[1], p[2] ) && m.Get( p[0], p[1], p[2] ) != b;
+			}
+			if( !open ) continue;
+			for( int j = e.lo[v]; j < e.hi[v]; j += m.unit * MAXFACE ) for( int k = e.lo[u]; k < e.hi[u]; k += m.unit * MAXFACE )
+				e.faces.push_back( Studio_RectFace( a, neg, neg ? e.lo[a] : e.hi[a], k, j, std::min( k + m.unit * MAXFACE, e.hi[u] ), std::min( j + m.unit * MAXFACE, e.hi[v] ), Studio_BlockTexture( b, 1 )));
+		}
+		e.keys = std::string( "\"classname\" \"func_breakable\"\n\"rendermode\" \"2\"\n\"renderamt\" \"" ) + ( b == STU_WINDOW ? "150" : "110" ) + "\"\n\"material\" \"0\"\n\"health\" \"20\"\n";
+		ents.push_back( e );
+	}
+}
+
 static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyName, bool shell, bool bsp2, studioCompileInfo_t &info )
 {
 	const int size[3] = { m.sx, m.sy, m.sz };
@@ -1905,18 +2761,38 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
 		const int b = m.Get( x, y, z );
-		if( !Studio_IsShape( b )) continue;
+		if( !Studio_IsModel( b )) continue;
 		const bool wet = m.Get( x + 1, y, z ) == STU_WATER || m.Get( x - 1, y, z ) == STU_WATER || m.Get( x, y + 1, z ) == STU_WATER ||
 			m.Get( x, y - 1, z ) == STU_WATER || m.Get( x, y, z + 1 ) == STU_WATER;
 		cls[m.Index( x, y, z )] = wet ? CLS_WET : CLS_SHAPE;
 		// a row of the same shape (any material) is one piece
-		const int al = Studio_ShapeAlong( b ), v = ( b - STU_SHAPE_FIRST ) % STU_VARIANTS, dx = al == 0, dy = al == 1;
+		const int al = Studio_ShapeAlong( b ), v = Studio_ShapeForm( b ), dx = al == 0, dy = al == 1;
 		int num = 1;
-		#define SAME( i ) ( m.Shape( x + dx * ( i ), y + dy * ( i ), z ) && ( m.Get( x + dx * ( i ), y + dy * ( i ), z ) - STU_SHAPE_FIRST ) % STU_VARIANTS == v )
+		#define SAME( i ) ( v >= 0 && Studio_ShapeForm( m.Get( x + dx * ( i ), y + dy * ( i ), z )) == v )
 		if( SAME( -1 )) continue;
 		while( SAME( num )) num++;
 		#undef SAME
-		Studio_Brushes( b, x, y, z, al, num, m.unit, pieces );
+		Studio_Brushes( m.Model( x, y, z ), x, y, z, al, num, m.unit, pieces );
+	}
+
+	// shapes between wet shapes are wet too, unless dry air touches their side
+	for( bool more = true; more; )
+	{
+		more = false;
+		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+		{
+			uint8_t &c = cls[m.Index( x, y, z )];
+			if( c != CLS_SHAPE ) continue;
+			bool wet = z + 1 < m.sz && cls[m.Index( x, y, z + 1 )] == CLS_WET, dry = false;
+			for( int k = 0; k < 4; k++ )
+			{
+				if( !m.Inside( x + s_dirX[k], y + s_dirY[k], z )) continue;
+				const int n = cls[m.Index( x + s_dirX[k], y + s_dirY[k], z )];
+				wet |= n == CLS_WET;
+				dry |= n == CLS_EMPTY;
+			}
+			if( wet && !dry ) { c = CLS_WET; more = true; }
+		}
 	}
 
 	// --- devices -------------------------------------------------------------
@@ -1928,7 +2804,6 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		const int b = m.cells[m.Index( x, y, z )];
 		if( !Studio_IsDevice( b )) continue;
 		stuBrushEnt_t e;
-		e.ladderAxis = -1; e.ladderNeg = 0;
 		if( b == STU_DEV_CT || b == STU_DEV_T )
 			spawn[b == STU_DEV_T].push_back( std::array<int, 3>{ { x, y, z } } );
 		else if( b == STU_DEV_BOMBA || b == STU_DEV_BOMBB || b == STU_DEV_BUY )
@@ -1973,10 +2848,19 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 			ents.push_back( e );
 			// the picture: a separate brush, func_ladder itself is not drawn
 			e.lo[o] = c[o] * m.unit; e.hi[o] = ( c[o] + 1 ) * m.unit;
-			e.ladderAxis = a; e.ladderNeg = ( best & 1 ) ? 0 : 1;
+			const int neg = ( best & 1 ) ? 0 : 1;
+			for( int i = e.lo[2]; i < e.hi[2]; i += m.unit * 4 ) // short pieces: size of the light map
+				e.faces.push_back( Studio_RectFace( a, neg, neg ? e.lo[a] : e.hi[a], e.lo[o], i, e.hi[o], std::min( i + m.unit * 4, e.hi[2] ), STUT_LADDER ));
 			e.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n\"skin\" \"-1\"\n";
 			ents.push_back( e );
 		}
+	}
+
+	if( !shell )
+	{
+		Studio_Plants( m, ents );
+		Studio_Glass( m, ents );
+		Studio_Water( m, cls, ents ); // last: drawn over what is behind
 	}
 
 	// --- trees -----------------------------------------------------------------
@@ -2008,16 +2892,8 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	std::vector<std::pair<int, int> > entFaces( ents.size( ));
 	for( size_t i = 0; i < ents.size(); i++ )
 	{
-		entFaces[i] = std::make_pair( (int)faces.size(), 0 );
-		const stuBrushEnt_t &e = ents[i];
-		if( e.ladderAxis < 0 ) continue;
-		const int a = e.ladderAxis, o = 1 - a;
-		for( int z = e.lo[2]; z < e.hi[2]; z += m.unit * 4 ) // short pieces: lightmap size
-		{
-			stuFace_t F = Studio_RectFace( a, e.ladderNeg, e.ladderNeg ? e.lo[a] : e.hi[a], e.lo[o], z, e.hi[o], std::min( z + m.unit * 4, e.hi[2] ), STUT_LADDER );
-			faces.push_back( F );
-			entFaces[i].second++;
-		}
+		entFaces[i] = std::make_pair( (int)faces.size(), (int)ents[i].faces.size( ));
+		faces.insert( faces.end(), ents[i].faces.begin(), ents[i].faces.end( ));
 	}
 
 	// --- light -----------------------------------------------------------------
@@ -2143,6 +3019,12 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	Studio_AddKey( text, "skyname", skyName && skyName[0] ? skyName : "desert" );
 	Studio_AddKey( text, "wad", "" );
 	Studio_AddKey( text, "studio_version", STU_COMPILER_VERSION );
+	if( !shell )
+	{
+		char hash[16];
+		snprintf( hash, sizeof( hash ), "%08x", (unsigned)Studio_TextureHash( ));
+		Studio_AddKey( text, "studio_textures", hash ); // other pictures = compiled again
+	}
 	text += "}\n";
 	const stuSun_t sun = Studio_Sun( m.sky );
 	{
@@ -2185,7 +3067,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		for( int k = 0; k < 3; k++ ) Put<float>( M, (float)( e.lo[k] + W.off[k] ));
 		for( int k = 0; k < 3; k++ ) Put<float>( M, (float)( e.hi[k] + W.off[k] ));
 		for( int k = 0; k < 3; k++ ) Put<float>( M, 0 );
-		for( int k = 0; k < 4; k++ ) Put<int32_t>( M, head[k] );
+		for( int k = 0; k < 4; k++ ) Put<int32_t>( M, k == 0 && e.ofWorld ? heads[0] : head[k] );
 		Put<int32_t>( M, 1 ); Put<int32_t>( M, entFaces[i].first ); Put<int32_t>( M, entFaces[i].second );
 		char b[32];
 		snprintf( b, sizeof( b ), "\"model\" \"*%d\"\n", (int)i + 1 );
@@ -2236,6 +3118,10 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 
 	// --- textures ---------------------------------------------------------------------------
 	std::vector<uint8_t> usedTex( NUM_BSPTEX, 0 );
+	// Big pictures need another step between the light samples (extra part of the file), which is
+	// only known for version 30
+	const auto texSize = [bsp2]( int t ) { const int w = Studio_TextureSize( t ), most = t == STUT_WATER || t == STUT_FALL ? STU_WATERTEX : STU_TEX; return bsp2 ? std::min( w, most ) : w; };
+	std::vector<int> steps; // texels between two samples, when it is not 16
 	for( size_t i = 0; i < faces.size(); i++ ) usedTex[faces[i].tex] = 1;
 	{
 		bytes_t &t = W.L[2];
@@ -2246,12 +3132,21 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 			char name[16];
 			memset( name, 0, sizeof( name ));
 			strncpy( name, i == TEX_SKY ? "sky" : s_texName[i], 15 );
-			const int w = i == TEX_SKY ? 16 : STU_TEX;
+			const int w = i == TEX_SKY ? 16 : texSize( i );
 			tex[i].insert( tex[i].end(), name, name + 16 );
 			Put<int32_t>( tex[i], w ); Put<int32_t>( tex[i], w );
 			for( int k = 0, o = 40, s = w; k < 4; k++, s /= 2 ) { Put<int32_t>( tex[i], o ); o += s * s; }
 			if( i == TEX_SKY ) { std::vector<uint8_t> blue( 16 * 16 * 4, 200 ); Studio_Palettize( tex[i], &blue[0], 16, false ); }
-			else Studio_Palettize( tex[i], Studio_TextureRGBA( i ), STU_TEX, i == STUT_LADDER );
+			else
+			{
+				bytes_t px( w * w * 4 );
+				Studio_ScaleImage( Studio_TextureRGBA( i ), Studio_TextureSize( i ), Studio_TextureSize( i ), &px[0], w, w );
+				uint8_t fog[4] = { 0, 0, 0, 48 };
+				float c[3];
+				Studio_Average( i, c );
+				for( int k = 0; k < 3; k++ ) fog[k] = (uint8_t)( c[k] * 0.8f );
+				Studio_Palettize( tex[i], &px[0], w, Studio_HasHoles( i ), i == STUT_WATER ? fog : NULL );
+			}
 			while( tex[i].size() & 3 ) tex[i].push_back( 0 );
 		}
 		Put<int32_t>( t, NUM_BSPTEX );
@@ -2262,12 +3157,26 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	for( int t = 0; t < NUM_BSPTEX; t++ ) for( int a = 0; a < 3; a++ )
 	{
 		float r[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-		const float k = (float)STU_TEX / m.unit;
-		r[a == 0 ? 1 : 0] = k;
-		r[4 + ( a == 2 ? 1 : 2 )] = -k;
+		const bool water = t == STUT_WATER || t == STUT_FALL, special = t == TEX_SKY || t == STUT_WATER;
+		const int w = t == TEX_SKY ? STU_TEX : texSize( t );
+		const float k = (float)w / ( water ? STU_WATERTEX : m.unit );
+		if( t == STUT_FALL && a < 2 ) { r[2] = -k; r[a == 0 ? 5 : 4] = k; } // s goes down: the way it moves
+		else
+		{
+			r[a == 0 ? 1 : 0] = k;
+			r[4 + ( a == 2 ? 1 : 2 )] = -k;
+		}
 		for( int i = 0; i < 8; i++ ) Put<float>( W.L[6], r[i] );
 		Put<int32_t>( W.L[6], t );
-		Put<int32_t>( W.L[6], ( t == TEX_SKY || t == STUT_WATER ) ? 1 : 0 );
+		Put<int16_t>( W.L[6], special ? 1 : 0 );
+		int info16 = -1;
+		const int step = t == STUT_FALL ? w / 4 : w / 2;
+		if( !special && step != 16 && !bsp2 )
+		{
+			info16 = (int)( std::find( steps.begin(), steps.end(), step ) - steps.begin( ));
+			if( info16 == (int)steps.size( )) steps.push_back( step );
+		}
+		Put<int16_t>( W.L[6], (int16_t)info16 );
 	}
 
 	// --- the rest ------------------------------------------------------------------------------
@@ -2304,11 +3213,25 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		faces.size() > 65000 || marks.size() > 65000 || W.planes.list.size() > 65000 ))
 		return false; // too big for version 30
 
+	bytes_t faceInfo;
+	for( size_t i = 0; i < steps.size(); i++ )
+	{
+		faceInfo.resize( faceInfo.size() + 16, 0 ); // name
+		Put<uint16_t>( faceInfo, (uint16_t)steps[i] ); Put<uint16_t>( faceInfo, 16 ); Put<int16_t>( faceInfo, -1 );
+	}
+
 	bsp.clear();
 	Put<int32_t>( bsp, bsp2 ? ( 'B' | 'S' << 8 | 'P' << 16 | '2' << 24 ) : 30 );
-	int ofs = 4 + 15 * 8;
+	const int extra = faceInfo.empty() ? 0 : 8 + 12 * 8; // second header, right after the first
+	int ofs = 4 + 15 * 8 + extra;
 	for( int i = 0; i < 15; i++ ) { Put<int32_t>( bsp, ofs ); Put<int32_t>( bsp, (int)W.L[i].size( )); ofs += ( (int)W.L[i].size() + 3 ) & ~3; }
+	if( extra )
+	{
+		Put<int32_t>( bsp, 'X' | 'A' << 8 | 'S' << 16 | 'H' << 24 ); Put<int32_t>( bsp, 4 );
+		for( int i = 0; i < 12; i++ ) { Put<int32_t>( bsp, i == 1 ? ofs : 0 ); Put<int32_t>( bsp, i == 1 ? (int)faceInfo.size() : 0 ); }
+	}
 	for( int i = 0; i < 15; i++ ) { while( W.L[i].size() & 3 ) W.L[i].push_back( 0 ); bsp.insert( bsp.end(), W.L[i].begin(), W.L[i].end( )); }
+	bsp.insert( bsp.end(), faceInfo.begin(), faceInfo.end( ));
 	return true;
 }
 
@@ -2360,6 +3283,7 @@ public:
 
 	explicit CStudioWalk( const CStudioMap &map ) : m( map ), q( map.unit / 4 ), nx( map.sx * 4 ), ny( map.sy * 4 ) {}
 	bool Make( void );
+	void Floors( std::vector<float> &out ); // highest floor a player gets to in every column, -1 = none
 
 private:
 	struct gap_t { float lo, hi; };                          // free space over a small column
@@ -2402,8 +3326,8 @@ void CStudioWalk::Columns( void )
 		for( int z = 0; z < m.sz; z++ )
 		{
 			const int b = m.Get( x / 4, y / 4, z );
-			float h = Studio_IsSolid( b ) ? 1.0f : 0.0f; // filled from below up to here
-			if( Studio_IsShape( b )) h = Studio_ShapeTop( b, ( x & 3 ) * 0.25f, ( y & 3 ) * 0.25f, ( x & 3 ) * 0.25f + 0.25f, ( y & 3 ) * 0.25f + 0.25f );
+			float h = Studio_IsSolid( b ) || Studio_IsGlass( b ) ? 1.0f : 0.0f; // filled from below up to here
+			if( Studio_IsModel( b ) || b == STU_WINDOW ) h = Studio_ShapeTop( m.Model( x / 4, y / 4, z ), ( x & 3 ) * 0.25f, ( y & 3 ) * 0.25f, ( x & 3 ) * 0.25f + 0.25f, ( y & 3 ) * 0.25f + 0.25f );
 			if( h > 0 && open ) { const gap_t g = { floor, (float)( z * m.unit ) }; gaps.push_back( g ); open = false; }
 			if( h > 0 ) floor = ( z + h ) * m.unit;
 			if( h < 1 ) open = true;
@@ -2960,6 +3884,186 @@ bool CStudioWalk::Make( void )
 		}
 	}
 	return nodes.size() >= 8;
+}
+
+// everything a player can get to from the starts, without looking at every way as exactly as the bots need it
+void CStudioWalk::Floors( std::vector<float> &out )
+{
+	Columns();
+	Cells();
+	out.assign( m.sx * m.sy, -1.0f );
+	std::vector<int> queue;
+	std::vector<char> seen( cells.size(), 0 ), ladder( m.sx * m.sy, 0 );
+	std::vector<float> swim( cells.size( )); // height a player can jump from: the surface of the water
+	for( size_t i = 0; i < cells.size(); i++ )
+	{
+		int z = (int)( cells[i].z / m.unit );
+		swim[i] = cells[i].z;
+		while( m.Get( cells[i].x, cells[i].y, z ) == STU_WATER ) swim[i] = (float)( ++z * m.unit );
+	}
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int b = m.Get( x, y, z );
+		if( b == STU_DEV_LADDER ) ladder[y * m.sx + x] = 1;
+		if( b != STU_DEV_CT && b != STU_DEV_T ) continue;
+		const int c = CellAt( x, y, (float)( z * m.unit ), m.unit * 2.0f );
+		if( c >= 0 && !seen[c] ) { seen[c] = 1; queue.push_back( c ); }
+	}
+	if( queue.empty() && !cells.empty( )) // no starts yet: the largest place
+	{
+		std::vector<int> count( cells.size(), 0 );
+		int best = 0;
+		for( size_t i = 0; i < cells.size(); i++ )
+			if( ++count[cells[i].comp] > count[cells[best].comp] ) best = (int)i;
+		seen[best] = 1; queue.push_back( best );
+	}
+	for( size_t h = 0; h < queue.size(); h++ )
+	{
+		const cell_t &c = cells[queue[h]];
+		float &top = out[c.y * m.sx + c.x];
+		top = std::max( top, c.z );
+		for( int k = 0; k < 4; k++ )
+		{
+			const int x = c.x + s_walkSide[k][0], y = c.y + s_walkSide[k][1];
+			if( x < 0 || y < 0 || x >= m.sx || y >= m.sy ) continue;
+			const bool climb = ladder[y * m.sx + x] || ladder[c.y * m.sx + c.x];
+			const std::vector<int> &col = column[y * m.sx + x];
+			for( size_t i = 0; i < col.size(); i++ )
+			{
+				const int n = col[i];
+				if( seen[n] || ( !climb && cells[n].z > swim[queue[h]] + WALK_JUMP )) continue;
+				// down: only when nothing is between the two heights
+				bool open = true;
+				for( int z = (int)( swim[n] / m.unit ) + 1; z < (int)( c.z / m.unit ) && open; z++ )
+					open = !m.Blocked( x, y, z );
+				if( open ) { seen[n] = 1; queue.push_back( n ); }
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// picture for the radar: overviews/studio/<id>.bmp + .txt, format of the pictures of the game
+// ---------------------------------------------------------------------------
+// The floors a player can walk on are bright (higher = brighter), walls and roofs are dark, so a
+// tunnel or a house shows its floor and not its roof.
+void CStudioMap::RadarMap( bytes_t &out, std::string &text, const char *image ) const
+{
+	enum { W = 1024, H = 768, MATS = 17, SHADES = 5, LINE = 253, KEY = 255 };
+	enum { OPEN = 0, SHADE, WALL }; // SHADE: floor below leaves
+	std::vector<float> floors;
+	CStudioWalk walk( *this );
+	walk.Floors( floors );
+
+	// the picture covers 8192 x 6144 units at zoom 1; the map keeps a small empty border
+	const float zoom = std::min( 8.0f, std::min( 8192.0f / (( sx + 2 ) * unit ), 6144.0f / (( sy + 2 ) * unit )));
+	const float step = 8.0f / zoom / unit; // blocks per pixel
+	char buf[512];
+	snprintf( buf, sizeof( buf ), "// made by the map builder\nglobal\n{\n\tZOOM\t%.4f\n\tORIGIN\t0 0 0\n\tROTATED\t1\n}\n\nlayer\n{\n\tIMAGE\t\"%s\"\n\tHEIGHT\t0\n}\n", zoom, image );
+	text = buf;
+
+	uint8_t pal[256][4]; // b g r 0
+	memset( pal, 0, sizeof( pal ));
+	float leafs[3];
+	Studio_Average( STUT_LEAVES, leafs );
+
+	// the materials that are used most get a color, the others the nearest one
+	std::vector<int> amount( 256, 0 );
+	for( size_t i = 0; i < cells.size(); i++ ) amount[Studio_ShapeMaterial( cells[i] )]++;
+	std::vector<std::pair<int, int> > order;
+	for( int b = 1; b < 256; b++ )
+		if( amount[b] && !Studio_IsDevice( b ) && !Studio_IsPlant( b )) order.push_back( std::make_pair( -amount[b], b ));
+	std::sort( order.begin(), order.end( ));
+	std::vector<int> number( 256, 1 );
+	std::vector<std::array<float, 3> > colors;
+	for( size_t i = 0; i < order.size(); i++ )
+	{
+		std::array<float, 3> c;
+		Studio_Average( Studio_BlockTexture( order[i].second, 0 ), &c[0] );
+		if( i < MATS - 1 ) { colors.push_back( c ); number[order[i].second] = (int)i + 1; continue; }
+		float best = 1e30f;
+		for( int k = 0; k < MATS - 1; k++ )
+		{
+			float d = 0;
+			for( int j = 0; j < 3; j++ ) d += ( c[j] - colors[k][j] ) * ( c[j] - colors[k][j] );
+			if( d < best ) { best = d; number[order[i].second] = k + 1; }
+		}
+	}
+	for( int b = 1; b <= (int)colors.size(); b++ )
+	{
+		const float *c = &colors[b - 1][0];
+		const float gray = ( c[0] + c[1] + c[2] ) / 3;
+		for( int kind = 0; kind < 3; kind++ ) for( int s = 0; s < SHADES; s++ )
+			for( int k = 0; k < 3; k++ )
+			{
+				float v;
+				if( kind == WALL ) v = ( c[k] * 0.5f + gray * 0.5f ) * ( 0.30f + 0.03f * s );
+				else v = ( kind == SHADE ? c[k] * 0.55f + leafs[k] * 0.45f : c[k] ) * ( 0.82f + 0.11f * s ) + 14;
+				pal[(( b - 1 ) * 3 + kind ) * SHADES + s][2 - k] = (uint8_t)std::max( 0.0f, std::min( 225.0f, v )); // below 232: pure green is the empty color
+			}
+	}
+	pal[LINE][0] = 20; pal[LINE][1] = 18; pal[LINE][2] = 18;
+	pal[KEY][1] = 255;
+
+	float lo = 1e6f, hi = 0;
+	for( size_t i = 0; i < floors.size(); i++ ) if( floors[i] >= 0 ) { lo = std::min( lo, floors[i] ); hi = std::max( hi, floors[i] ); }
+	const float range = std::max( hi - lo, unit * 4.0f );
+	std::vector<uint8_t> color( sx * sy, (uint8_t)KEY );
+	for( int y = 0; y < sy; y++ ) for( int x = 0; x < sx; x++ )
+	{
+		const float f = floors[y * sx + x];
+		int z = sz - 1, kind = OPEN;
+		if( f >= 0 )
+		{
+			bool leaves = false;
+			for( z = sz - 1; z > 0 && ( z + 0.01f ) * unit >= f; z-- )
+			{
+				const int b = Get( x, y, z );
+				if( b == STU_LEAVES ) leaves = true;
+				if( b == STU_WATER || Studio_IsModel( b )) break;
+			}
+			if( leaves ) kind = SHADE;
+		}
+		else kind = WALL;
+		while( z > 0 && ( !Get( x, y, z ) || Studio_IsDevice( Get( x, y, z )) || Studio_IsPlant( Get( x, y, z )))) z--;
+		int b = Get( x, y, z );
+		if( !b || Studio_IsDevice( b ) || Studio_IsPlant( b )) continue;
+		b = number[Studio_ShapeMaterial( b )];
+		const float h = f >= 0 ? ( f - lo ) / range : (float)z / sz;
+		color[y * sx + x] = (uint8_t)((( b - 1 ) * 3 + kind ) * SHADES + std::max( 0, std::min( SHADES - 1, (int)( h * SHADES ))));
+	}
+
+	out.clear();
+	const int head = 14 + 40 + 1024;
+	out.push_back( 'B' ); out.push_back( 'M' );
+	Put<int32_t>( out, head + W * H ); Put<int32_t>( out, 0 ); Put<int32_t>( out, head );
+	Put<int32_t>( out, 40 ); Put<int32_t>( out, W ); Put<int32_t>( out, H );
+	Put<uint16_t>( out, 1 ); Put<uint16_t>( out, 8 );
+	Put<int32_t>( out, 0 ); Put<int32_t>( out, W * H ); Put<int32_t>( out, 0 ); Put<int32_t>( out, 0 ); Put<int32_t>( out, 256 ); Put<int32_t>( out, 0 );
+	out.insert( out.end(), &pal[0][0], &pal[0][0] + 1024 );
+	out.resize( head + W * H, (uint8_t)KEY );
+	for( int j = 0; j < H; j++ ) for( int i = 0; i < W; i++ ) // rows from below, like the map
+	{
+		const float px = ( i + 0.5f - W / 2 ) * step + sx * 0.5f, py = ( j + 0.5f - H / 2 ) * step + sy * 0.5f;
+		const int x = (int)floorf( px ), y = (int)floorf( py );
+		if( x < 0 || y < 0 || x >= sx || y >= sy ) continue;
+		uint8_t c = color[y * sx + x];
+		// line on the floor along walls and deep edges
+		const float f = floors[y * sx + x];
+		if( f >= 0 )
+		{
+			const float w = std::max( 0.22f, step * 1.01f );
+			const int nx = px - x < w ? x - 1 : px - x > 1 - w ? x + 1 : x, ny = py - y < w ? y - 1 : py - y > 1 - w ? y + 1 : y;
+			for( int k = 0; k < 2; k++ )
+			{
+				const int ax = k ? x : nx, ay = k ? ny : y;
+				if( ax < 0 || ay < 0 || ax >= sx || ay >= sy || ( ax == x && ay == y )) continue;
+				const float g = floors[ay * sx + ax];
+				if( g < 0 || f - g > unit * 1.3f ) c = LINE;
+			}
+		}
+		out[head + j * W + i] = c;
+	}
 }
 
 bool CStudioMap::BotGraph( bytes_t &out ) const

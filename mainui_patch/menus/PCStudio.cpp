@@ -2,8 +2,11 @@
 PCStudio.cpp -- [cs16-studio] map builder: window "Build a map" and the mode tiles of the main menu
 
   ui_studio            opens the window
-Files: maps/studio/<id>.stu (the blocks), .bsp (compiled when the map is played), .nav (made by
-the bots). They are not in maps/, so Create Server does not list them.
+Files: maps/studio/<id>.stu (the blocks), .tga (picture for the list), .bsp (compiled when the map
+is played), .res (files the server sends to other players), .nav (made by the bots). They are not
+in maps/, so Create Server does not list them.
+Own pictures for the blocks: gfx/studio/<name>.tga, names in s_texFile (PCStudioMap.cpp).
+Radar: overviews/studio/<id>.bmp + .txt, drawn by the minimap of the client (cl_dll/hud/radar.cpp).
 
 A new mode in the main menu = one more row in s_modes.
 
@@ -61,7 +64,7 @@ static void Studio_Remove( const char *path )
 void Studio_DeleteFiles( const char *id, bool mapToo )
 {
 	// the walking maps of the bots belong to the old blocks
-	static const char *const ext[] = { "bsp", "nav" };
+	static const char *const ext[] = { "bsp", "nav", "res" };
 	static const char *const yapb[] = { "graph/studio/%s.graph", "train/studio/%s.prc", "train/studio/%s.vis", "train/studio/%s.pmx" };
 	char path[160];
 	for( size_t i = 0; i < sizeof( ext ) / sizeof( ext[0] ); i++ )
@@ -76,10 +79,18 @@ void Studio_DeleteFiles( const char *id, bool mapToo )
 		snprintf( path, sizeof( path ), "addons/yapb/data/%s", name );
 		Studio_Remove( path );
 	}
+	static const char *const radar[] = { "txt", "bmp" };
+	for( size_t i = 0; i < 2; i++ )
+	{
+		snprintf( path, sizeof( path ), "overviews/studio/%s.%s", id, radar[i] );
+		Studio_Remove( path );
+	}
 	if( !mapToo ) return;
 	Studio_Path( path, sizeof( path ), id, "stu" );
 	Studio_Remove( path );
 	Studio_Path( path, sizeof( path ), id, "auto" );
+	Studio_Remove( path );
+	Studio_Path( path, sizeof( path ), id, "tga" );
 	Studio_Remove( path );
 }
 
@@ -100,7 +111,20 @@ bool Studio_SaveMap( const char *id, const CStudioMap &map )
 	return true;
 }
 
-const char *Studio_SkyName( int sky )
+// side "up" of a sky box: which kind of file it is, NULL = not installed
+static const char *Studio_SkyFile( const char *sky, const char *side )
+{
+	static char f[96];
+	static const char *const ext[2] = { "tga", "bmp" };
+	for( int i = 0; i < 2; i++ )
+	{
+		snprintf( f, sizeof( f ), "gfx/env/%s%s.%s", sky, side, ext[i] );
+		if( EngFuncs::FileExists( f )) return f;
+	}
+	return NULL;
+}
+
+const char *Studio_SkyName( const CStudioMap &map )
 {
 	static const char *const want[STU_SKY_COUNT][6] =
 	{
@@ -108,16 +132,111 @@ const char *Studio_SkyName( int sky )
 		{ "dusk", "tornsky", "morning", "desert", NULL, NULL },
 		{ "night", "neb6", "space", "black", "office", NULL },
 	};
-	if( sky < 0 || sky >= STU_SKY_COUNT ) sky = 0;
-	for( int i = 0; i < 6 && want[sky][i]; i++ )
+	static std::string name;
+	if( !map.skyName.empty() && Studio_SkyFile( map.skyName.c_str(), "up" ))
 	{
-		char f[96];
-		snprintf( f, sizeof( f ), "gfx/env/%sup.tga", want[sky][i] );
-		if( EngFuncs::FileExists( f )) return want[sky][i];
-		snprintf( f, sizeof( f ), "gfx/env/%sup.bmp", want[sky][i] );
-		if( EngFuncs::FileExists( f )) return want[sky][i];
+		name = map.skyName;
+		return name.c_str();
 	}
+	const int sky = map.sky < 0 || map.sky >= STU_SKY_COUNT ? 0 : map.sky;
+	for( int i = 0; i < 6 && want[sky][i]; i++ )
+		if( Studio_SkyFile( want[sky][i], "up" )) return want[sky][i];
 	return "desert";
+}
+
+static bool NameLess( const std::string &a, const std::string &b ) { return stricmp( a.c_str(), b.c_str( )) < 0; }
+static bool NameSame( const std::string &a, const std::string &b ) { return !stricmp( a.c_str(), b.c_str( )); }
+
+const std::vector<std::string> &Studio_Skies( bool refresh )
+{
+	static std::vector<std::string> list;
+	if( !refresh && !list.empty( )) return list;
+	list.clear();
+	static const char *const mask[2] = { "gfx/env/*up.tga", "gfx/env/*up.bmp" };
+	for( int k = 0; k < 2; k++ )
+	{
+		int num = 0;
+		char **files = EngFuncs::GetFilesList( mask[k], &num, false );
+		for( int i = 0; files && i < num; i++ )
+		{
+			const char *s = strrchr( files[i], '/' );
+			std::string n = s ? s + 1 : files[i];
+			if( n.size() < 7 || n.size() > 6 + 31 || n.find( ' ' ) != std::string::npos ) continue;
+			n.resize( n.size() - 6 );
+			// all six sides
+			static const char *const side[5] = { "ft", "bk", "lf", "rt", "dn" };
+			bool ok = true;
+			for( int q = 0; q < 5 && ok; q++ ) ok = Studio_SkyFile( n.c_str(), side[q] ) != NULL;
+			if( ok ) list.push_back( n );
+		}
+	}
+	std::sort( list.begin(), list.end(), NameLess );
+	list.erase( std::unique( list.begin(), list.end(), NameSame ), list.end( ));
+	return list;
+}
+
+HIMAGE Studio_SkyPicture( const char *sky )
+{
+	const char *f = Studio_SkyFile( sky, "ft" );
+	return f ? EngFuncs::PIC_Load( f ) : 0;
+}
+
+// ---------------------------------------------------------------------------
+// own pictures of the blocks
+// ---------------------------------------------------------------------------
+static int s_texVersion;
+int Studio_TextureVersion( void ) { return s_texVersion; }
+
+bool Studio_LoadTextures( void )
+{
+	const uint32_t before = Studio_TextureHash();
+	for( int t = 0; t < STUT_COUNT; t++ )
+	{
+		if( !Studio_TextureFile( t )) continue;
+		char path[96];
+		snprintf( path, sizeof( path ), "gfx/studio/%s.tga", Studio_TextureFile( t ));
+		int len = 0;
+		byte *f = EngFuncs::FileExists( path ) ? EngFuncs::COM_LoadFile( path, &len ) : NULL;
+		if( !Studio_SetTexture( t, f, len ))
+			Con_Printf( "studio: %s is not a TGA file that can be used (24 / 32 bit)\n", path );
+		if( f ) EngFuncs::COM_FreeFile( f );
+	}
+	if( Studio_TextureHash() == before ) return false;
+	s_texVersion++;
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// picture of the map, taken when it is saved
+// ---------------------------------------------------------------------------
+bool Studio_SavePicture( const char *id, const uint8_t *rgba, int w, int h )
+{
+	// the middle part, without the border of the screen
+	const float aspect = (float)STUDIO_PICW / STUDIO_PICH;
+	int ch = (int)( h * 0.9f ), cw = (int)( ch * aspect );
+	if( cw > w ) { cw = w; ch = (int)( w / aspect ); }
+	if( cw < 1 || ch < 1 ) return false;
+	std::vector<uint8_t> crop( (size_t)cw * ch * 4 ), px( STUDIO_PICW * STUDIO_PICH * 4 ), tga;
+	for( int y = 0; y < ch; y++ )
+		memcpy( &crop[(size_t)y * cw * 4], rgba + ( (size_t)( y + ( h - ch ) / 2 ) * w + ( w - cw ) / 2 ) * 4, cw * 4 );
+	for( size_t i = 3; i < crop.size(); i += 4 ) crop[i] = 255;
+	Studio_ScaleImage( &crop[0], cw, ch, &px[0], STUDIO_PICW, STUDIO_PICH );
+	Studio_MakeTGA( tga, &px[0], STUDIO_PICW, STUDIO_PICH, false );
+	char path[128];
+	Studio_Path( path, sizeof( path ), id, "tga" );
+	return EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+}
+
+static void Studio_CopyPicture( const char *from, const char *to )
+{
+	char path[128];
+	Studio_Path( path, sizeof( path ), from, "tga" );
+	int len = 0;
+	byte *f = EngFuncs::FileExists( path ) ? EngFuncs::COM_LoadFile( path, &len ) : NULL;
+	if( !f ) return;
+	Studio_Path( path, sizeof( path ), to, "tga" );
+	EngFuncs::COM_SaveFile( path, f, len );
+	EngFuncs::COM_FreeFile( f );
 }
 
 HIMAGE Studio_MakePicture( const char *name, const uint8_t *rgba, int w, int h )
@@ -141,7 +260,9 @@ static bool Studio_HasBSP( const char *id )
 	if( len > 1024 ) // the entities are the first thing after the header
 	{
 		const std::string head( (const char *)f, 1024 );
-		ok = head.find( "\"studio_version\" \"" STU_COMPILER_VERSION "\"" ) != std::string::npos;
+		char hash[64];
+		snprintf( hash, sizeof( hash ), "\"studio_textures\" \"%08x\"", (unsigned)Studio_TextureHash( ));
+		ok = head.find( "\"studio_version\" \"" STU_COMPILER_VERSION "\"" ) != std::string::npos && head.find( hash ) != std::string::npos;
 	}
 	EngFuncs::COM_FreeFile( f );
 	return ok;
@@ -160,13 +281,52 @@ static void Studio_SaveBotGraph( const char *id, const CStudioMap &map )
 		EngFuncs::COM_SaveFile( path, &graph[0], (int)graph.size( ));
 }
 
+// map from above for the radar; the text is written last, the client looks for it first
+static void Studio_SaveRadarMap( const char *id, const CStudioMap &map )
+{
+	std::vector<uint8_t> bmp;
+	std::string text;
+	char path[160];
+	snprintf( path, sizeof( path ), "overviews/studio/%s.bmp", id );
+	map.RadarMap( bmp, text, path );
+	if( !EngFuncs::COM_SaveFile( path, &bmp[0], (int)bmp.size( ))) return;
+	snprintf( path, sizeof( path ), "overviews/studio/%s.txt", id );
+	EngFuncs::COM_SaveFile( path, text.c_str(), (int)text.size( ));
+}
+
+// files that belong to the level: the server sends them to players who do not have them
+static void Studio_SaveResList( const char *id, const CStudioMap &map )
+{
+	char line[160];
+	std::string text;
+	static const char *const radar[2] = { "bmp", "txt" };
+	for( int i = 0; i < 2; i++ )
+	{
+		snprintf( line, sizeof( line ), "overviews/studio/%s.%s\n", id, radar[i] );
+		text += line;
+	}
+	static const char *const side[6] = { "up", "dn", "lf", "rt", "ft", "bk" };
+	for( int i = 0; i < 6; i++ )
+	{
+		const char *f = Studio_SkyFile( Studio_SkyName( map ), side[i] );
+		if( f ) { text += f; text += "\n"; }
+	}
+	Studio_Path( line, sizeof( line ), id, "res" );
+	EngFuncs::COM_SaveFile( line, text.c_str(), (int)text.size( ));
+}
+
 bool Studio_Play( const char *id, const CStudioMap *given )
 {
+	Studio_LoadTextures();
 	const bool yapb = EngFuncs::GetCvarFloat( "pcsv_bottype" ) != 0.0f;
 	char graph[160];
 	snprintf( graph, sizeof( graph ), "addons/yapb/data/graph/studio/%s.graph", id );
+	char radar[160];
+	snprintf( radar, sizeof( radar ), "overviews/studio/%s.txt", id );
+	char res[128];
+	Studio_Path( res, sizeof( res ), id, "res" );
 	const bool compile = !Studio_HasBSP( id );
-	if( compile || ( yapb && !EngFuncs::FileExists( graph, true )))
+	if( compile || !EngFuncs::FileExists( radar, true ) || !EngFuncs::FileExists( res, true ) || ( yapb && !EngFuncs::FileExists( graph, true )))
 	{
 		CStudioMap loaded;
 		if( !given )
@@ -178,7 +338,7 @@ bool Studio_Play( const char *id, const CStudioMap *given )
 		{
 			std::vector<uint8_t> bsp;
 			studioCompileInfo_t info;
-			if( !given->Compile( bsp, Studio_SkyName( given->sky ), &info ))
+			if( !given->Compile( bsp, Studio_SkyName( *given ), &info ))
 				return false;
 			Studio_DeleteFiles( id, false );
 			char path[128];
@@ -188,6 +348,8 @@ bool Studio_Play( const char *id, const CStudioMap *given )
 			Con_Printf( "studio: %s.bsp %d KB, %d faces, %d clip nodes%s\n", id, (int)( bsp.size() / 1024 ), info.faces, info.clipnodes, info.bsp2 ? " (BSP2)" : "" );
 		}
 		Studio_SaveBotGraph( id, *given );
+		Studio_SaveRadarMap( id, *given );
+		Studio_SaveResList( id, *given );
 	}
 	char map[96];
 	snprintf( map, sizeof( map ), "studio/%s", id );
@@ -276,6 +438,7 @@ private:
 	void Duplicate( void );
 	void CreateMap( void );
 	void LoadPicture( void );
+	void SetupNew( CStudioMap &map );
 
 	std::vector<studioRow_t> m_rows;
 	int m_iTab, m_iSel;
@@ -336,6 +499,8 @@ void CMenuPCStudio::Refresh( const char *select )
 
 void CMenuPCStudio::Show( void )
 {
+	Studio_LoadTextures();
+	Studio_Skies( true );
 	const char *last = EngFuncs::GetCvarString( "ui_studio_last" );
 	Refresh( last );
 	m_iTab = m_rows.empty() ? 1 : 0;
@@ -352,6 +517,18 @@ void CMenuPCStudio::LoadPicture( void )
 	CStudioMap map;
 	if( !r || !Studio_LoadMap( r->id.c_str(), map )) return;
 	EngFuncs::CvarSetString( "ui_studio_last", r->id.c_str( ));
+	// the picture taken when the map was saved
+	static std::string shown;
+	char path[128];
+	if( !shown.empty( )) EngFuncs::PIC_Free( shown.c_str( ));
+	shown.clear();
+	Studio_Path( path, sizeof( path ), r->id.c_str(), "tga" );
+	if( EngFuncs::FileExists( path ))
+	{
+		m_hPic = EngFuncs::PIC_Load( path );
+		shown = path;
+		if( m_hPic ) return;
+	}
 	std::vector<uint8_t> px( PREV_W * PREV_H * 4 );
 	map.RenderOverview( &px[0], PREV_W, PREV_H );
 	m_hPic = Studio_MakePicture( "#studio_preview.tga", &px[0], PREV_W, PREV_H );
@@ -452,30 +629,59 @@ static int CvarInt( const char *name ) { return (int)EngFuncs::GetCvarFloat( nam
 
 void CMenuPCStudio::DrawNewMap( void )
 {
-	DrawGroup( 21, 74, 698, 250, "New map" );
+	DrawGroup( 21, 74, 698, 326, "New map" );
 	Label( 36, 97, "Map name", false, 120 );
 	Field( 0, 156, 94, 190, 22 );
 	Label( 36, 131, "Size", false, 120 );
 	DropCvar( 40, 156, 128, 190, NULL, s_sizeNames, s_sizeValues, 3, "ui_studio_size" );
 	Label( 36, 165, "Ground", false, 120 );
 	DropCvar( 41, 156, 162, 190, NULL, s_groundNames, s_groundValues, STU_GROUND_COUNT, "ui_studio_ground" );
-	Label( 36, 199, "Sky", false, 120 );
+	Label( 36, 199, "Light", false, 120 );
 	DropCvar( 42, 156, 196, 190, NULL, s_skyNames, s_skyValues, STU_SKY_COUNT, "ui_studio_sky" );
-	Label( 36, 233, "Block size", false, 120 );
-	DropCvar( 43, 156, 230, 190, NULL, s_unitNames, s_unitValues, 2, "ui_studio_unit" );
-	LabelWrap( 36, 262, 310, 60, "The map is kept in maps/studio. It is not shown in the list of Create Server. Large maps need a stronger phone." );
+	Label( 36, 233, "Sky", false, 120 );
+	{
+		// "Automatic", then every sky box in the files of the game
+		const std::vector<std::string> &skies = Studio_Skies( false );
+		std::vector<const char *> names( 1, "Automatic" );
+		int sel = 0;
+		const char *cur = EngFuncs::GetCvarString( "ui_studio_skybox" );
+		for( size_t i = 0; i < skies.size(); i++ )
+		{
+			names.push_back( skies[i].c_str( ));
+			if( !stricmp( cur, skies[i].c_str( ))) sel = (int)i + 1;
+		}
+		const int old = sel;
+		if( Drop( 44, 156, 230, 190, NULL, &names[0], (int)names.size(), sel ) && sel != old )
+			EngFuncs::CvarSetString( "ui_studio_skybox", sel > 0 ? skies[sel - 1].c_str() : "" );
+	}
+	Label( 36, 267, "Block size", false, 120 );
+	DropCvar( 43, 156, 264, 190, NULL, s_unitNames, s_unitValues, 2, "ui_studio_unit" );
+	LabelWrap( 36, 300, 310, 80, "The map is kept in maps/studio. It is not shown in the list of Create Server. Large maps need a stronger phone." );
 
 	const int key = CvarInt( "ui_studio_size" ) * 100 + CvarInt( "ui_studio_ground" ) * 10 + CvarInt( "ui_studio_sky" );
 	if( key != m_iNewKey )
 	{
 		m_iNewKey = key;
 		CStudioMap map;
-		map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ), CvarInt( "ui_studio_unit" ));
+		SetupNew( map );
 		std::vector<uint8_t> px( PREV_W * PREV_H * 4 );
 		map.RenderOverview( &px[0], PREV_W, PREV_H );
 		m_hNewPic = Studio_MakePicture( "#studio_new.tga", &px[0], PREV_W, PREV_H );
 	}
 	DrawPicture( m_hNewPic, 366, 94, 338, 172 );
+	CStudioMap sky;
+	sky.sky = CvarInt( "ui_studio_sky" );
+	sky.skyName = EngFuncs::GetCvarString( "ui_studio_skybox" );
+	const char *name = Studio_SkyName( sky );
+	DrawPicture( Studio_SkyPicture( name ), 366, 276, 110, 110 );
+	Label( 486, 290, "Sky", true, 200 );
+	Label( 486, 312, name, false, 210 );
+}
+
+void CMenuPCStudio::SetupNew( CStudioMap &map )
+{
+	map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ), CvarInt( "ui_studio_unit" ));
+	map.skyName = EngFuncs::GetCvarString( "ui_studio_skybox" );
 }
 
 void CMenuPCStudio::DrawContents( void )
@@ -505,7 +711,7 @@ void CMenuPCStudio::DrawContents( void )
 void CMenuPCStudio::CreateMap( void )
 {
 	CStudioMap map;
-	map.Create( CvarInt( "ui_studio_size" ), CvarInt( "ui_studio_ground" ), CvarInt( "ui_studio_sky" ), CvarInt( "ui_studio_unit" ));
+	SetupNew( map );
 	map.title = fields[0].GetBuffer();
 	if( map.title.find_first_not_of( ' ' ) == std::string::npos ) map.title = L( "My map" );
 	const std::string id = Studio_MakeId( map.title.c_str( ));
@@ -525,7 +731,9 @@ void CMenuPCStudio::Duplicate( void )
 	if( !Studio_LoadMap( Selected()->id.c_str(), map )) return;
 	map.title += " 2";
 	const std::string id = Studio_MakeId( map.title.c_str( ));
-	if( Studio_SaveMap( id.c_str(), map )) Refresh( id.c_str( ));
+	if( !Studio_SaveMap( id.c_str(), map )) return;
+	Studio_CopyPicture( Selected()->id.c_str(), id.c_str( ));
+	Refresh( id.c_str( ));
 }
 
 void CMenuPCStudio::Rename( const char *title )
@@ -537,6 +745,7 @@ void CMenuPCStudio::Rename( const char *title )
 	map.title = title;
 	const std::string id = Studio_MakeId( title );
 	if( !Studio_SaveMap( id.c_str(), map )) return;
+	Studio_CopyPicture( old.c_str(), id.c_str( ));
 	Studio_DeleteFiles( old.c_str(), true );
 	Refresh( id.c_str( ));
 }
@@ -579,6 +788,7 @@ static void Studio_Precache( void )
 	Studio_RegisterKeep( "ui_studio_unit", "32" );
 	Studio_RegisterKeep( "ui_studio_ground", "0" );
 	Studio_RegisterKeep( "ui_studio_sky", "0" );
+	Studio_RegisterKeep( "ui_studio_skybox", "" );
 	Studio_RegisterKeep( "ui_studio_last", "" );
 	Studio_RegisterKeep( "ui_studio_speed", "12" ); // flying, blocks per second
 	Studio_RegisterKeep( "ui_studio_sens", "1" );
@@ -607,6 +817,7 @@ ADD_MENU4( ui_studio, Studio_Precache, UI_PCStudio_Open, Studio_Shutdown );
 static HIMAGE Studio_TilePicture( void )
 {
 	const int w = 380, h = 212;
+	Studio_LoadTextures();
 	CStudioMap map;
 	map.Create( 48, STU_GROUND_FORT, STU_SKY_DAY, STU_SMALL );
 	std::vector<uint8_t> px( w * h * 4 );

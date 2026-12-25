@@ -19,7 +19,14 @@ bool Studio_LoadMap( const char *id, CStudioMap &map );
 bool Studio_SaveMap( const char *id, const CStudioMap &map );   // also throws away the old .bsp and bot files
 void Studio_DeleteFiles( const char *id, bool mapToo );
 bool Studio_LoadFile( const char *path, CStudioMap &map );
-const char *Studio_SkyName( int sky );                          // a sky that is installed
+const char *Studio_SkyName( const CStudioMap &map );            // the chosen sky, or one that is installed and fits the light
+const std::vector<std::string> &Studio_Skies( bool refresh );   // all sky boxes in gfx/env
+HIMAGE Studio_SkyPicture( const char *sky );
+bool Studio_LoadTextures( void );                               // own pictures in gfx/studio, true = something changed
+int  Studio_TextureVersion( void );
+// picture of the map in the list: maps/studio/<id>.tga
+enum { STUDIO_PICW = 640, STUDIO_PICH = 325 };
+bool Studio_SavePicture( const char *id, const uint8_t *rgba, int w, int h );
 HIMAGE Studio_MakePicture( const char *name, const uint8_t *rgba, int w, int h );
 // compiles the map when needed and starts it with the mode and bots of the window
 bool Studio_Play( const char *id, const CStudioMap *map );

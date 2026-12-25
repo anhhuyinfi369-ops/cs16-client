@@ -42,7 +42,10 @@ the Free Software Foundation, either version 3 of the License, or
 
 enum { SHAPE_FULL = 0, SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_HALF, SHAPE_COUNT }; // buttons of the build screen
 enum { TOOL_SINGLE = 0, TOOL_FILL, TOOL_COPY, TOOL_PICK, TOOL_COUNT };
-enum { MODAL_NONE = 0, MODAL_BLOCKS, MODAL_SETTINGS, MODAL_LEAVE };
+enum { MODAL_NONE = 0, MODAL_BLOCKS, MODAL_SETTINGS, MODAL_LEAVE, MODAL_SKY };
+enum { AFTER_NOTHING = 0, AFTER_PLAY, AFTER_LEAVE }; // what comes after saving
+#define SHOT_FILE    "maps/studio/_shot.tga"
+#define SHOT_FRAMES  40      // longest wait for the picture of the engine
 enum { TAKEN_LOOK = -2, TAKEN_STICK = -3, TAKEN_UI = -4 }; // finger owners that are not buttons
 
 struct studioFinger_t
@@ -81,7 +84,8 @@ public:
 	void Camera( float origin[3], float angles[3] ) override;
 	int  Batches( const studioBatch_t **list ) override;
 	int  NumTextures( void ) override { return STUT_COUNT; }
-	const unsigned char *GetTexture( int index, int *w, int *h ) override { *w = *h = STU_TEX; return Studio_TextureRGBA( index ); }
+	int  TextureVersion( void ) override { return Studio_TextureVersion(); }
+	const unsigned char *GetTexture( int index, int *w, int *h ) override { *w = *h = Studio_TextureSize( index ); return Studio_TextureRGBA( index ); }
 
 	bool Start( const char *mapId );
 	void Frame( void );
@@ -131,7 +135,9 @@ private:
 	void Aim( void );
 	void Act( bool place );
 	void SetTool( int tool );
-	void SaveMap( void );
+	bool SaveMap( int after = AFTER_NOTHING );
+	void TakePicture( void );   // while m_iShot is set the buttons are hidden
+	int m_iShot, m_iAfterShot;
 	void PlayMap( void );
 	void Leave( void );
 
@@ -143,6 +149,7 @@ private:
 	bool m_bDevsDirty;
 	void BuildChunk( int cx, int cy );
 	void AddShape( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4], bool hidden );
+	void AddPlant( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] );
 	void BuildDevices( void );
 	void AddBox( std::vector<studioVert_t> &out, const float lo[3], const float hi[3], const uint8_t col[4], bool textured );
 	void AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4] );
@@ -162,6 +169,10 @@ private:
 	void DrawHud( void );
 	void DrawBlocks( void );
 	void DrawSettings( void );
+	void DrawSky( void );
+	void ShowSky( void );
+	enum { SKIES = 8 };         // on one page
+	int m_iSkyPage, m_iIconVersion;
 	void DrawLeave( void );
 	void Dialog( int x, int y, int w, int h, const char *title );
 	void GroupBox( int x, int y, int w, int h, const char *title );
@@ -214,6 +225,8 @@ CStudioBuild::CStudioBuild()
 	m_hRing = m_hKnob = 0;
 	m_szNote[0] = 0;
 	m_iPlayDelay = 0;
+	m_iShot = m_iAfterShot = 0;
+	m_iSkyPage = 0; m_iIconVersion = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -237,13 +250,17 @@ bool CStudioBuild::Start( const char *mapId )
 	}
 
 	std::vector<uint8_t> bsp;
-	if( !CStudioMap::CompileShell( bsp, map.sx, map.sy, map.sz, Studio_SkyName( map.sky )))
+	if( !CStudioMap::CompileShell( bsp, map.sx, map.sy, map.sz, Studio_SkyName( map )))
 		return false;
 	if( !EngFuncs::COM_SaveFile( "maps/" SHELL_NAME ".bsp", &bsp[0], (int)bsp.size( )))
 		return false;
 
+	Studio_LoadTextures();
+	if( m_iIconVersion != Studio_TextureVersion( )) { m_iIconVersion = Studio_TextureVersion(); memset( m_icons, 0, sizeof( m_icons )); }
+
 	m_map = map;
 	m_id = mapId;
+	m_iShot = 0;
 	m_iBlocks = m_map.NumBlocks();
 	m_undo.clear(); m_redo.clear(); m_step.clear();
 	m_bDirty = recovered;
@@ -323,23 +340,65 @@ void CStudioBuild::Leave( void )
 	m_undo.clear(); m_redo.clear();
 }
 
-void CStudioBuild::SaveMap( void )
+bool CStudioBuild::SaveMap( int after )
 {
-	if( Studio_SaveMap( m_id.c_str(), m_map ))
+	if( m_iShot ) return false;
+	if( !Studio_SaveMap( m_id.c_str(), m_map ))
 	{
-		m_bDirty = false;
-		char path[128];
-		snprintf( path, sizeof( path ), "maps/studio/%s.auto", m_id.c_str( ));
-		if( EngFuncs::FileExists( path, true )) EngFuncs::DeleteFile( path );
-		Note( "Map saved" );
+		Note( "The map could not be saved (storage full or not writable)", 5.0f );
+		return false;
 	}
-	else Note( "The map could not be saved (storage full or not writable)", 5.0f );
+	m_bDirty = false;
+	char path[128];
+	snprintf( path, sizeof( path ), "maps/studio/%s.auto", m_id.c_str( ));
+	if( EngFuncs::FileExists( path, true )) EngFuncs::DeleteFile( path );
+	Note( "Map saved" );
+
+	// The next frame is drawn without buttons, and the engine keeps it as a picture for the list
+	m_iAfterShot = after;
+	m_iShot = 1;
+	m_iModal = MODAL_NONE;
+	if( EngFuncs::FileExists( SHOT_FILE, true )) EngFuncs::DeleteFile( SHOT_FILE );
+	EngFuncs::ClientCmd( false, "screenshot " SHOT_FILE "\n" );
+	return true;
+}
+
+void CStudioBuild::TakePicture( void )
+{
+	if( ++m_iShot < 3 ) return; // the engine writes the file at the end of the next frame
+	int len = 0, w = 0, h = 0;
+	std::vector<uint8_t> px;
+	byte *f = EngFuncs::FileExists( SHOT_FILE, true ) ? EngFuncs::COM_LoadFile( SHOT_FILE, &len ) : NULL;
+	bool ok = f && Studio_ReadTGA( f, len, px, w, h );
+	if( f ) EngFuncs::COM_FreeFile( f );
+	if( !ok && m_iShot < SHOT_FRAMES ) return;
+	if( f ) EngFuncs::DeleteFile( SHOT_FILE );
+	if( !ok )
+	{
+		// an engine that cannot do it: the same view, drawn by the map code
+		w = STUDIO_PICW; h = STUDIO_PICH;
+		px.resize( w * h * 4 );
+		m_map.Render( &px[0], w, h, m_pos, m_yaw, -m_pitch, 90.0f );
+	}
+	Studio_SavePicture( m_id.c_str(), &px[0], w, h );
+	m_iShot = 0;
+	const int after = m_iAfterShot;
+	m_iAfterShot = AFTER_NOTHING;
+	if( after == AFTER_PLAY )
+	{
+		Note( "Making the map...", 60.0f );
+		m_iPlayDelay = 3;
+	}
+	else if( after == AFTER_LEAVE )
+	{
+		Leave();
+		UI_SetActiveMenu( true ); // with -dev the engine would show the console instead of the menu
+		EngFuncs::ClientCmd( false, "disconnect\n" );
+	}
 }
 
 void CStudioBuild::PlayMap( void )
 {
-	SaveMap();
-	if( m_bDirty ) return;
 	CStudioMap map = m_map;
 	std::string id = m_id;
 	if( Studio_Play( id.c_str(), &map ))
@@ -433,7 +492,7 @@ void CStudioBuild::Aim( void )
 	const float d2r = 3.14159265f / 180.0f;
 	const float dir[3] = { cosf( m_pitch * d2r ) * cosf( m_yaw * d2r ), cosf( m_pitch * d2r ) * sinf( m_yaw * d2r ), -sinf( m_pitch * d2r ) };
 	studioHit_t h;
-	m_bHit = m_map.Ray( m_pos, dir, REACH, h, true, true );
+	m_bHit = m_map.Ray( m_pos, dir, REACH, h, true, true, true );
 	m_bTarget = false;
 	if( m_bHit )
 	{
@@ -555,7 +614,7 @@ void CStudioBuild::Act( bool place )
 	if( place )
 	{
 		if( !m_bTarget || m_iTool == TOOL_PICK ) return;
-		if( !m_bFly && ( Studio_IsSolid( block ) || Studio_IsShape( block )))
+		if( !m_bFly && ( Studio_IsSolid( block ) || Studio_IsModel( block ) || Studio_IsGlass( block )))
 		{
 			// not into the player
 			const int old = m_map.Get( m_target[0], m_target[1], m_target[2] );
@@ -581,9 +640,9 @@ bool CStudioBuild::Blocked( const float p[3] ) const
 		for( int y = (int)floorf( p[1] - r ); y <= (int)floorf( p[1] + r ); y++ )
 			for( int x = (int)floorf( p[0] - r ); x <= (int)floorf( p[0] + r ); x++ )
 			{
-				if( z < 0 || m_map.Solid( x, y, z )) return true;
 				const int b = m_map.Get( x, y, z );
-				if( Studio_IsShape( b ) && feet < z + Studio_ShapeTop( b, p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y )) return true;
+				if( z < 0 || Studio_IsSolid( b ) || b == STU_GLASS ) return true;
+				if(( Studio_IsModel( b ) || b == STU_WINDOW ) && feet < z + Studio_ShapeTop( m_map.Model( x, y, z ), p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y )) return true;
 			}
 	return false;
 }
@@ -687,7 +746,7 @@ void CStudioBuild::Camera( float org[3], float ang[3] )
 static const float s_shade[6] = { 0.80f, 0.80f, 0.68f, 0.68f, 1.0f, 0.55f }; // by side
 
 static void AddQuad( std::vector<studioVert_t> &out, int side, float at, float u0, float v0, float u1, float v1,
-	const int off[3], int unit, const uint8_t bright[4], uint8_t alpha )
+	const int off[3], int unit, const uint8_t bright[4], uint8_t alpha, float scale )
 {
 	const int a = side / 2, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
 	const float uu[4] = { u0, u1, u1, u0 }, vv[4] = { v0, v0, v1, v1 };
@@ -700,8 +759,8 @@ static void AddQuad( std::vector<studioVert_t> &out, int side, float at, float u
 		float p[3];
 		p[a] = at; p[u] = uu[c]; p[v] = vv[c];
 		for( int k = 0; k < 3; k++ ) q.pos[k] = p[k] * unit + off[k];
-		q.uv[0] = a == 0 ? p[1] : p[0];
-		q.uv[1] = a == 2 ? -p[1] : -p[2];
+		q.uv[0] = ( a == 0 ? p[1] : p[0] ) * scale;
+		q.uv[1] = ( a == 2 ? -p[1] : -p[2] ) * scale;
 		q.color[0] = q.color[1] = q.color[2] = bright[c];
 		q.color[3] = alpha;
 		q.side = (uint8_t)side;
@@ -714,8 +773,11 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 {
 	int off[3];
 	m_map.OriginOffset( off );
-	studioQuad_t quads[20];
-	const int n = Studio_ShapeQuads( block, quads ), cell[3] = { x, y, z };
+	studioQuad_t quads[STU_QUADS];
+	const int model = block, cell[3] = { x, y, z };
+	const int n = Studio_ShapeQuads( model, quads );
+	block &= 255;
+	const bool shape = Studio_IsShape( block );
 	for( int i = 0; i < n; i++ )
 	{
 		const studioQuad_t &q = quads[i];
@@ -725,9 +787,8 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 			int c[3] = { x, y, z };
 			c[a] += ( q.side & 1 ) ? -1 : 1;
 			if( m_map.Solid( c[0], c[1], c[2] ) || c[2] < 0 ) continue;
-			if( a < 2 && a != ( Studio_ShapeDir( block ) & 1 ) && m_map.Get( c[0], c[1], c[2] ) == block ) continue;
+			if(( shape ? a < 2 && a != ( Studio_ShapeDir( block ) & 1 ) : block != STU_BOX && block != STU_LANTERN ) && m_map.Get( c[0], c[1], c[2] ) == block ) continue;
 		}
-		const int tex = Studio_BlockTexture( block, a == 2 ? ( q.side == 5 ? 2 : 0 ) : 1 );
 		const float shade = q.side == 6 ? 0.92f : s_shade[q.side];
 		for( int k = 0; k < 4; k++ )
 		{
@@ -739,9 +800,36 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 			for( int j = 0; j < 3; j++ ) v.color[j] = (uint8_t)( col[j] * shade );
 			v.color[3] = col[3];
 			v.side = (uint8_t)q.side;
-			out[tex].push_back( v );
+			out[q.tex].push_back( v );
 		}
 	}
+}
+
+void CStudioBuild::AddPlant( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] )
+{
+	int off[3];
+	m_map.OriginOffset( off );
+	for( int k = 0; k < 2; k++ ) for( int i = 0; i < 4; i++ )
+	{
+		const float f = i == 1 || i == 2 ? 1.0f : 0.0f, t = i >= 2 ? 0.97f : 0.0f;
+		studioVert_t v;
+		v.pos[0] = ( x + ( k ? f : 1.0f - f )) * m_map.unit + off[0];
+		v.pos[1] = ( y + f ) * m_map.unit + off[1];
+		v.pos[2] = ( z + t ) * m_map.unit + off[2];
+		v.uv[0] = f; v.uv[1] = 1.0f - t;
+		memcpy( v.color, col, 4 );
+		v.side = 6;
+		out[Studio_BlockTexture( block, 1 )].push_back( v );
+	}
+}
+
+// how a texture is drawn
+static int TextureKind( int t )
+{
+	if( t == STUT_WATER ) return STUDIO_WATER;
+	if( t == STUT_FALL ) return STUDIO_FALL;
+	if( t == STUT_GLASS || t == STUT_WINDOW ) return STUDIO_BLEND;
+	return t >= STUT_ROSE && t <= STUT_REED ? STUDIO_CUT : STUDIO_SOLID;
 }
 
 void CStudioBuild::BuildChunk( int cx, int cy )
@@ -782,12 +870,13 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				uint32_t &m = mask[j * nu + i];
 				m = 0;
 				const int b = m_map.Get( p[0], p[1], p[2] ), n = m_map.Get( q[0], q[1], q[2] );
-				if( !b || Studio_IsDevice( b ) || Studio_IsShape( b )) continue; // shapes: below
-				if( b == STU_WATER ? ( n == STU_WATER || Studio_IsSolid( n )) : Studio_IsSolid( n )) continue;
+				if( !b || b > STU_LASTBLOCK ) continue; // shapes, decoration: below
+				if( Studio_IsSolid( n ) || (( b == STU_WATER || b == STU_GLASS ) && n == b )) continue;
 				if( q[2] < 0 ) continue; // under the map
 
 				uint32_t ao = 0; // 2 bits for each corner, 3 = open
-				if( b == STU_WATER || b == STU_LAMP ) ao = 0xFF;
+				const bool bright = b == STU_WATER || b == STU_GLASS || Studio_IsLight( b );
+				if( bright ) ao = 0xFF;
 				else for( int k = 0; k < 4; k++ )
 				{
 					const int du = ( k == 1 || k == 2 ) ? 1 : -1, dv = k >= 2 ? 1 : -1;
@@ -797,8 +886,14 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 					r[u] -= du; const bool s2 = m_map.Solid( r[0], r[1], r[2] );
 					ao |= (uint32_t)( s1 && s2 ? 0 : 3 - s1 - s2 - s3 ) << ( k * 2 );
 				}
-				const bool shadow = b != STU_LAMP && b != STU_WATER && q[2] < roof[Clamp( q[1] - lo[1], -1, CHUNK ) + 1][Clamp( q[0] - lo[0], -1, CHUNK ) + 1];
-				m = ( Studio_BlockTexture( b, a == 2 ? ( side & 1 ? 2 : 0 ) : 1 ) + 1 ) | ao << 8 | (uint32_t)shadow << 16 | (uint32_t)( b == STU_LAMP ) << 17;
+				const bool shadow = !bright && q[2] < roof[Clamp( q[1] - lo[1], -1, CHUNK ) + 1][Clamp( q[0] - lo[0], -1, CHUNK ) + 1];
+				m = ( Studio_BlockTexture( b, a == 2 ? ( side & 1 ? 2 : 0 ) : 1 ) + 1 ) | ao << 8 | (uint32_t)shadow << 16 | (uint32_t)( Studio_IsLight( b ) || b == STU_WATER ) << 17;
+				if( b == STU_WATER )
+				{
+					// the surface lies a bit below the edge, as in the finished level
+					if( side != 4 ) m = ( m & ~0xFFu ) | ( STUT_FALL + 1 );
+					if( a < 2 && m_map.Get( p[0], p[1], p[2] + 1 ) != STU_WATER ) m |= 1u << 18;
+				}
 				any = true;
 				topZ = std::max( topZ, p[2] + 1 );
 			}
@@ -813,7 +908,7 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				if( ao == 0 || ao == 0x55 || ao == 0xAA || ao == 0xFF ) // same light in all corners: can be joined
 				{
 					while( i + e < nu && mask[j * nu + i + e] == m ) e++;
-					for( ; j + f < nv; f++ )
+					for( ; j + f < nv && !( m >> 18 & 1 ); f++ )
 					{
 						bool ok = true;
 						for( int k = 0; k < e && ok; k++ ) ok = mask[( j + f ) * nu + i + k] == m;
@@ -827,17 +922,21 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				uint8_t br[4];
 				for( int k = 0; k < 4; k++ ) br[k] = (uint8_t)( base * aoLight[( ao >> ( k * 2 )) & 3] );
 				const int tex = (int)( m & 0xFF ) - 1;
-				AddQuad( c.verts[tex], side, (float)( d + ( dir > 0 )), (float)( lo[u] + i ), (float)( lo[v] + j ),
-					(float)( lo[u] + i + e ), (float)( lo[v] + j + f ), off, m_map.unit, br, tex == STUT_WATER ? 190 : 255 );
+				const bool water = tex == STUT_WATER || tex == STUT_FALL;
+				const float drop = 5.0f / m_map.unit;
+				AddQuad( c.verts[tex], side, (float)( d + ( dir > 0 )) - ( tex == STUT_WATER ? drop : 0.0f ), (float)( lo[u] + i ), (float)( lo[v] + j ),
+					(float)( lo[u] + i + e ), (float)( lo[v] + j + f ) - (( m >> 18 & 1 ) ? drop : 0.0f ), off, m_map.unit, br,
+					water ? 125 : ( tex == STUT_GLASS ? 100 : 255 ), water ? m_map.unit / (float)STU_WATERTEX : 1.0f );
 			}
 		}
 	}
 	for( int z = 0; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
 	{
 		const int b = m_map.cells[m_map.Index( x, y, z )];
-		if( !Studio_IsShape( b )) continue;
-		const uint8_t l = z < roof[y - lo[1] + 1][x - lo[0] + 1] ? 178 : 255, col[4] = { l, l, l, 255 };
-		AddShape( c.verts, x, y, z, b, col, true );
+		if( !Studio_IsShape( b ) && !Studio_IsDecor( b )) continue;
+		const uint8_t l = z < roof[y - lo[1] + 1][x - lo[0] + 1] && b != STU_LANTERN ? 178 : 255, col[4] = { l, l, l, (uint8_t)( b == STU_WINDOW ? 160 : 255 ) };
+		if( Studio_IsPlant( b )) AddPlant( c.verts, x, y, z, b, col );
+		else AddShape( c.verts, x, y, z, m_map.Model( x, y, z ), col, true );
 		topZ = std::max( topZ, z + 1 );
 	}
 	for( int k = 0; k < 3; k++ ) { c.mins[k] = (float)( lo[k] * m_map.unit + off[k] ); c.maxs[k] = (float)( hi[k] * m_map.unit + off[k] ); }
@@ -934,14 +1033,24 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 	}
 
 	studioBatch_t b;
-	for( int pass = 0; pass < 2; pass++ )
-		for( size_t i = 0; i < m_chunks.size(); i++ )
+	// solid, plants, then what can be seen through, far parts first
+	std::vector<std::pair<float, int> > order;
+	for( size_t i = 0; i < m_chunks.size(); i++ )
+	{
+		const float dx = ( (int)i % m_cx + 0.5f ) * CHUNK - m_pos[0], dy = ( (int)i / m_cx + 0.5f ) * CHUNK - m_pos[1];
+		order.push_back( std::make_pair( -( dx * dx + dy * dy ), (int)i ));
+	}
+	std::sort( order.begin(), order.end( ));
+	for( int pass = STUDIO_SOLID; pass <= STUDIO_BLEND; pass++ )
+		for( size_t i = 0; i < order.size(); i++ )
 		{
-			const studioChunk_t &c = m_chunks[i];
+			const studioChunk_t &c = m_chunks[order[i].second];
 			for( int t = 0; t < (int)c.verts.size(); t++ )
 			{
-				if( c.verts[t].empty() || ( t == STUT_WATER ) != ( pass == 1 )) continue;
-				b.verts = &c.verts[t][0]; b.numVerts = (int)c.verts[t].size(); b.texture = t; b.blend = pass == 1;
+				if( c.verts[t].empty( )) continue;
+				b.kind = TextureKind( t );
+				if( std::min( b.kind, (int)STUDIO_BLEND ) != pass ) continue;
+				b.verts = &c.verts[t][0]; b.numVerts = (int)c.verts[t].size(); b.texture = t;
 				memcpy( b.mins, c.mins, sizeof( b.mins )); memcpy( b.maxs, c.maxs, sizeof( b.maxs ));
 				m_batches.push_back( b );
 			}
@@ -952,15 +1061,15 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 	for( int k = 0; k < 3; k++ ) { b.mins[k] = -16000; b.maxs[k] = 16000; }
 	for( int i = 0; i <= STU_LASTDEV - STU_DEV_CT; i++ )
 	{
-		if( dev[i].empty( )) continue;
-		b.verts = &dev[i][0]; b.numVerts = (int)dev[i].size(); b.texture = STUT_DEV_CT + i; b.blend = false;
+		if( dev[i].empty() || m_iShot ) continue; // not on the picture of the map
+		b.verts = &dev[i][0]; b.numVerts = (int)dev[i].size(); b.texture = STUT_DEV_CT + i; b.kind = STUDIO_SOLID;
 		m_batches.push_back( b );
 	}
 
 	// cell under the crosshair, area of the tool, zones of the devices
 	static std::vector<std::vector<studioVert_t> > ghost; // one list per texture
 	m_lines.clear();
-	if( m_iModal == MODAL_NONE )
+	if( m_iModal == MODAL_NONE && !m_iShot )
 	{
 		const uint8_t white[4] = { 255, 255, 255, 255 }, yellow[4] = { 255, 210, 60, 255 }, green[4] = { 90, 230, 110, 255 }, orange[4] = { 255, 130, 50, 255 };
 		Aim();
@@ -978,16 +1087,24 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 
 			const int shape = BlockAt( m_target );
 			for( size_t t = 0; t < ghost.size(); t++ ) ghost[t].clear();
-			if( m_iTool == TOOL_SINGLE && m_bTarget && Studio_IsShape( shape ))
+			if( m_iTool == TOOL_SINGLE && m_bTarget && ( Studio_IsShape( shape ) || Studio_IsDecor( shape )))
 			{
 				// the shape as it would be placed
 				const uint8_t glass[4] = { 255, 255, 255, 150 };
 				ghost.resize( STUT_COUNT );
-				AddShape( ghost, c[0], c[1], c[2], shape, glass, false );
+				if( Studio_IsPlant( shape )) AddPlant( ghost, c[0], c[1], c[2], shape, glass );
+				else
+				{
+					// joined with its neighbours like after placing it
+					const int old = m_map.Get( c[0], c[1], c[2] );
+					m_map.Set( c[0], c[1], c[2], shape );
+					AddShape( ghost, c[0], c[1], c[2], m_map.Model( c[0], c[1], c[2] ), glass, false );
+					m_map.Set( c[0], c[1], c[2], old );
+				}
 				for( size_t t = 0; t < ghost.size(); t++ )
 				{
 					if( ghost[t].empty( )) continue;
-					b.verts = &ghost[t][0]; b.numVerts = (int)ghost[t].size(); b.texture = (int)t; b.blend = true;
+					b.verts = &ghost[t][0]; b.numVerts = (int)ghost[t].size(); b.texture = (int)t; b.kind = STUDIO_BLEND;
 					m_batches.push_back( b );
 				}
 			}
@@ -1003,7 +1120,7 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 	}
 	if( !m_lines.empty( ))
 	{
-		b.verts = &m_lines[0]; b.numVerts = (int)m_lines.size(); b.texture = -1; b.blend = false;
+		b.verts = &m_lines[0]; b.numVerts = (int)m_lines.size(); b.texture = -1; b.kind = STUDIO_SOLID;
 		m_batches.push_back( b );
 	}
 	if( m_batches.empty( )) return 0;
@@ -1210,7 +1327,7 @@ enum
 {
 	ID_UNDO = 1, ID_REDO, ID_SETTINGS, ID_SAVE, ID_PLAY, ID_MENU, ID_UP, ID_DOWN, ID_FLY, ID_PLACE, ID_BREAK, ID_BLOCKS,
 	ID_CLOSE, ID_USE, ID_TOBAR, ID_A, ID_B, ID_C, ID_D, ID_E, ID_F, ID_G, ID_H, ID_I,
-	ID_TURN,
+	ID_TURN, ID_SKY,
 	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_CELL = 100
 };
 
@@ -1241,11 +1358,7 @@ void CStudioBuild::DrawHud( void )
 	if( Btn( ID_REDO, right - U( 842 ), by, U( 130 ), bh, "Redo" )) Revert( true );
 	if( Btn( ID_SETTINGS, right - U( 704 ), by, U( 130 ), bh, "Settings" )) m_iModal = MODAL_SETTINGS;
 	if( Btn( ID_SAVE, right - U( 566 ), by, U( 110 ), bh, "Save" )) SaveMap();
-	if( Btn( ID_PLAY, right - U( 448 ), by, U( 250 ), bh, "Save and play" ) && !m_iPlayDelay )
-	{
-		Note( "Making the map...", 60.0f );
-		m_iPlayDelay = 3;
-	}
+	if( Btn( ID_PLAY, right - U( 448 ), by, U( 250 ), bh, "Save and play" ) && !m_iPlayDelay ) SaveMap( AFTER_PLAY );
 	if( Btn( ID_MENU, right - U( 190 ), by, U( 180 ), bh, "To menu" ))
 		m_iModal = MODAL_LEAVE;
 
@@ -1368,14 +1481,15 @@ void CStudioBuild::DrawHud( void )
 	}
 }
 
-struct studioCategory_t { const char *name; int blocks[17]; };
+struct studioCategory_t { const char *name; int blocks[25]; };
 static const studioCategory_t s_categories[] =
 {
-	{ "All", { STU_GRASS, STU_DIRT, STU_STONE, STU_BRICK, STU_PLANK, STU_CRATE, STU_METAL, STU_SANDSTONE,
-		STU_SAND, STU_LOG, STU_LEAVES, STU_CONCRETE, STU_LAMP, STU_GRAYBRICK, STU_WATER, STU_SNOW, 0 } },
-	{ "Earth and rock", { STU_GRASS, STU_DIRT, STU_STONE, STU_SANDSTONE, STU_SAND, STU_SNOW, STU_WATER, 0 } },
-	{ "Building", { STU_BRICK, STU_GRAYBRICK, STU_PLANK, STU_CONCRETE, STU_METAL, STU_STONE, STU_SANDSTONE, 0 } },
-	{ "Decoration", { STU_CRATE, STU_LAMP, STU_LOG, STU_LEAVES, STU_WATER, 0 } },
+	{ "Earth and rock", { STU_GRASS, STU_DIRT, STU_STONE, STU_MOSS, STU_SANDSTONE, STU_SAND, STU_SNOW, STU_WATER, STU_LOG, STU_LEAVES, 0 } },
+	{ "Building", { STU_BRICK, STU_GRAYBRICK, STU_PLANK, STU_CONCRETE, STU_METAL, STU_STONE, STU_SANDSTONE, STU_MARBLE,
+		STU_TILE, STU_CHECKER, STU_ROOF, STU_HAZARD, STU_GLASS, STU_WINDOW, STU_FENCE, STU_RAILING, 0 } },
+	{ "Decoration", { STU_LAMP, STU_NEON, STU_LANTERN, STU_CRATE, STU_AMMO, STU_BARREL, STU_BOX, STU_SANDBAG,
+		STU_TABLE, STU_BOOKS, STU_HAY, STU_CLOTHRED, STU_CLOTHBLUE, STU_CARPETRED, STU_CARPETBLUE, 0 } },
+	{ "Plants", { STU_ROSE, STU_DAISY, STU_TALLGRASS, STU_BUSH, STU_REED, STU_HEDGE, STU_LEAVES, STU_LOG, 0 } },
 	{ "Devices", { 0 } },
 };
 
@@ -1411,9 +1525,9 @@ void CStudioBuild::DrawBlocks( void )
 		Text( x, y + U( 104 ), w, U( 28 ), Studio_BlockName( b ), 16, b == m_iPick ? s.selText : s.text, QM_CENTER );
 	}
 
-	if( m_iTab == 0 || m_iTab == 4 )
+	if( m_iTab == 4 )
 	{
-		const int gy = y0 + U( m_iTab == 0 ? 446.0f : 140.0f );
+		const int gy = y0 + U( 140 );
 		GroupBox( x0 + U( 40 ), gy, U( 966 ), U( 232 ), "Devices" );
 		for( int i = 0; i < 6; i++ )
 		{
@@ -1422,16 +1536,23 @@ void CStudioBuild::DrawBlocks( void )
 			DrawPic( Icon( b ), x + U( 25 ), y + U( 10 ), U( 96 ), U( 96 ));
 			Text( x, y + U( 128 ), w, U( 40 ), Studio_BlockName( b ), 16, b == m_iPick ? s.selText : s.text, QM_CENTER );
 		}
-		if( m_iTab == 4 )
-		{
-			static const char *const help[] = {
-				"Spawn points: one is enough, the others are put around it.",
-				"Bomb site: 3 x 3 blocks. Without one there is no bomb on the map.",
-				"Buy zone: 5 x 5 blocks. Without one, players buy where they spawn.",
-				"Ladder: put it next to a wall, one above the other." };
-			for( int i = 0; i < 4; i++ )
-				Text( x0 + U( 44 ), gy + U( 252.0f + i * 34 ), U( 960 ), U( 30 ), help[i], 18, s.textDim, QM_LEFT );
-		}
+		static const char *const help[] = {
+			"Spawn points: one is enough, the others are put around it.",
+			"Bomb site: 3 x 3 blocks. Without one there is no bomb on the map.",
+			"Buy zone: 5 x 5 blocks. Without one, players buy where they spawn.",
+			"Ladder: put it next to a wall, one above the other." };
+		for( int i = 0; i < 4; i++ )
+			Text( x0 + U( 44 ), gy + U( 252.0f + i * 34 ), U( 960 ), U( 30 ), help[i], 18, s.textDim, QM_LEFT );
+	}
+	else
+	{
+		static const char *const help[4][2] = {
+			{ "Water: players can swim in it, and it falls down where its side is open.", NULL },
+			{ "Fences, railings and windows join with the blocks next to them.", "Glass and windows break when they are shot, and are whole again in the next round." },
+			{ "Lamps and lanterns light the blocks around them.", NULL },
+			{ "Players and bullets go through plants.", NULL } };
+		for( int i = 0; i < 2 && help[m_iTab][i]; i++ )
+			Text( x0 + U( 44 ), y0 + U( 606.0f + i * 34 ), U( 970 ), U( 30 ), help[m_iTab][i], 18, s.textDim, QM_LEFT );
 	}
 
 	// selected block
@@ -1439,8 +1560,11 @@ void CStudioBuild::DrawBlocks( void )
 	GroupBox( gx, y0 + U( 134 ), U( 270 ), U( 544 ), "Selected" );
 	DrawPic( Icon( m_iPick ), gx + U( 50 ), y0 + U( 164 ), U( 170 ), U( 170 ));
 	Text( gx, y0 + U( 352 ), U( 270 ), U( 40 ), Studio_BlockName( m_iPick ), 24, s.text, QM_CENTER );
-	static const char *const sounds[STU_LASTBLOCK + 1] = { "", "Dirt", "Dirt", "Concrete", "Concrete", "Wood", "Wood", "Metal", "Concrete", "Dirt", "Wood", "Dirt", "Concrete", "Tile", "Concrete", "Water", "Snow" };
-	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) ? "Yes" : "No" }, { "Surface", m_iPick <= STU_LASTBLOCK ? sounds[m_iPick] : "-" },
+	static const char *const sounds[STU_LASTBLOCK + 1] = { "", "Dirt", "Dirt", "Concrete", "Concrete", "Wood", "Wood", "Metal", "Concrete", "Dirt", "Wood", "Dirt", "Concrete", "Tile", "Concrete", "Water", "Snow",
+		"Wood", "Dirt", "Concrete", "Tile", "Tile", "Tile", "Dirt", "Dirt", "Metal", "Tile", "Dirt", "Wood", "Dirt", "Glass", "Tile" };
+	static const char *const decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] = { "Wood", "Metal", "Glass", "Wood", "Wood", "Wood", "Metal", "Dirt", "Dirt", "-", "-", "-", "-", "-" };
+	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) || Studio_IsModel( m_iPick ) || Studio_IsGlass( m_iPick ) ? "Yes" : "No" },
+		{ "Surface", m_iPick <= STU_LASTBLOCK ? sounds[m_iPick] : ( Studio_IsDecor( m_iPick ) ? decor[m_iPick - STU_FIRSTDECOR] : "-" ) },
 		{ "Stairs and slopes", Studio_MakeShape( m_iPick, STU_HALF, 0 ) ? "Yes" : "No" } };
 	if( m_iPick == STU_DEV_BOMBA || m_iPick == STU_DEV_BOMBB ) rows[0][1] = "3 x 3";
 	if( m_iPick == STU_DEV_BUY ) rows[0][1] = "5 x 5";
@@ -1466,27 +1590,40 @@ void CStudioBuild::DrawBlocks( void )
 void CStudioBuild::DrawSettings( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	const int x0 = ( (int)ScreenWidth - U( 760 )) / 2, y0 = ( (int)ScreenHeight - U( 516 )) / 2;
+	const int x0 = ( (int)ScreenWidth - U( 760 )) / 2, y0 = ( (int)ScreenHeight - U( 592 )) / 2;
 	m_iModalDrawing = MODAL_SETTINGS;
-	Dialog( x0, y0, U( 760 ), U( 516 ), "Settings" );
+	Dialog( x0, y0, U( 760 ), U( 592 ), "Settings" );
 
 	static const char *const skies[STU_SKY_COUNT] = { "Day", "Dusk", "Night" };
 	const char *cv[2] = { "ui_studio_speed", "ui_studio_sens" }, *lb[2] = { "Flying speed", "Look speed" };
 	const float step[2] = { 2.0f, 0.2f }, mn[2] = { 4.0f, 0.4f }, mx[2] = { 30.0f, 3.0f };
 
-	Text( x0 + U( 40 ), y0 + U( 90 ), U( 300 ), U( 52 ), "Sky", 21, s.text, QM_LEFT );
+	Text( x0 + U( 40 ), y0 + U( 90 ), U( 300 ), U( 52 ), "Light", 21, s.text, QM_LEFT );
 	for( int i = 0; i < STU_SKY_COUNT; i++ )
 		if( Btn( ID_A + i, x0 + U( 330.0f + i * 134 ), y0 + U( 90 ), U( 128 ), U( 52 ), skies[i], m_map.sky == i ) && m_map.sky != i )
 		{
 			m_map.sky = i;
 			m_bDirty = true;
+			ShowSky();
 		}
+	Text( x0 + U( 40 ), y0 + U( 166 ), U( 280 ), U( 52 ), "Sky", 21, s.text, QM_LEFT );
+	char sky[64];
+	snprintf( sky, sizeof( sky ), m_map.skyName.empty() ? "%s (%s)" : "%s", m_map.skyName.empty() ? L( "Automatic" ) : m_map.skyName.c_str(), Studio_SkyName( m_map ));
+	PC_Box( x0 + U( 330 ), y0 + U( 166 ), U( 262 ), U( 52 ), s.bgDark, true );
+	Text( x0 + U( 340 ), y0 + U( 166 ), U( 242 ), U( 52 ), sky, 19, s.text, QM_LEFT );
+	if( Btn( ID_SKY, x0 + U( 598 ), y0 + U( 166 ), U( 128 ), U( 52 ), "Choose" ))
+	{
+		m_iModal = MODAL_SKY;
+		m_iSkyPage = 0;
+		const std::vector<std::string> &all = Studio_Skies( true );
+		for( size_t i = 0; i < all.size(); i++ ) if( !stricmp( all[i].c_str(), m_map.skyName.c_str( ))) m_iSkyPage = ( (int)i + 1 ) / SKIES;
+	}
 	static const char *const units[2] = { "Small", "Large" };
-	Text( x0 + U( 40 ), y0 + U( 166 ), U( 300 ), U( 52 ), "Block size", 21, s.text, QM_LEFT );
+	Text( x0 + U( 40 ), y0 + U( 242 ), U( 300 ), U( 52 ), "Block size", 21, s.text, QM_LEFT );
 	for( int i = 0; i < 2; i++ )
 	{
 		const int u = i ? STU_LARGE : STU_SMALL;
-		if( !Btn( ID_H + i, x0 + U( 330.0f + i * 134 ), y0 + U( 166 ), U( 128 ), U( 52 ), units[i], m_map.unit == u ) || m_map.unit == u ) continue;
+		if( !Btn( ID_H + i, x0 + U( 330.0f + i * 134 ), y0 + U( 242 ), U( 128 ), U( 52 ), units[i], m_map.unit == u ) || m_map.unit == u ) continue;
 		m_map.unit = u;
 		m_bDirty = m_bDevsDirty = true;
 		for( size_t k = 0; k < m_chunks.size(); k++ ) m_chunks[k].dirty = true;
@@ -1494,7 +1631,7 @@ void CStudioBuild::DrawSettings( void )
 	}
 	for( int i = 0; i < 2; i++ )
 	{
-		const int y = y0 + U( 242.0f + i * 76 );
+		const int y = y0 + U( 318.0f + i * 76 );
 		float v = EngFuncs::GetCvarFloat( cv[i] );
 		char b[32];
 		Text( x0 + U( 40 ), y, U( 300 ), U( 52 ), lb[i], 21, s.text, QM_LEFT );
@@ -1505,8 +1642,61 @@ void CStudioBuild::DrawSettings( void )
 		PC_Box( x0 + U( 396 ), y, U( 130 ), U( 52 ), s.bgDark, true );
 		Text( x0 + U( 396 ), y, U( 130 ), U( 52 ), b, 21, s.text, QM_CENTER );
 	}
-	Text( x0 + U( 40 ), y0 + U( 394 ), U( 680 ), U( 36 ), "The new sky and the real shadows are seen when you play the map.", 18, s.textDim, QM_LEFT );
-	if( Btn( ID_CLOSE, x0 + U( 560 ), y0 + U( 448 ), U( 160 ), U( 50 ), "Close" )) m_iModal = MODAL_NONE;
+	Text( x0 + U( 40 ), y0 + U( 470 ), U( 680 ), U( 36 ), "The real shadows are seen when you play the map.", 18, s.textDim, QM_LEFT );
+	if( Btn( ID_CLOSE, x0 + U( 560 ), y0 + U( 524 ), U( 160 ), U( 50 ), "Close" )) m_iModal = MODAL_NONE;
+}
+
+// the sky of the running level changes at once
+void CStudioBuild::ShowSky( void )
+{
+	char cmd[128];
+	const std::string sky = Studio_SkyName( m_map );
+	snprintf( cmd, sizeof( cmd ), "sv_skyname \"%s\";skyname \"%s\"\n", sky.c_str(), sky.c_str( ));
+	EngFuncs::ClientCmd( false, cmd );
+}
+
+// all sky boxes in the files of the game, with their picture
+void CStudioBuild::DrawSky( void )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int x0 = ( (int)ScreenWidth - U( 1040 )) / 2, y0 = ( (int)ScreenHeight - U( 700 )) / 2;
+	m_iModalDrawing = MODAL_SKY;
+	Dialog( x0, y0, U( 1040 ), U( 700 ), "Choose the sky" );
+	const std::vector<std::string> &all = Studio_Skies( false );
+	const int count = (int)all.size() + 1, pages = ( count + SKIES - 1 ) / SKIES; // the first is "Automatic"
+	m_iSkyPage = Clamp( m_iSkyPage, 0, pages - 1 );
+	for( int i = 0; i < SKIES; i++ )
+	{
+		const int n = m_iSkyPage * SKIES + i;
+		if( n >= count ) break;
+		const int x = x0 + U( 30.0f + i % 4 * 248 ), y = y0 + U( 80.0f + i / 4 * 268 ), w = U( 236 ), h = U( 256 );
+		const char *name = n ? all[n - 1].c_str() : "";
+		const bool on = !stricmp( name, m_map.skyName.c_str( ));
+		CStudioMap fit;
+		fit.sky = m_map.sky;
+		if( BlockCell( ID_CELL + i, x, y, w, h, 0, on ) && !on )
+		{
+			m_map.skyName = name;
+			m_bDirty = true;
+			ShowSky();
+		}
+		const HIMAGE pic = Studio_SkyPicture( n ? name : Studio_SkyName( fit ));
+		if( pic )
+		{
+			EngFuncs::PIC_Set( pic, 255, 255, 255, 255 );
+			EngFuncs::PIC_Draw( x + U( 10 ), y + U( 10 ), w - U( 20 ), U( 202 ));
+		}
+		Text( x, y + U( 216 ), w, U( 34 ), n ? name : "Automatic", 19, on ? s.selText : s.text, QM_CENTER );
+	}
+	char page[32];
+	snprintf( page, sizeof( page ), "%d / %d", m_iSkyPage + 1, pages );
+	if( pages > 1 )
+	{
+		if( Btn( ID_A, x0 + U( 30 ), y0 + U( 630 ), U( 80 ), U( 50 ), "<", false, 26 )) m_iSkyPage = ( m_iSkyPage + pages - 1 ) % pages;
+		Text( x0 + U( 116 ), y0 + U( 630 ), U( 120 ), U( 50 ), page, 21, s.text, QM_CENTER );
+		if( Btn( ID_B, x0 + U( 242 ), y0 + U( 630 ), U( 80 ), U( 50 ), ">", false, 26 )) m_iSkyPage = ( m_iSkyPage + 1 ) % pages;
+	}
+	if( Btn( ID_CLOSE, x0 + U( 850 ), y0 + U( 630 ), U( 160 ), U( 50 ), "OK" )) m_iModal = MODAL_SETTINGS;
 }
 
 void CStudioBuild::DrawLeave( void )
@@ -1527,8 +1717,9 @@ void CStudioBuild::DrawLeave( void )
 	if( !leave ) return;
 	if( leave == 1 )
 	{
-		SaveMap();
-		if( m_bDirty ) { m_iModal = MODAL_NONE; return; }
+		m_iModal = MODAL_NONE;
+		SaveMap( AFTER_LEAVE );
+		return;
 	}
 	Leave();
 	UI_SetActiveMenu( true ); // with -dev the engine would show the console instead of the menu
@@ -1577,6 +1768,12 @@ void CStudioBuild::Frame( void )
 	}
 
 	m_k = std::min( ScreenHeight / 920.0f, ( ScreenWidth - uiStatic.safeLeft - uiStatic.safeRight ) / 1900.0f );
+	if( m_iShot )
+	{
+		TakePicture();
+		memset( m_fingers, 0, sizeof( m_fingers ));
+		return;
+	}
 	const int modal = m_iModal;
 	DrawHud();
 	if( m_bActive && modal == m_iModal ) // a dialog opened now gets its first finger in the next frame
@@ -1584,6 +1781,7 @@ void CStudioBuild::Frame( void )
 		if( modal == MODAL_BLOCKS ) DrawBlocks();
 		else if( modal == MODAL_SETTINGS ) DrawSettings();
 		else if( modal == MODAL_LEAVE ) DrawLeave();
+		else if( modal == MODAL_SKY ) DrawSky();
 	}
 
 	for( int i = 0; i < MAX_FINGERS; i++ )
