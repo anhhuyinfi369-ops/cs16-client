@@ -23,7 +23,7 @@ the Free Software Foundation, either version 3 of the License, or
 #define STU_LARGE  40   // the size of the first version: 1.8 blocks high, doors need 2 blocks
 #define STU_TEX    32   // size of the built-in textures; own ones: 32, 64 or 128
 #define STU_WATERTEX 64  // the water picture covers 64 units
-#define STU_MAXXY  160  // largest map file (the menu makes maps up to 64)
+#define STU_MAXXY  192  // largest map file (the menu makes maps up to 64)
 #define STU_HEIGHT 24
 #define STU_COMPILER_VERSION "4" // written in the .bsp: another number = maps are compiled again
 
