@@ -35,6 +35,7 @@ the Free Software Foundation, either version 3 of the License, or
 #define UNDO_STEPS   200
 #define UNDO_CELLS   3000000
 #define REACH        40.0f
+#define GROW_NEAR    32.0f   // endless map: land is added when a side is closer than this
 #define PLAYER_R     16.0f   // units
 #define PLAYER_H     72.0f
 #define PLAYER_EYE   64.0f
@@ -108,6 +109,9 @@ private:
 	void Revert( bool redo );
 	void MarkDirty( int x, int y );
 	void DoorDirty( int x, int y, int before, int after );
+	void Grow( void );          // endless map: more land around the player
+	void GrowSide( int side );
+	bool m_bEdgeNote;           // the note about the end of the world was shown
 
 	// view
 	float m_pos[3], m_vel[3], m_yaw, m_pitch; // m_pos: the eye
@@ -238,6 +242,7 @@ CStudioBuild::CStudioBuild()
 	m_iPlayDelay = 0;
 	m_iShot = m_iAfterShot = 0;
 	m_iSkyPage = 0; m_iIconVersion = 0;
+	m_bEdgeNote = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +266,7 @@ bool CStudioBuild::Start( const char *mapId )
 	}
 
 	std::vector<uint8_t> bsp;
-	if( !CStudioMap::CompileShell( bsp, map.sx, map.sy, map.sz, Studio_SkyName( map )))
+	if( !CStudioMap::CompileShell( bsp, Studio_SkyName( map )))
 		return false;
 	if( !EngFuncs::COM_SaveFile( "maps/" SHELL_NAME ".bsp", &bsp[0], (int)bsp.size( )))
 		return false;
@@ -273,6 +278,7 @@ bool CStudioBuild::Start( const char *mapId )
 	m_id = mapId;
 	m_iShot = 0;
 	m_iBlocks = m_map.NumBlocks();
+	m_bEdgeNote = false;
 	m_undo.clear(); m_redo.clear(); m_step.clear();
 	m_bDirty = recovered;
 	m_iMarks = 0;
@@ -411,6 +417,7 @@ void CStudioBuild::TakePicture( void )
 void CStudioBuild::PlayMap( void )
 {
 	CStudioMap map = m_map;
+	map.Trim(); // the same as in the file
 	std::string id = m_id;
 	if( Studio_Play( id.c_str(), &map ))
 		Leave();
@@ -439,6 +446,82 @@ void CStudioBuild::DoorDirty( int x, int y, int before, int after )
 {
 	if( !Studio_IsDoor( before ) && !Studio_IsDoor( after )) return;
 	for( int k = -8; k <= 8; k += 4 ) { MarkDirty( Clamp( x + k, 0, m_map.sx - 1 ), y ); MarkDirty( x, Clamp( y + k, 0, m_map.sy - 1 )); }
+}
+
+// ---------------------------------------------------------------------------
+// endless maps
+// ---------------------------------------------------------------------------
+void CStudioBuild::GrowSide( int side )
+{
+	const int sx = m_map.sx, sy = m_map.sy;
+	int before[3], after[3];
+	m_map.OriginOffset( before );
+	if( !m_map.Grow( side )) return;
+	m_map.OriginOffset( after );
+	const int dx = side == CStudioMap::GROW_X0 ? STU_GROW : 0, dy = side == CStudioMap::GROW_Y0 ? STU_GROW : 0;
+
+	// everything that is kept as a place on the map
+	if( side != CStudioMap::GROW_UP )
+	{
+		std::vector<studioStep_t> *const list[2] = { &m_undo, &m_redo };
+		for( int k = 0; k < 3; k++ ) for( size_t i = 0; i < ( k < 2 ? list[k]->size() : 1 ); i++ )
+		{
+			studioStep_t &s = k < 2 ? ( *list[k] )[i] : m_step;
+			for( size_t n = 0; n < s.size(); n++ )
+			{
+				const int at = s[n].index;
+				s[n].index = m_map.Index( at % sx + dx, at / sx % sy + dy, at / ( sx * sy ));
+			}
+		}
+		const int d[2] = { dx, dy };
+		for( int a = 0; a < 2; a++ )
+		{
+			m_pos[a] += d[a];
+			for( int k = 0; k < 2; k++ ) m_mark[k][a] += d[a] * ( m_bMarkSmall ? 2 : 1 );
+			m_target[a] += d[a] * ( Small() ? 2 : 1 );
+			m_hitCell[a] += d[a]; m_hitSmall[a] += d[a] * 2;
+		}
+	}
+	m_iBlocks = m_map.NumBlocks();
+	m_bDevsDirty = true;
+
+	// the chunks move, only the new ones and their neighbours are made again
+	const int ox = dx / CHUNK, oy = dy / CHUNK, cx = m_cx, cy = m_cy;
+	m_cx = ( m_map.sx + CHUNK - 1 ) / CHUNK;
+	m_cy = ( m_map.sy + CHUNK - 1 ) / CHUNK;
+	std::vector<studioChunk_t> old;
+	old.swap( m_chunks );
+	m_chunks.assign( m_cx * m_cy, studioChunk_t( ));
+	for( size_t i = 0; i < m_chunks.size(); i++ ) m_chunks[i].dirty = true;
+	const float move[3] = { (float)( after[0] - before[0] + dx * m_map.unit ), (float)( after[1] - before[1] + dy * m_map.unit ), 0.0f };
+	for( int y = 0; y < cy; y++ ) for( int x = 0; x < cx; x++ )
+	{
+		studioChunk_t &from = old[y * cx + x], &to = m_chunks[( y + oy ) * m_cx + x + ox];
+		if( from.dirty || from.verts.empty( )) continue;
+		if(( side == CStudioMap::GROW_X0 && !x ) || ( side == CStudioMap::GROW_X1 && x == cx - 1 ) ||
+			( side == CStudioMap::GROW_Y0 && !y ) || ( side == CStudioMap::GROW_Y1 && y == cy - 1 )) continue;
+		to.verts.swap( from.verts );
+		for( size_t t = 0; t < to.verts.size(); t++ ) for( size_t v = 0; v < to.verts[t].size(); v++ )
+			for( int k = 0; k < 2; k++ ) to.verts[t][v].pos[k] += move[k];
+		for( int k = 0; k < 3; k++ ) { to.mins[k] = from.mins[k] + move[k]; to.maxs[k] = from.maxs[k] + move[k]; }
+		to.dirty = false;
+	}
+}
+
+void CStudioBuild::Grow( void )
+{
+	if( !m_map.endless ) return;
+	if( m_pos[2] > m_map.sz - 8 && m_map.sz < STU_MAXZ ) { GrowSide( CStudioMap::GROW_UP ); return; }
+	float nearest = 1000.0f;
+	for( int side = 0; side < 4; side++ )
+	{
+		const int a = side / 2, size = a ? m_map.sy : m_map.sx;
+		const float d = ( side & 1 ) ? size - m_pos[a] : m_pos[a];
+		if( d < GROW_NEAR && size + STU_GROW <= m_map.MaxSize( )) { GrowSide( side ); return; } // one per frame
+		nearest = std::min( nearest, d );
+	}
+	if( nearest < 1.0f && !m_bEdgeNote ) Note( "This is the end of the world of the game: the map cannot grow further here", 6.0f );
+	m_bEdgeNote = nearest < 4.0f && ( m_bEdgeNote || nearest < 1.0f );
 }
 
 int CStudioBuild::GetUnit( const int c[3] ) const
@@ -881,6 +964,7 @@ void CStudioBuild::Camera( float org[3], float ang[3] )
 	const float dt = m_flLastMove > 0 ? ClampF( (float)( now - m_flLastMove ), 0.0f, 0.1f ) : 0.0f;
 	m_flLastMove = now;
 	Move( dt );
+	Grow();
 	int off[3];
 	m_map.OriginOffset( off );
 	for( int a = 0; a < 3; a++ ) org[a] = m_pos[a] * m_map.unit + off[a];
@@ -1494,7 +1578,7 @@ enum
 	ID_UNDO = 1, ID_REDO, ID_SETTINGS, ID_SAVE, ID_PLAY, ID_MENU, ID_UP, ID_DOWN, ID_FLY, ID_PLACE, ID_BREAK, ID_BLOCKS,
 	ID_CLOSE, ID_USE, ID_TOBAR, ID_A, ID_B, ID_C, ID_D, ID_E, ID_F, ID_G, ID_H, ID_I,
 	ID_TURN, ID_SKY, ID_SMALL,
-	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_CELL = 100
+	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_SIZE = 90, ID_CELL = 100
 };
 
 void CStudioBuild::DrawHud( void )
@@ -1766,9 +1850,9 @@ void CStudioBuild::DrawBlocks( void )
 void CStudioBuild::DrawSettings( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	const int x0 = ( (int)ScreenWidth - U( 760 )) / 2, y0 = ( (int)ScreenHeight - U( 592 )) / 2;
+	const int x0 = ( (int)ScreenWidth - U( 760 )) / 2, y0 = ( (int)ScreenHeight - U( 668 )) / 2;
 	m_iModalDrawing = MODAL_SETTINGS;
-	Dialog( x0, y0, U( 760 ), U( 592 ), "Settings" );
+	Dialog( x0, y0, U( 760 ), U( 668 ), "Settings" );
 
 	static const char *const skies[STU_SKY_COUNT] = { "Day", "Dusk", "Night" };
 	const char *cv[2] = { "ui_studio_speed", "ui_studio_sens" }, *lb[2] = { "Flying speed", "Look speed" };
@@ -1800,14 +1884,27 @@ void CStudioBuild::DrawSettings( void )
 	{
 		const int u = i ? STU_LARGE : STU_SMALL;
 		if( !Btn( ID_H + i, x0 + U( 330.0f + i * 134 ), y0 + U( 242 ), U( 128 ), U( 52 ), units[i], m_map.unit == u ) || m_map.unit == u ) continue;
+		if( std::max( m_map.sx, m_map.sy ) > CStudioMap::MaxSize( u )) { Note( "The map is too big for large blocks", 5.0f ); continue; }
 		m_map.unit = u;
 		m_bDirty = m_bDevsDirty = true;
 		for( size_t k = 0; k < m_chunks.size(); k++ ) m_chunks[k].dirty = true;
 		if( !i ) Note( "Small blocks: doors and halls must be 3 blocks high", 6.0f );
 	}
+	static const char *const sizes[2] = { "Fixed", "Unlimited" };
+	Text( x0 + U( 40 ), y0 + U( 318 ), U( 300 ), U( 52 ), "Map size", 21, s.text, QM_LEFT );
+	for( int i = 0; i < 2; i++ )
+		if( Btn( ID_SIZE + i, x0 + U( 330.0f + i * 134 ), y0 + U( 318 ), U( 128 ), U( 52 ), sizes[i], m_map.endless == ( i == 1 )) && m_map.endless != ( i == 1 ))
+		{
+			m_map.endless = i == 1;
+			m_bDirty = true;
+			if( i ) Note( "The map grows by itself when you come near its side", 5.0f );
+		}
+	char size[32];
+	snprintf( size, sizeof( size ), "%d x %d", m_map.sx, m_map.sy );
+	Text( x0 + U( 598 ), y0 + U( 318 ), U( 128 ), U( 52 ), size, 19, s.textDim, QM_CENTER );
 	for( int i = 0; i < 2; i++ )
 	{
-		const int y = y0 + U( 318.0f + i * 76 );
+		const int y = y0 + U( 394.0f + i * 76 );
 		float v = EngFuncs::GetCvarFloat( cv[i] );
 		char b[32];
 		Text( x0 + U( 40 ), y, U( 300 ), U( 52 ), lb[i], 21, s.text, QM_LEFT );
@@ -1818,8 +1915,8 @@ void CStudioBuild::DrawSettings( void )
 		PC_Box( x0 + U( 396 ), y, U( 130 ), U( 52 ), s.bgDark, true );
 		Text( x0 + U( 396 ), y, U( 130 ), U( 52 ), b, 21, s.text, QM_CENTER );
 	}
-	Text( x0 + U( 40 ), y0 + U( 470 ), U( 680 ), U( 36 ), "The real shadows are seen when you play the map.", 18, s.textDim, QM_LEFT );
-	if( Btn( ID_CLOSE, x0 + U( 560 ), y0 + U( 524 ), U( 160 ), U( 50 ), "Close" )) m_iModal = MODAL_NONE;
+	Text( x0 + U( 40 ), y0 + U( 546 ), U( 680 ), U( 36 ), "The real shadows are seen when you play the map.", 18, s.textDim, QM_LEFT );
+	if( Btn( ID_CLOSE, x0 + U( 560 ), y0 + U( 600 ), U( 160 ), U( 50 ), "Close" )) m_iModal = MODAL_NONE;
 }
 
 // the sky of the running level changes at once

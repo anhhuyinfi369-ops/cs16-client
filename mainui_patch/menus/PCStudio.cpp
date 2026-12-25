@@ -94,8 +94,10 @@ void Studio_DeleteFiles( const char *id, bool mapToo )
 	Studio_Remove( path );
 }
 
-bool Studio_SaveMap( const char *id, const CStudioMap &map )
+bool Studio_SaveMap( const char *id, const CStudioMap &given )
 {
+	CStudioMap map = given;
+	map.Trim(); // endless maps: without the land that was only looked at
 	std::vector<uint8_t> out;
 	map.Save( out );
 	char path[128];
@@ -615,8 +617,8 @@ void CMenuPCStudio::DrawMyMaps( void )
 	}
 }
 
-static const char *const s_sizeNames[] = { "Small (32 x 32)", "Medium (48 x 48)", "Large (64 x 64)" };
-static const char *const s_sizeValues[] = { "32", "48", "64" };
+static const char *const s_sizeNames[] = { "Small (32 x 32)", "Medium (48 x 48)", "Large (64 x 64)", "Unlimited (grows)" };
+static const char *const s_sizeValues[] = { "32", "48", "64", "0" }; // 0: see CStudioMap::endless
 static const char *const s_groundNames[STU_GROUND_COUNT] = { "Flat grass", "Flat desert", "Hills", "Island", "Sample: fort" };
 static const char *const s_groundValues[STU_GROUND_COUNT] = { "0", "1", "2", "3", "4" };
 static const char *const s_skyNames[STU_SKY_COUNT] = { "Day", "Dusk", "Night" };
@@ -633,7 +635,7 @@ void CMenuPCStudio::DrawNewMap( void )
 	Label( 36, 97, "Map name", false, 120 );
 	Field( 0, 156, 94, 190, 22 );
 	Label( 36, 131, "Size", false, 120 );
-	DropCvar( 40, 156, 128, 190, NULL, s_sizeNames, s_sizeValues, 3, "ui_studio_size" );
+	DropCvar( 40, 156, 128, 190, NULL, s_sizeNames, s_sizeValues, 4, "ui_studio_size" );
 	Label( 36, 165, "Ground", false, 120 );
 	DropCvar( 41, 156, 162, 190, NULL, s_groundNames, s_groundValues, STU_GROUND_COUNT, "ui_studio_ground" );
 	Label( 36, 199, "Light", false, 120 );

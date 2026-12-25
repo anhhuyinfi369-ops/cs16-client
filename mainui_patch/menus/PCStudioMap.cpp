@@ -1232,11 +1232,157 @@ static void Studio_Hills( CStudioMap &m, std::vector<int> &h, int top, int under
 	}
 }
 
-void CStudioMap::Create( int size, int ground, int skyType, int blockUnit )
+// height of the hills at a place counted from the first corner of the map
+static int Studio_HillHeight( int x, int y )
 {
+	return std::max( 1, 4 + (int)floorf( 1.7f * sinf( x * 0.31f ) + 1.7f * cosf( y * 0.27f ) + 1.1f * sinf(( x + y ) * 0.13f ))); // no holes in the ground
+}
+
+// One column of new land of an endless map. The same place always looks the same, so land that was
+// not changed can be found (and left out) again
+static void Studio_Land( const CStudioMap &m, const std::vector<studioCell_t> &edge, int x, int y, studioCell_t *out )
+{
+	for( int z = 0; z < m.sz; z++ ) out[z] = STU_AIR;
+	x -= m.grown[0]; y -= m.grown[1];
+	switch( m.ground )
+	{
+	case STU_GROUND_GRASS: out[0] = out[1] = STU_DIRT; out[2] = STU_GRASS; break;
+	case STU_GROUND_DESERT: out[0] = out[1] = STU_SANDSTONE; out[2] = STU_SAND; break;
+	case STU_GROUND_ISLAND: out[0] = STU_SAND; out[1] = out[2] = STU_WATER; break;
+	case STU_GROUND_HILLS:
+	{
+		const int n = Clamp( Studio_HillHeight( x, y ), 1, m.sz - 6 );
+		for( int z = 0; z < n - 1; z++ ) out[z] = STU_DIRT;
+		out[n - 1] = STU_GRASS;
+		// at most one tree in every square of 14 x 14, with all its leaves inside
+		const int cell = 14, cx = (int)floorf( x / (float)cell ), cy = (int)floorf( y / (float)cell );
+		uint32_t r = (uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u;
+		r = ( r ^ r >> 13 ) * 1274126177u; r ^= r >> 16;
+		if( r % 4 == 0 ) break;
+		const int tx = cx * cell + 3 + ( r >> 4 ) % 8, ty = cy * cell + 3 + ( r >> 9 ) % 8;
+		const int d = std::max( abs( x - tx ), abs( y - ty )), h = Clamp( Studio_HillHeight( tx, ty ), 1, m.sz - 6 );
+		for( int z = h; z < std::min( h + 6, m.sz ); z++ )
+		{
+			if( out[z] ) continue;
+			if( !d && z < h + 5 ) out[z] = STU_LOG;
+			else if( z >= h + 3 && d <= ( z < h + 5 ? 2 : 1 )) out[z] = STU_LEAVES;
+		}
+		break;
+	}
+	case STU_GROUND_FORT:
+		for( int z = 0; z < 8; z++ ) out[z] = STU_DIRT;
+		out[8] = STU_GRASS;
+		break;
+	default:
+		for( int z = 0; z < m.sz && z < (int)edge.size(); z++ ) out[z] = edge[z];
+	}
+}
+
+// the column that is seen most often along the sides of the map
+static std::vector<studioCell_t> Studio_EdgeColumn( const CStudioMap &m )
+{
+	std::map<std::vector<studioCell_t>, int> count;
+	std::vector<studioCell_t> best, c( m.sz );
+	if( m.ground != STU_GROUND_EDGE ) return best;
+	int most = 0;
+	for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x += ( y && y < m.sy - 1 ) ? m.sx - 1 : 1 )
+	{
+		for( int z = 0; z < m.sz; z++ )
+		{
+			c[z] = (studioCell_t)m.Get( x, y, z );
+			if( Studio_IsDevice( c[z] ) || Studio_IsDecor( c[z] )) c[z] = STU_AIR;
+		}
+		const int n = ++count[c];
+		if( n > most ) { most = n; best = c; }
+	}
+	return best;
+}
+
+bool CStudioMap::Grow( int side )
+{
+	if( side == GROW_UP )
+	{
+		if( sz >= STU_MAXZ ) return false;
+		sz = std::min( sz + 8, STU_MAXZ );
+		cells.resize( (size_t)sx * sy * sz, STU_AIR ); // the lower layers stay where they are
+		return true;
+	}
+	const int a = side / 2, old[2] = { sx, sy };
+	if( old[a] + STU_GROW > MaxSize( )) return false;
+	const std::vector<studioCell_t> edge = Studio_EdgeColumn( *this );
+	int shift[2] = { 0, 0 };
+	if( !( side & 1 )) { shift[a] = STU_GROW; grown[a] += STU_GROW; }
+	const std::vector<studioCell_t> from = cells;
+	( a ? sy : sx ) += STU_GROW;
+	cells.assign( (size_t)sx * sy * sz, STU_AIR );
+	for( int z = 0; z < sz; z++ ) for( int y = 0; y < old[1]; y++ )
+	{
+		const studioCell_t *p = &from[(size_t)( z * old[1] + y ) * old[0]];
+		std::copy( p, p + old[0], cells.begin() + Index( shift[0], y + shift[1], z ));
+	}
+	int lo[2] = { 0, 0 }, hi[2] = { sx, sy };
+	if( side & 1 ) lo[a] = old[a]; else hi[a] = STU_GROW;
+	std::vector<studioCell_t> col( sz );
+	for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
+	{
+		Studio_Land( *this, edge, x, y, &col[0] );
+		for( int z = 0; z < sz; z++ ) cells[Index( x, y, z )] = col[z];
+	}
+	return true;
+}
+
+void CStudioMap::Trim( void )
+{
+	if( !endless ) return;
+	const int least = 64;
+	const std::vector<studioCell_t> edge = Studio_EdgeColumn( *this );
+	std::vector<studioCell_t> col( sz );
+	int lo[2] = { 0, 0 }, hi[2] = { sx, sy };
+	for( int side = 0; side < 4; side++ )
+	{
+		const int a = side / 2;
+		for( int strips = 0; ; strips++ )
+		{
+			// one unchanged strip is kept around what was built
+			int l[2] = { 0, 0 }, h[2] = { sx, sy };
+			if( side & 1 ) { h[a] = hi[a] - strips * STU_GROW; l[a] = h[a] - STU_GROW; }
+			else { l[a] = lo[a] + strips * STU_GROW; h[a] = l[a] + STU_GROW; }
+			bool same = l[a] >= lo[a] && h[a] <= hi[a];
+			for( int y = l[1]; y < h[1] && same; y++ ) for( int x = l[0]; x < h[0] && same; x++ )
+			{
+				Studio_Land( *this, edge, x, y, &col[0] );
+				for( int z = 0; z < sz && same; z++ ) same = cells[Index( x, y, z )] == col[z];
+			}
+			if( same ) continue;
+			int off = std::max( strips - 1, 0 ) * STU_GROW;
+			while( off > 0 && hi[a] - lo[a] - off < least ) off -= STU_GROW;
+			if( side & 1 ) hi[a] -= off; else lo[a] += off;
+			break;
+		}
+	}
+	int top = 0;
+	for( int z = sz - 1; z >= 0 && !top; z-- )
+		for( int i = Index( 0, 0, z ); i < Index( 0, 0, z ) + sx * sy; i++ ) if( cells[i] ) { top = z + 1; break; }
+	const int nz = Clamp(( top + 7 + 7 ) & ~7, std::min( sz, STU_HEIGHT ), sz ), nx = hi[0] - lo[0], ny = hi[1] - lo[1];
+	if( nx == sx && ny == sy && nz == sz ) return;
+	std::vector<studioCell_t> c;
+	c.reserve( (size_t)nx * ny * nz );
+	for( int z = 0; z < nz; z++ ) for( int y = lo[1]; y < hi[1]; y++ )
+		c.insert( c.end(), cells.begin() + Index( lo[0], y, z ), cells.begin() + Index( lo[0], y, z ) + nx );
+	cells.swap( c );
+	sx = nx; sy = ny; sz = nz;
+	grown[0] -= lo[0]; grown[1] -= lo[1];
+}
+
+void CStudioMap::Create( int size, int groundType, int skyType, int blockUnit )
+{
+	endless = size <= 0; // starts with a middle-sized map
+	if( endless ) size = 64;
+	ground = Clamp( groundType, 0, STU_GROUND_COUNT - 1 );
+	grown[0] = grown[1] = 0;
 	unit = blockUnit == STU_LARGE ? STU_LARGE : STU_SMALL;
 	if( ground == STU_GROUND_FORT && size < 48 ) size = 48;
-	size = Clamp( size & ~1, 16, STU_MAXXY );
+	size = Clamp( size & ~1, 16, MaxSize( ));
 	sx = sy = size;
 	sz = STU_HEIGHT;
 	sky = Clamp( skyType, 0, STU_SKY_COUNT - 1 );
@@ -1253,7 +1399,7 @@ void CStudioMap::Create( int size, int ground, int skyType, int blockUnit )
 	else if( ground == STU_GROUND_HILLS )
 	{
 		for( int y = 0; y < sy; y++ ) for( int x = 0; x < sx; x++ )
-			h[y * sx + x] = 4 + (int)floorf( 1.7f * sinf( x * 0.31f ) + 1.7f * cosf( y * 0.27f ) + 1.1f * sinf(( x + y ) * 0.13f ));
+			h[y * sx + x] = Studio_HillHeight( x, y );
 		Studio_Hills( *this, h, STU_GRASS, STU_DIRT );
 		for( int i = 0; i < size * size / 260; i++ )
 		{
@@ -1343,8 +1489,9 @@ void CStudioMap::Create( int size, int ground, int skyType, int blockUnit )
 // version 1: blocks of 40 units, no shapes; version 2: the block size is in the high byte of the sky;
 // version 3: length and name of the sky box before the cells
 // version 4: like 3 (the name can be empty), then the divided blocks: number, 8 parts each; cells have two bytes
+// version 5: like 4, for endless maps: kind of the new land and the blocks added so far (2 x 4 bytes) after the name
 // ---------------------------------------------------------------------------
-#define STU_FILE_VERSION 4
+#define STU_FILE_VERSION 5
 
 static void PutLE( bytes_t &b, uint32_t v, int n ) { for( int i = 0; i < n; i++ ) b.push_back( (uint8_t)( v >> ( i * 8 ))); }
 static uint32_t GetLE( const uint8_t *p, int n ) { uint32_t v = 0; for( int i = 0; i < n; i++ ) v |= (uint32_t)p[i] << ( i * 8 ); return v; }
@@ -1361,10 +1508,10 @@ void CStudioMap::Save( bytes_t &out ) const
 		more |= b > STU_REED && b < STU_SHAPE_FIRST; // not known in older versions
 		if( Studio_IsMini( b ) && mini.insert( std::make_pair( b, STU_MINI_FIRST + (int)list.size( ))).second ) list.push_back( b );
 	}
-	more |= !list.empty();
+	more |= !list.empty() || endless;
 	out.clear();
 	out.push_back( 'X' ); out.push_back( 'S' ); out.push_back( 'T' ); out.push_back( 'U' );
-	PutLE( out, more ? 4 : ( skyName.empty() ? 2 : 3 ), 4 ); // a map without the new part can still be opened by older versions
+	PutLE( out, endless ? 5 : more ? 4 : ( skyName.empty() ? 2 : 3 ), 4 ); // a map without the new part can still be opened by older versions
 	PutLE( out, sx, 2 ); PutLE( out, sy, 2 ); PutLE( out, sz, 2 ); PutLE( out, sky | unit << 8, 2 );
 	PutLE( out, NumBlocks(), 4 );
 	std::string t = title.substr( 0, 63 );
@@ -1375,6 +1522,11 @@ void CStudioMap::Save( bytes_t &out ) const
 		const std::string s = skyName.substr( 0, 31 );
 		out.push_back( (uint8_t)s.size( ));
 		out.insert( out.end(), s.begin(), s.end( ));
+	}
+	if( endless )
+	{
+		PutLE( out, ground, 1 );
+		PutLE( out, grown[0], 4 ); PutLE( out, grown[1], 4 );
 	}
 	if( more )
 	{
@@ -1415,7 +1567,7 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 	int blocks, size;
 	if( !PeekHeader( d, len, t, blocks, size )) return false;
 	int x = GetLE( d + 8, 2 ), y = GetLE( d + 10, 2 ), z = GetLE( d + 12, 2 );
-	if( x < 4 || y < 4 || z < 4 || x > STU_MAXXY || y > STU_MAXXY || z > 64 || ( x & 1 ) || ( y & 1 )) return false;
+	if( x < 4 || y < 4 || z < 4 || x > STU_MAXXY || y > STU_MAXXY || z > STU_MAXZ || ( x & 1 ) || ( y & 1 )) return false;
 	int at = 24 + (int)t.size();
 	std::string box;
 	if( GetLE( d + 4, 4 ) >= 3 )
@@ -1426,6 +1578,16 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 		// a file name, also written into the level
 		for( size_t i = 0; i < box.size(); i++ )
 			if( (uint8_t)box[i] <= 32 || strchr( "\"\\/:;*?", box[i] )) { box.clear(); break; }
+	}
+	int land = STU_GROUND_EDGE, added[2] = { 0, 0 };
+	const bool grows = GetLE( d + 4, 4 ) >= 5;
+	if( grows )
+	{
+		if( at + 9 > len ) return false;
+		if( d[at] < STU_GROUND_COUNT ) land = d[at];
+		// a damaged file must not lead to huge numbers
+		for( int i = 0; i < 2; i++ ) added[i] = Clamp( (int)GetLE( d + at + 1 + i * 4, 4 ), -100000, 100000 );
+		at += 9;
 	}
 	const int wide = GetLE( d + 4, 4 ) >= 4 ? 2 : 1; // bytes of a cell
 	std::vector<int> mini;
@@ -1448,6 +1610,7 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 		c.insert( c.end(), d[i], (studioCell_t)b );
 	}
 	if( c.size() != (size_t)( x * y * z )) return false; // cut file
+	endless = grows; ground = land; grown[0] = added[0]; grown[1] = added[1];
 	title = t; skyName = box; sx = x; sy = y; sz = z;
 	sky = Clamp( (int)d[14], 0, STU_SKY_COUNT - 1 );
 	unit = GetLE( d + 4, 4 ) == 1 || d[15] == STU_LARGE ? STU_LARGE : STU_SMALL;
@@ -3469,7 +3632,13 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 
 	std::string text = "{\n";
 	Studio_AddKey( text, "classname", "worldspawn" );
-	Studio_AddKey( text, "MaxRange", "8192" );
+	{
+		// how far the engine draws: at least from one corner to the other
+		const float x = (float)m.sx * m.unit, y = (float)m.sy * m.unit, z = (float)m.sz * m.unit;
+		char range[16];
+		snprintf( range, sizeof( range ), "%d", std::max( 8192, ( (int)sqrtf( x * x + y * y + z * z ) / 1024 + 1 ) * 1024 ));
+		Studio_AddKey( text, "MaxRange", range );
+	}
 	Studio_AddKey( text, "skyname", skyName && skyName[0] ? skyName : "desert" );
 	Studio_AddKey( text, "wad", "" );
 	Studio_AddKey( text, "studio_version", STU_COMPILER_VERSION );
@@ -3704,14 +3873,14 @@ bool CStudioMap::Compile( bytes_t &bsp, const char *skyName, studioCompileInfo_t
 	return ok;
 }
 
-bool CStudioMap::CompileShell( bytes_t &bsp, int x, int y, int z, const char *skyName )
+bool CStudioMap::CompileShell( bytes_t &bsp, const char *skyName )
 {
 	CStudioMap m;
 	studioCompileInfo_t tmp;
 	memset( &tmp, 0, sizeof( tmp ));
-	m.sx = x; m.sy = y; m.sz = z;
-	m.unit = STU_LARGE;
-	m.cells.assign( x * y * z, STU_AIR );
+	m.sx = m.sy = STU_MAXXY / 4; m.sz = STU_MAXZ / 4; // four times as large blocks: much faster
+	m.unit = STU_LARGE * 4;
+	m.cells.assign( m.sx * m.sy * m.sz, STU_AIR );
 	return Studio_WriteBSP( m, bsp, skyName, true, false, tmp );
 }
 
@@ -3738,8 +3907,10 @@ public:
 	struct node_t { float p[3]; int cell, flags; float radius, yaw[2]; std::vector<link_t> links; }; // p: feet
 	std::vector<node_t> nodes;
 
-	explicit CStudioWalk( const CStudioMap &map ) : m( map ), q( map.unit / 4 ), nx( map.sx * 4 ), ny( map.sy * 4 ) {}
+	explicit CStudioWalk( const CStudioMap &map ) : full( false ), m( map ), q( map.unit / 4 ), nx( map.sx * 4 ), ny( map.sy * 4 ), reach( 0 ) {}
 	bool Make( void );
+	bool MakeNear( int blocks );            // only the land around the way between the starts and bomb places
+	bool full;                              // more points were needed than there can be
 	void Floors( std::vector<float> &out ); // highest floor a player gets to in every column, -1 = none
 
 private:
@@ -3752,6 +3923,9 @@ private:
 	std::vector<cell_t> cells;    // places to stand: feet in the middle of a block column
 	std::vector<std::vector<int> > column;
 	std::vector<std::vector<int> > grid; // nodes, by column
+	int reach;                           // blocks, 0 = the whole map
+	std::vector<std::array<int, 2> > marks;
+	bool Far( int x, int y ) const;
 
 	void Columns( void );
 	bool Stand( float x, float y, float half, float z, float &floor, float &ceil ) const;
@@ -3770,6 +3944,44 @@ private:
 	void Thin( void );
 	float Dist( const float a[3], const float b[3] ) const { return sqrtf(( a[0] - b[0] ) * ( a[0] - b[0] ) + ( a[1] - b[1] ) * ( a[1] - b[1] )); }
 };
+
+bool CStudioWalk::MakeNear( int blocks )
+{
+	first.clear(); gaps.clear(); cells.clear(); column.clear(); grid.clear(); nodes.clear(); marks.clear();
+	full = false;
+	reach = blocks;
+	bool start[2] = { false, false };
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int b = m.Get( x, y, z );
+		if( b < STU_DEV_CT || b > STU_DEV_BOMBB ) continue;
+		if( b == STU_DEV_CT || b == STU_DEV_T ) start[b == STU_DEV_T] = true;
+		const std::array<int, 2> p = { { x, y } };
+		marks.push_back( p );
+	}
+	for( int t = 0; t < 2; t++ )
+	{
+		std::vector<std::array<int, 3> > spot;
+		if( start[t] || !Studio_AutoSpawn( m, t == 1, spot )) continue;
+		const std::array<int, 2> p = { { spot[0][0], spot[0][1] } };
+		marks.push_back( p );
+	}
+	return Make();
+}
+
+// away from all lines between the marks
+bool CStudioWalk::Far( int x, int y ) const
+{
+	if( !reach ) return false;
+	for( size_t i = 0; i < marks.size(); i++ ) for( size_t k = i; k < marks.size(); k++ )
+	{
+		const float dx = (float)( marks[k][0] - marks[i][0] ), dy = (float)( marks[k][1] - marks[i][1] );
+		const float px = (float)( x - marks[i][0] ), py = (float)( y - marks[i][1] ), l = dx * dx + dy * dy;
+		const float t = l > 0 ? Clamp(( px * dx + py * dy ) / l, 0.0f, 1.0f ) : 0.0f;
+		if( hypotf( px - dx * t, py - dy * t ) <= reach ) return false;
+	}
+	return true;
+}
 
 void CStudioWalk::Columns( void )
 {
@@ -3862,6 +4074,7 @@ void CStudioWalk::Cells( void )
 	column.resize( m.sx * m.sy ); grid.resize( m.sx * m.sy );
 	for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
+		if( Far( x, y )) continue;
 		const float cx = ( x + 0.5f ) * m.unit, cy = ( y + 0.5f ) * m.unit;
 		float last = -100;
 		for( int z = 0; z < m.sz; z++ )
@@ -4184,6 +4397,8 @@ bool CStudioWalk::Make( void )
 		}
 		if( !covered ) AddNode( order[i].second, 0 );
 	}
+	full = nodes.size() >= WALK_MAX;
+	if( full ) return false;
 	for( size_t i = 0; i < nodes.size(); i++ ) LinkNear( (int)i, 200 );
 
 	// ---- the points must join the same places as walking does ----
@@ -4215,6 +4430,8 @@ bool CStudioWalk::Make( void )
 		}
 		if( !added ) break;
 	}
+	full = nodes.size() >= WALK_MAX;
+	if( full ) return false;
 	Thin();
 
 	// ---- jumps, falls, ladders ----
@@ -4541,7 +4758,10 @@ void CStudioMap::RadarMap( bytes_t &out, std::string &text, const char *image ) 
 bool CStudioMap::BotGraph( bytes_t &out ) const
 {
 	CStudioWalk w( *this );
-	if( !w.Make( )) return false;
+	bool ok = w.Make();
+	// a very large map: leave out the land far away from where the teams play
+	for( int reach = 80; !ok && w.full && reach >= 10; reach = reach * 2 / 3 ) ok = w.MakeNear( reach );
+	if( !ok ) return false;
 	int off[3];
 	OriginOffset( off );
 

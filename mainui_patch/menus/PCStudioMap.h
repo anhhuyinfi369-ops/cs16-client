@@ -23,8 +23,10 @@ the Free Software Foundation, either version 3 of the License, or
 #define STU_LARGE  40   // the size of the first version: 1.8 blocks high, doors need 2 blocks
 #define STU_TEX    32   // size of the built-in textures; own ones: 32, 64 or 128
 #define STU_WATERTEX 64  // the water picture covers 64 units
-#define STU_MAXXY  192  // largest map file (the menu makes maps up to 64)
+#define STU_MAXXY  256  // largest map: the world of the engine is 8192 units wide, see CStudioMap::MaxSize
+#define STU_MAXZ   64
 #define STU_HEIGHT 24
+#define STU_GROW   16   // blocks added to a side of an endless map at a time (same as the chunks of the build screen)
 #define STU_COMPILER_VERSION "4" // written in the .bsp: another number = maps are compiled again
 
 // blocks (values stored in the map file: never renumber)
@@ -79,7 +81,7 @@ enum
 };
 
 enum { STU_SKY_DAY = 0, STU_SKY_DUSK, STU_SKY_NIGHT, STU_SKY_COUNT };
-enum { STU_GROUND_GRASS = 0, STU_GROUND_DESERT, STU_GROUND_HILLS, STU_GROUND_ISLAND, STU_GROUND_FORT, STU_GROUND_COUNT };
+enum { STU_GROUND_GRASS = 0, STU_GROUND_DESERT, STU_GROUND_HILLS, STU_GROUND_ISLAND, STU_GROUND_FORT, STU_GROUND_COUNT, STU_GROUND_EDGE = 255 }; // edge: new land looks like the edge of the map
 
 inline bool Studio_IsDevice( int b ) { return b >= STU_DEV_CT && b <= STU_LASTDEV; }
 inline bool Studio_IsSolid( int b ) { return b > STU_AIR && b <= STU_LASTBLOCK && b != STU_WATER && b != STU_GLASS; }
@@ -154,7 +156,7 @@ struct studioCompileInfo_t
 class CStudioMap
 {
 public:
-	CStudioMap() : sx( 0 ), sy( 0 ), sz( 0 ), sky( 0 ), unit( STU_SMALL ) {}
+	CStudioMap() : sx( 0 ), sy( 0 ), sz( 0 ), sky( 0 ), unit( STU_SMALL ), endless( false ), ground( STU_GROUND_EDGE ) { grown[0] = grown[1] = 0; }
 
 	std::string title;   // name shown to the player (UTF-8)
 	int sx, sy, sz;
@@ -162,6 +164,16 @@ public:
 	std::string skyName; // sky box chosen by the player, "" = one that fits the light
 	int unit;            // STU_SMALL or STU_LARGE
 	std::vector<studioCell_t> cells;
+
+	// endless map: the build screen adds land when the player comes near a side, until MaxSize
+	bool endless;
+	int ground;          // what the new land looks like: STU_GROUND_*
+	int grown[2];        // blocks added so far on the low side of x and y
+	int MaxSize( void ) const { return MaxSize( unit ); }
+	static int MaxSize( int unit ) { return 8192 / unit < STU_MAXXY ? 8192 / unit & ~1 : STU_MAXXY; }
+	enum { GROW_X0 = 0, GROW_X1, GROW_Y0, GROW_Y1, GROW_UP };
+	bool Grow( int side ); // false = as big as it can be
+	void Trim( void );     // takes away added land that nobody changed
 
 	bool Inside( int x, int y, int z ) const { return x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz; }
 	int Index( int x, int y, int z ) const { return ( z * sy + y ) * sx + x; }
@@ -196,8 +208,8 @@ public:
 	bool BotGraph( std::vector<uint8_t> &graph ) const; // walking points for YaPB
 	// picture for the radar (8 bit BMP) and its text file; image: path of the picture written in the text
 	void RadarMap( std::vector<uint8_t> &bmp, std::string &text, const char *image ) const;
-	// empty sky box, big enough for both block sizes: the level that runs while the map is being built
-	static bool CompileShell( std::vector<uint8_t> &bsp, int sx, int sy, int sz, const char *skyName );
+	// empty sky box, big enough for every map: the level that runs while the map is being built
+	static bool CompileShell( std::vector<uint8_t> &bsp, const char *skyName );
 };
 
 // picture of one block (isometric), RGBA
