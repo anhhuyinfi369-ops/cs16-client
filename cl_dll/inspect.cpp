@@ -32,6 +32,7 @@ static struct
 	bool seen;             // the engine has started our animation
 	bool again;            // started a second time after an idle animation of the server
 	struct model_s *model; // view model it was started for
+	studiohdr_t *hdr;      // the same as it is drawn (another knife skin = another one)
 	int seq;
 	int back;              // animation to go back to at the end
 	float start, length;
@@ -202,6 +203,7 @@ static void Cmd_Inspect( void )
 	s_insp.seen = false;
 	s_insp.again = false;
 	s_insp.model = view->model;
+	s_insp.hdr = hdr;
 	s_insp.seq = seq;
 	s_insp.start = now;
 	s_insp.length = SeqLength( Seq( hdr, seq ));
@@ -242,6 +244,14 @@ void Inspect_Frame( void )
 	if( !view || view->model != s_insp.model || t < 0.0f )
 	{
 		s_insp.active = false;
+		return;
+	}
+
+	// another knife skin was chosen meanwhile
+	if( StudioViewModelHeader() != s_insp.hdr )
+	{
+		s_insp.active = false;
+		Play( 0 );
 		return;
 	}
 

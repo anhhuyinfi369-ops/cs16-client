@@ -38,6 +38,8 @@
 #include "cl_util.h"
 #include "inspect.h"
 
+void StudioKnifePreview( void ); // StudioModelRenderer.cpp
+
 cl_enginefunc_t		gEngfuncs  = { };
 render_api_t		gRenderAPI = { };
 mobile_engfuncs_t	gMobileAPI = { };
@@ -368,6 +370,7 @@ void DLLEXPORT HUD_Frame( double time )
 
 	GetClientVoice()->Frame( time );
 	Inspect_Frame(); // [inspect]
+	StudioKnifePreview(); // [inventory]
 }
 
 

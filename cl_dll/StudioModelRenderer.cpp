@@ -93,7 +93,7 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 // Pictures are loaded once and shared by every model that uses them.
 // State kept in the unused end of the texture name:
 //   name[56..59] engine texture of the placeholder, name[60] 1 = the model has a real picture
-//   of its own, name[61] 'E' = external texture,
+//   of its own, name[61] 'E' = external texture, 'M' / 'F' = male / female hand,
 //   name[62] generation it was set up for, name[63] EXTTEX_MARK once checked.
 #define EXTTEX_DIR      "models/texture/"
 #define EXTTEX_MARK     0x7F
@@ -104,6 +104,10 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 #define EXTTEX_OFS_MARK 63
 
 static cvar_t *s_pCvarExtTextures = NULL;
+static cvar_t *s_pCvarKnifeSkin = NULL;    // models/knife/v_knife_<n>.mdl
+static cvar_t *s_pCvarKnifePreview = NULL;
+static model_t *StudioKnifeSkin( void );
+static int s_iKnifeSkin = 0;        // skin that was looked for last
 static unsigned char s_extGen = 1; // bumped when a shared picture was freed
 
 // shared pictures we loaded; checked on every map because the engine frees a model's
@@ -112,6 +116,23 @@ struct extLoaded_t { char name[128]; int texnum; };
 #define EXTTEX_MAX_LOADED 512
 static extLoaded_t s_extLoaded[EXTTEX_MAX_LOADED];
 static int s_numExtLoaded = 0;
+
+// Files that do not exist. The engine reads the folders of the game again for every missing
+// file, which is slow on a phone, so each one is asked for only once per map.
+#define EXTTEX_MAX_MISSING 4096
+static unsigned int s_extMissing[EXTTEX_MAX_MISSING][2];
+static int s_numExtMissing = 0;
+
+static void ExtTex_Hash( const char *path, unsigned int h[2] )
+{
+	h[0] = 2166136261u;
+	h[1] = 5381u;
+	for( ; *path; path++ )
+	{
+		h[0] = ( h[0] ^ (unsigned char)*path ) * 16777619u;
+		h[1] = h[1] * 33u + (unsigned char)*path;
+	}
+}
 
 static int ExtTex_LoadFile( const char *path )
 {
@@ -122,10 +143,24 @@ static int ExtTex_LoadFile( const char *path )
 	if( texnum )
 		return texnum;
 
+	unsigned int hash[2];
+	ExtTex_Hash( path, hash );
+	for( int i = 0; i < s_numExtMissing; i++ )
+		if( s_extMissing[i][0] == hash[0] && s_extMissing[i][1] == hash[1] )
+			return 0;
+
 	int len = 0;
 	byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
 	if( !buf )
+	{
+		if( s_numExtMissing < EXTTEX_MAX_MISSING )
+		{
+			s_extMissing[s_numExtMissing][0] = hash[0];
+			s_extMissing[s_numExtMissing][1] = hash[1];
+			s_numExtMissing++;
+		}
 		return 0;
+	}
 
 	texnum = len > 0 ? gRenderAPI.GL_LoadTexture( name, buf, len, 0 ) : 0;
 	gEngfuncs.COM_FreeFile( buf );
@@ -177,6 +212,7 @@ static int ExtTex_Find( const char *mdlbase, const char *file )
 
 static cvar_t *s_pCvarGlove[2] = { NULL, NULL }; // male, female
 static int s_iGlove[2] = { 0, 0 };
+static unsigned char s_gloveGen[2] = { 1, 1 }; // generation of the hand textures alone
 
 // 0 = male hand, 1 = female hand, -1 = something else.
 // "hand_M_S" is the name used by models that carry their hand picture inside.
@@ -204,11 +240,12 @@ static int ExtTex_FindGlove( int kind )
 
 static void ExtTex_NewGeneration( void )
 {
-	s_extGen++;
-	if( s_extGen == 0 ) s_extGen = 1;
+	if( ++s_extGen == 0 ) s_extGen = 1;
+	for( int i = 0; i < 2; i++ )
+		if( ++s_gloveGen[i] == 0 ) s_gloveGen[i] = 1;
 }
 
-// another glove was chosen: all hand textures are set up again
+// another glove was chosen: the textures of this hand are set up again, nothing else
 static void ExtTex_CheckGloves( void )
 {
 	for( int i = 0; i < 2; i++ )
@@ -217,7 +254,7 @@ static void ExtTex_CheckGloves( void )
 		if( n != s_iGlove[i] )
 		{
 			s_iGlove[i] = n;
-			ExtTex_NewGeneration();
+			if( ++s_gloveGen[i] == 0 ) s_gloveGen[i] = 1;
 		}
 	}
 }
@@ -226,7 +263,11 @@ static inline bool ExtTex_NeedsWork( const mstudiotexture_t *t )
 {
 	if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK )
 		return strlen( t->name ) < EXTTEX_OFS_ORIG; // long names are never handled
-	return t->name[EXTTEX_OFS_KIND] == 'E' && (unsigned char)t->name[EXTTEX_OFS_GEN] != s_extGen;
+	const char kind = t->name[EXTTEX_OFS_KIND];
+	const unsigned char gen = (unsigned char)t->name[EXTTEX_OFS_GEN];
+	if( kind == 'M' ) return gen != s_gloveGen[0];
+	if( kind == 'F' ) return gen != s_gloveGen[1];
+	return kind == 'E' && gen != s_extGen;
 }
 
 void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
@@ -285,7 +326,8 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 			}
 			memcpy( t->name + EXTTEX_OFS_ORIG, &t->index, sizeof( int ));
 			t->name[EXTTEX_OFS_OWN] = own ? 1 : 0;
-			t->name[EXTTEX_OFS_KIND] = 'E';
+			const int hand = ExtTex_GloveKind( plain );
+			t->name[EXTTEX_OFS_KIND] = hand < 0 ? 'E' : ( hand ? 'F' : 'M' );
 		}
 
 		char base[64];
@@ -357,7 +399,7 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 				t->index = orig;
 		}
 
-		t->name[EXTTEX_OFS_GEN] = (char)s_extGen;
+		t->name[EXTTEX_OFS_GEN] = (char)( gloveKind >= 0 ? s_gloveGen[gloveKind] : s_extGen );
 		t->name[EXTTEX_OFS_MARK] = (char)EXTTEX_MARK;
 	}
 }
@@ -368,6 +410,8 @@ void StudioPreloadExternalTextures( void )
 {
 	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
 		return;
+
+	s_numExtMissing = 0; // new files may be there now
 
 	// a shared picture freed together with an unloaded model: set everything up again
 	bool lost = false;
@@ -394,6 +438,12 @@ void StudioPreloadExternalTextures( void )
 		StudioCheckExternalTextures( mod, hdr );
 		models++;
 	}
+
+	// the chosen knife skin is loaded now, not when the knife is taken out
+	s_iKnifeSkin = 0;
+	model_t *knife = StudioKnifeSkin();
+	if( knife )
+		StudioCheckExternalTextures( knife, (studiohdr_t *)IEngineStudio.Mod_Extradata( knife ));
 
 	// hands of cl_viewhand as well
 	model_t *hand = g_StudioRenderer.StudioGetViewHandModel();
@@ -785,7 +835,7 @@ static void Cmd_HandTexInfo( void )
 		strncpy( base, ptex[i].name, EXTTEX_OFS_ORIG );
 		base[EXTTEX_OFS_ORIG] = 0;
 		gEngfuncs.Con_Printf( "  %-36s %dx%d  %s%s\n", base, ptex[i].width, ptex[i].height,
-			ptex[i].name[EXTTEX_OFS_KIND] == 'E' ? "external" : "in mdl",
+			ptex[i].name[EXTTEX_OFS_KIND] != 0 ? "external" : "in mdl",
 			VH_TexIsHand( mdlbase, base ) ? "  [hide]" : "" );
 	}
 	gEngfuncs.Con_Printf( "[hide] = hidden while cl_viewhand hands are drawn (cl_viewhand_hidetex, " VH_HIDETEX_FILE ")\n" );
@@ -802,6 +852,8 @@ void CStudioModelRenderer::Init(void)
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
 	s_pCvarGlove[0] = CVAR_CREATE("cl_glove_male", "0", FCVAR_ARCHIVE );   // models/texture/hands/#M_S_<n>, 0 = usual hands
 	s_pCvarGlove[1] = CVAR_CREATE("cl_glove_female", "0", FCVAR_ARCHIVE ); // models/texture/hands/#F_S_<n>
+	s_pCvarKnifeSkin = CVAR_CREATE("cl_knife_skin", "0", FCVAR_ARCHIVE );  // models/knife/v_knife_<n>.mdl, 0 = usual knife
+	s_pCvarKnifePreview = CVAR_CREATE("_cl_knife_preview", "0", 0 );      // set by the menu
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
 	s_pCvarViewHandHide = CVAR_CREATE("cl_viewhand_hide", "1", FCVAR_ARCHIVE ); // hide the weapon's own hands under cl_viewhand hands
 	s_pCvarViewHandHideTex = CVAR_CREATE("cl_viewhand_hidetex", "hand;arm;glove;finger;sleeve;view_skin", FCVAR_ARCHIVE ); // words of hand texture names
@@ -1950,10 +2002,67 @@ void CStudioModelRenderer::StudioDrawViewHands(float *lightdir)
 	IEngineStudio.SetRenderModel( pWeaponModel );
 }
 
+// ---- knife skins ----
+// cl_knife_skin N: male and female characters hold models/knife/v_knife_N.mdl.
+// 0 = the usual knife (v_knife.mdl, female characters v_knife_w.mdl).
+static bool s_bKnifeSkinOk = false; // its file is there
+
+static model_t *StudioKnifeSkin( void )
+{
+	const int n = s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
+	if( n <= 0 )
+		return NULL;
+
+	char path[64];
+	snprintf( path, sizeof( path ), "models/knife/v_knife_%d.mdl", n );
+
+	if( n != s_iKnifeSkin )
+	{
+		s_iKnifeSkin = n;
+		byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+		s_bKnifeSkinOk = file != NULL;
+		if( file )
+			gEngfuncs.COM_FreeFile( file );
+		else
+			gEngfuncs.Con_Printf( "knife skin: %s not found, using the usual knife\n", path );
+	}
+	if( !s_bKnifeSkinOk )
+		return NULL;
+
+	// only a lookup after the first time
+	model_t *mod = IEngineStudio.Mod_ForName( path, 0 );
+	return mod && mod->type == mod_studio ? mod : NULL;
+}
+
+// The engine draws the knife preview of the menu by itself. The menu changes _cl_knife_preview
+// in every frame in which it shows the preview: get the hand textures of that model ready.
+void StudioKnifePreview( void )
+{
+	static float s_flLast = 0.0f;
+	if( !s_pCvarKnifePreview || s_pCvarKnifePreview->value == s_flLast )
+		return;
+	s_flLast = s_pCvarKnifePreview->value;
+
+	model_t *mod = StudioKnifeSkin();
+	if( !mod )
+		mod = IEngineStudio.Mod_ForName( "models/v_knife.mdl", 0 );
+	if( mod && mod->type == mod_studio )
+		StudioCheckExternalTextures( mod, (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ));
+}
+
 // models/v_knife.mdl -> models/v_knife_w.mdl when we look through the eyes of a female
 // character (model *_w). The male model is kept if v_knife_w.mdl is missing.
 static model_t *StudioFemaleViewModel( model_t *mod )
 {
+	// a knife skin chosen in the menu "Inventory" goes before both of them
+	const size_t nameLen = strlen( mod->name );
+	if( nameLen >= 11 && !stricmp( mod->name + nameLen - 11, "v_knife.mdl" ))
+	{
+		model_t *skin = StudioKnifeSkin();
+		if( skin )
+			return skin;
+	}
+
 	static int s_iKnifeWExists = -1; // -1 not checked yet, 0 missing, 1 found
 
 	const char *name = mod->name;
