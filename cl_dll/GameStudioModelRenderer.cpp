@@ -863,6 +863,8 @@ int CGameStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplaye
 	return iret;
 }
 
+model_t *StudioPlayerWeaponModel( entity_state_t *pplayer ); // StudioModelRenderer.cpp, own knife skin
+
 bool WeaponHasAttachments(entity_state_t *pplayer)
 {
 	studiohdr_t *modelheader = NULL;
@@ -871,7 +873,7 @@ bool WeaponHasAttachments(entity_state_t *pplayer)
 	if (!pplayer)
 		return false;
 
-	pweaponmodel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
+	pweaponmodel = StudioPlayerWeaponModel(pplayer);
 	modelheader = (studiohdr_t *)IEngineStudio.Mod_Extradata(pweaponmodel);
 
 	if( !modelheader )
@@ -1064,7 +1066,7 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 			studiohdr_t *saveheader = m_pStudioHeader;
 			cl_entity_t saveent = *m_pCurrentEntity;
 
-			model_t *pweaponmodel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
+			model_t *pweaponmodel = StudioPlayerWeaponModel(pplayer);
 
 			m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(pweaponmodel);
 			if( !m_pStudioHeader )

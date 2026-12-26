@@ -108,6 +108,7 @@ static cvar_t *s_pCvarKnifeSkin = NULL;    // models/knife/v_knife_<n>.mdl
 static cvar_t *s_pCvarKnifePreview = NULL;
 static model_t *StudioKnifeSkin( void );
 static int s_iKnifeSkin = 0;        // skin that was looked for last
+static int s_iKnifeSkinP = 0;       // the same for models/knife/p_knife_<n>.mdl
 static unsigned char s_extGen = 1; // bumped when a shared picture was freed
 
 // shared pictures we loaded; checked on every map because the engine frees a model's
@@ -441,6 +442,7 @@ void StudioPreloadExternalTextures( void )
 
 	// the chosen knife skin is loaded now, not when the knife is taken out
 	s_iKnifeSkin = 0;
+	s_iKnifeSkinP = 0;
 	model_t *knife = StudioKnifeSkin();
 	if( knife )
 		StudioCheckExternalTextures( knife, (studiohdr_t *)IEngineStudio.Mod_Extradata( knife ));
@@ -2050,6 +2052,44 @@ void StudioKnifePreview( void )
 		StudioCheckExternalTextures( mod, (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ));
 }
 
+// The weapon model in the hands of a player (third person). Our own player holds
+// models/knife/p_knife_N.mdl that belongs to the chosen knife skin. The choice is not sent to
+// the server, so other players and bots keep the usual p_knife.mdl. No file = p_knife.mdl.
+static bool s_bKnifeSkinPOk = false; // its file is there
+
+model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
+{
+	model_t *mod = IEngineStudio.GetModelByIndex( pplayer->weaponmodel );
+	const int n = s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
+	if( !mod || n <= 0 )
+		return mod;
+
+	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
+	if( !local || pplayer->number != local->index )
+		return mod;
+
+	const size_t len = strlen( mod->name );
+	if( len < 12 || stricmp( mod->name + len - 12, "/p_knife.mdl" ))
+		return mod;
+
+	char path[64];
+	snprintf( path, sizeof( path ), "models/knife/p_knife_%d.mdl", n );
+
+	if( n != s_iKnifeSkinP )
+	{
+		s_iKnifeSkinP = n;
+		byte *file = (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+		s_bKnifeSkinPOk = file != NULL;
+		if( file )
+			gEngfuncs.COM_FreeFile( file );
+	}
+	if( !s_bKnifeSkinPOk )
+		return mod;
+
+	model_t *skin = IEngineStudio.Mod_ForName( path, 0 );
+	return skin && skin->type == mod_studio ? skin : mod;
+}
+
 // models/v_knife.mdl -> models/v_knife_w.mdl when we look through the eyes of a female
 // character (model *_w). The male model is kept if v_knife_w.mdl is missing.
 static model_t *StudioFemaleViewModel( model_t *mod )
@@ -2539,7 +2579,7 @@ int CStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplayer)
 		if (pplayer->weaponmodel)
 		{
 			cl_entity_t saveent = *m_pCurrentEntity;
-			model_t *pweaponmodel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
+			model_t *pweaponmodel = StudioPlayerWeaponModel(pplayer);
 
 			m_pStudioHeader = (studiohdr_t *)IEngineStudio.Mod_Extradata(pweaponmodel);
 			StudioCheckExternalTextures(pweaponmodel, m_pStudioHeader);
@@ -3004,7 +3044,7 @@ void CStudioModelRenderer::StudioDrawPlanarShadow(entity_state_t *pplayer)
 
 	if (pWeapon->value > 0.0f && pplayer->weaponmodel)
 	{
-		model_t *pWeaponModel = IEngineStudio.GetModelByIndex(pplayer->weaponmodel);
+		model_t *pWeaponModel = StudioPlayerWeaponModel(pplayer);
 		studiohdr_t *whdr = pWeaponModel ? (studiohdr_t *)IEngineStudio.Mod_Extradata(pWeaponModel) : NULL;
 
 		if (whdr && whdr->numbones > 0 && whdr->numbones <= MAXSTUDIOBONES)
