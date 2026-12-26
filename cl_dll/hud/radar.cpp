@@ -33,10 +33,18 @@ version.
 #include "draw_util.h"
 #include "triangleapi.h"
 #include "vgui_parser.h"
+#include "bsp_minimap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <atomic>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 bool CL_IsFreeForAll( void ); // nametags.cpp [gamemodes]: solo modes hide the other players
 #ifndef M_PI
@@ -90,6 +98,7 @@ int CHudRadar::Init()
 	HOOK_COMMAND( gHUD.m_Radar, "hideradar", HideRadar );
 	HOOK_COMMAND( gHUD.m_Radar, "minimap_toggle", ToggleMinimap );
 	HOOK_COMMAND( gHUD.m_Radar, "minimap_shape_toggle", ToggleMinimapShape );
+	HOOK_COMMAND( gHUD.m_Radar, "minimap_rebuild", RebuildMinimap );
 	HOOK_MESSAGE( gHUD.m_Radar, HostageK );
 	HOOK_MESSAGE( gHUD.m_Radar, HostagePos );
 	HOOK_MESSAGE( gHUD.m_Radar, BombDrop );
@@ -101,6 +110,7 @@ int CHudRadar::Init()
 	cl_radartype = CVAR_CREATE( "cl_radartype", "0", FCVAR_ARCHIVE );
 
 	cl_minimap         = CVAR_CREATE( "cl_minimap",         "1",            FCVAR_ARCHIVE );
+	cl_minimap_auto    = CVAR_CREATE( "cl_minimap_auto",    "1",            FCVAR_ARCHIVE );
 	cl_minimap_shape   = CVAR_CREATE( "cl_minimap_shape",   "1",            FCVAR_ARCHIVE );
 	cl_minimap_size    = CVAR_CREATE( "cl_minimap_size",    "0",            FCVAR_ARCHIVE );
 	cl_minimap_range   = CVAR_CREATE( "cl_minimap_range",   "1500",         FCVAR_ARCHIVE );
@@ -361,6 +371,9 @@ void CHudRadar::DrawZAxis( Vector pos, int r, int g, int b, int a )
 
 int CHudRadar::Draw(float flTime)
 {
+	// also while choosing a team or dead: the picture of a new map is ready earlier
+	const bool bMinimap = IsMinimapActive();
+
 	if ( (gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH) ||
 		 gEngfuncs.IsSpectateOnly() ||
 		 !(gHUD.m_iWeaponBits & (1<<(WEAPON_SUIT))) ||
@@ -371,7 +384,7 @@ int CHudRadar::Draw(float flTime)
 	int r, g, b;
 	const int iSavedRadius = iMaxRadius;
 
-	m_bMinimapDraw = IsMinimapActive();
+	m_bMinimapDraw = bMinimap;
 
 	if( m_bMinimapDraw )
 	{
@@ -764,6 +777,8 @@ bool CHudRadar::IsMinimapActive()
 
 	if( strcmp( level, m_szMapLoaded ) != 0 )
 		LoadMinimap( level );
+	else
+		PollAutoMinimap();
 
 	return m_iMapTex != 0; // no image -> original radar is drawn instead
 }
@@ -791,6 +806,8 @@ int CHudRadar::GetMinimapSize()
 
 void CHudRadar::FreeMinimap()
 {
+	StopAutoMinimap();
+
 	if( m_iMapTex )
 	{
 		gRenderAPI.GL_FreeTexture( m_iMapTex );
@@ -812,6 +829,22 @@ void CHudRadar::UserCmd_ToggleMinimapShape()
 
 	gEngfuncs.Cvar_SetValue( "cl_minimap_shape", round ? 1.0f : 0.0f );
 	gEngfuncs.Con_Printf( round ? "Minimap shape: round\n" : "Minimap shape: square\n" );
+}
+
+// "maps/de_dust.bsp" -> "de_dust"
+static void MinimapName( const char *level, char *name, size_t size )
+{
+	const char *start = strrchr( level, '/' );
+	start = start ? start + 1 : level;
+	// maps of the map builder: "maps/studio/x.bsp" -> "studio/x", the menu makes their picture
+	if( !strncmp( level, "maps/studio/", 12 ))
+		start = level + 5;
+	strncpy( name, start, size - 1 );
+	name[size - 1] = 0;
+
+	char *dot = strrchr( name, '.' );
+	if( dot )
+		*dot = 0;
 }
 
 // reads overviews/<name>.txt: ZOOM, ORIGIN, ROTATED and the first layer's IMAGE
@@ -883,6 +916,13 @@ bool CHudRadar::LoadOverviewBMP( const char *path )
 	if( !data )
 		return false;
 
+	const bool ok = UploadOverview( data, len );
+	gEngfuncs.COM_FreeFile( data );
+	return ok;
+}
+
+bool CHudRadar::UploadOverview( const byte *data, int len )
+{
 	bool ok = false;
 	byte *rgba = NULL;
 
@@ -983,9 +1023,192 @@ bool CHudRadar::LoadOverviewBMP( const char *path )
 	while( 0 );
 
 	free( rgba );
-	gEngfuncs.COM_FreeFile( data );
 
 	return ok;
+}
+
+/*
+=====================================================================
+Pictures for maps without an overview (nearly all custom maps)
+Made from the .bsp on another thread, so the game does not stop. The
+result is kept in overviews/<map>.bmp + .txt; the first line of that
+.txt has a checksum of the map, so a new version of the map gets a new
+picture. Files that came with a map are never changed.
+=====================================================================
+*/
+#define AUTO_MINIMAP_MARK "// auto minimap"
+
+struct auto_minimap_t
+{
+	CBspMinimap maker;
+	byte *bsp;
+	int   len;
+	std::thread thread;
+	std::atomic<bool> done;
+	bool  ok;
+	bool  save;
+	char  name[64];
+	auto_minimap_t() : bsp( NULL ), len( 0 ), done( false ), ok( false ), save( false ) { name[0] = 0; }
+};
+
+static auto_minimap_t *s_pAuto;
+
+static void AutoMinimap_Thread( auto_minimap_t *job )
+{
+#ifdef __linux__
+	if( nice( 10 ) == -1 ) {} // only this thread: the game goes first
+#endif
+	try
+	{
+		job->ok = job->maker.Make( job->bsp, job->len );
+	}
+	catch( ... ) // not enough memory
+	{
+		job->ok = false;
+	}
+	job->done = true;
+}
+
+// 0: no such file, 1: the file came with the map, 2: made here, for this version of the map,
+// 3: made here, for another version
+static int AutoMinimap_CheckTxt( const char *name, const char *level )
+{
+	char path[256];
+	snprintf( path, sizeof( path ), "overviews/%s.txt", name );
+
+	char *file = (char *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+	if( !file )
+		return 0;
+
+	int version = 0, result = 1;
+	unsigned sum = 0;
+	if( !strncmp( file, AUTO_MINIMAP_MARK, strlen( AUTO_MINIMAP_MARK )))
+	{
+		result = 3;
+		int len = 0;
+		byte *bsp = (byte *)gEngfuncs.COM_LoadFile( level, 5, &len );
+		if( sscanf( file + strlen( AUTO_MINIMAP_MARK ), "%d %u", &version, &sum ) == 2 && bsp
+			&& version == CBspMinimap::VERSION && sum == CBspMinimap::Checksum( bsp, len ))
+			result = 2;
+		if( bsp )
+			gEngfuncs.COM_FreeFile( bsp );
+	}
+	gEngfuncs.COM_FreeFile( file );
+	return result;
+}
+
+void CHudRadar::StopAutoMinimap()
+{
+	if( !s_pAuto )
+		return;
+
+	s_pAuto->maker.Stop();
+	if( s_pAuto->thread.joinable( ))
+		s_pAuto->thread.join();
+	if( s_pAuto->bsp )
+		gEngfuncs.COM_FreeFile( s_pAuto->bsp );
+	delete s_pAuto;
+	s_pAuto = NULL;
+}
+
+void CHudRadar::StartAutoMinimap( const char *level, const char *name, bool save )
+{
+	StopAutoMinimap();
+
+	auto_minimap_t *job = new auto_minimap_t;
+	job->bsp = (byte *)gEngfuncs.COM_LoadFile( level, 5, &job->len );
+	if( !job->bsp )
+	{
+		delete job;
+		return;
+	}
+	job->save = save;
+	strncpy( job->name, name, sizeof( job->name ) - 1 );
+	job->name[sizeof( job->name ) - 1] = 0;
+	s_pAuto = job;
+
+	try
+	{
+		// files are read here: the file functions of the engine are for the main thread only
+		std::vector<std::string> names;
+		CBspMinimap::ExternalTextures( job->bsp, job->len, names );
+		for( size_t i = 0; i < names.size(); i++ )
+		{
+			int len = 0;
+			byte *tex = (byte *)gEngfuncs.COM_LoadFile( ( names[i] + ".mip" ).c_str(), 5, &len );
+			if( !tex )
+				continue;
+			job->maker.AddTexture( names[i], tex, len );
+			gEngfuncs.COM_FreeFile( tex );
+		}
+		job->thread = std::thread( AutoMinimap_Thread, job );
+	}
+	catch( ... )
+	{
+		StopAutoMinimap();
+		return;
+	}
+	gEngfuncs.Con_Printf( "Minimap: making a picture for %s\n", name );
+}
+
+// takes the picture when the thread is ready
+void CHudRadar::PollAutoMinimap()
+{
+	if( !s_pAuto || !s_pAuto->done )
+		return;
+
+	s_pAuto->thread.join();
+
+	const CBspMinimap &m = s_pAuto->maker;
+	const char *name = s_pAuto->name;
+	if( s_pAuto->ok )
+	{
+		if( m_iMapTex )
+		{
+			gRenderAPI.GL_FreeTexture( m_iMapTex );
+			m_iMapTex = 0;
+		}
+		m_flMapZoom = m.m_flZoom;
+		m_flMapOrigin[0] = m.m_flOrigin[0];
+		m_flMapOrigin[1] = m.m_flOrigin[1];
+		m_bMapRotated = m.m_bRotated;
+		UploadOverview( &m.m_Bmp[0], (int)m.m_Bmp.size( ));
+
+		if( s_pAuto->save )
+		{
+			char file[128], text[512];
+			snprintf( file, sizeof( file ), "overviews/%s.bmp", name );
+			snprintf( text, sizeof( text ), AUTO_MINIMAP_MARK " %d %u\nglobal\n{\n\tZOOM\t%.3f\n\tORIGIN\t%d %d 0\n\tROTATED\t%d\n}\n\nlayer\n{\n\tIMAGE\t\"%s\"\n\tHEIGHT\t0\n}\n",
+				(int)CBspMinimap::VERSION, CBspMinimap::Checksum( s_pAuto->bsp, s_pAuto->len ), m.m_flZoom,
+				(int)m.m_flOrigin[0], (int)m.m_flOrigin[1], m.m_bRotated ? 1 : 0, file );
+			bool ok = gRenderAPI.pfnSaveFile( file, &m.m_Bmp[0], (int)m.m_Bmp.size( )) != 0;
+			if( ok )
+			{
+				snprintf( file, sizeof( file ), "overviews/%s.txt", name );
+				ok = gRenderAPI.pfnSaveFile( file, text, (int)strlen( text )) != 0;
+			}
+			gEngfuncs.Con_Printf( ok ? "Minimap: picture of %s saved\n" : "Minimap: can't save the picture of %s, it is made again next time\n", name );
+		}
+	}
+	else
+		gEngfuncs.Con_Printf( "Minimap: no picture could be made for %s, using the original radar\n", name );
+
+	StopAutoMinimap();
+}
+
+// picture that is made from the .bsp again, e.g. after a missing .wad was added
+void CHudRadar::UserCmd_RebuildMinimap()
+{
+	const char *level = gEngfuncs.pfnGetLevelName();
+	if( !bUseRenderAPI || !level || !level[0] || strcmp( level, m_szMapLoaded ))
+	{
+		gEngfuncs.Con_Printf( "Minimap: turn on cl_minimap and join a game first\n" );
+		return;
+	}
+
+	char name[64];
+	MinimapName( level, name, sizeof( name ));
+	StartAutoMinimap( level, name, AutoMinimap_CheckTxt( name, level ) != 1 );
 }
 
 void CHudRadar::LoadMinimap( const char *level )
@@ -999,28 +1222,19 @@ void CHudRadar::LoadMinimap( const char *level )
 	strncpy( m_szMapLoaded, level, sizeof( m_szMapLoaded ) - 1 );
 	m_szMapLoaded[sizeof( m_szMapLoaded ) - 1] = 0;
 
-	// "maps/de_dust.bsp" -> "de_dust"
-	const char *start = strrchr( level, '/' );
-	start = start ? start + 1 : level;
-	// maps of the map builder: "maps/studio/x.bsp" -> "studio/x", the menu makes their picture
-	if( !strncmp( level, "maps/studio/", 12 ))
-		start = level + 5;
-	strncpy( name, start, sizeof( name ) - 1 );
-	name[sizeof( name ) - 1] = 0;
-
-	char *dot = strrchr( name, '.' );
-	if( dot )
-		*dot = 0;
-
+	MinimapName( level, name, sizeof( name ));
 	snprintf( image, sizeof( image ), "overviews/%s.bmp", name );
 
-	if( !ParseOverviewTxt( name, image, sizeof( image ) ) )
-	{
-		gEngfuncs.Con_Printf( "Minimap: overviews/%s.txt not found, using the original radar\n", name );
+	const int txt = AutoMinimap_CheckTxt( name, level );
+	if( ( txt == 1 || txt == 2 ) && ParseOverviewTxt( name, image, sizeof( image )) && LoadOverviewBMP( image ))
 		return;
-	}
 
-	if( !LoadOverviewBMP( image ) )
+	// "studio/_xay" is the empty level of the map builder
+	if( cl_minimap_auto->value != 0.0f && strncmp( name, "studio/_", 8 ))
+		StartAutoMinimap( level, name, txt != 1 );
+	else if( txt == 0 )
+		gEngfuncs.Con_Printf( "Minimap: overviews/%s.txt not found, using the original radar\n", name );
+	else
 		gEngfuncs.Con_Printf( "Minimap: can't load %s, using the original radar\n", image );
 }
 
