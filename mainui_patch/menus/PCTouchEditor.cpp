@@ -83,6 +83,7 @@ static const taction_t s_actions[] =
 	{ "Duck (tap on / off)", "crouchtoggle", "touch/gfx/duck" },
 	{ "Walk slowly", "+speed", "touch/gfx/walk" },
 	{ "Use / open door", "+use", "touch/gfx/use" },
+	{ "Inspect weapon", "inspect", "touch/gfx/inspect" },
 	{ "Drop weapon", "drop", "touch/gfx/drop" },
 	{ "Buy", "buy", "touch/gfx/buy" },
 	{ "Primary weapon", "slot1", "touch/gfx/w_rifle" },

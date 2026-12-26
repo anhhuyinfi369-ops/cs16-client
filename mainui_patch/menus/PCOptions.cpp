@@ -21,6 +21,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <string.h>
 
 void PC_DrawCrosshairPreview( int x, int y, int w, int h, int background ); // PCCrosshair.cpp
+void UI_Gloves_Menu( void ); // PCGloves.cpp
 void UI_TouchEditor_Menu( void ); // PCTouchEditor.cpp
 void UI_TouchLayouts_Menu( void );
 void UI_ClassicOptions_Menu( void ); // old page (renamed in Configuration.cpp by the patch)
@@ -368,6 +369,9 @@ void CMenuPCOptions::TabMultiplayer( void )
 	Label( 28, 72, "Crosshair appearance" );
 	PC_DrawCrosshairPreview( X( 28 ), Y( 90 ), U( 210 ), U( 150 ), 0 );
 	if( Button( 14, 28, 252, 210, 28, "Customize crosshair..." )) UI_Crosshair_Menu();
+
+	Label( 28, 300, "Gloves" );
+	if( Button( 15, 28, 320, 210, 28, "Change gloves..." )) UI_Gloves_Menu();
 
 	Label( 360, 72, "Game" );
 	CheckCvar( 20, 360, 94, "Auto-switch to new weapon", "_cl_autowepswitch" );
