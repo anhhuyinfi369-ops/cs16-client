@@ -92,11 +92,13 @@ static void Cmd_ViewHandList(void) { g_StudioRenderer.ViewHandList(); }
 //
 // Pictures are loaded once and shared by every model that uses them.
 // State kept in the unused end of the texture name:
-//   name[56..59] engine texture of the placeholder, name[61] 'E' = external texture,
+//   name[56..59] engine texture of the placeholder, name[60] 1 = the model has a real picture
+//   of its own, name[61] 'E' = external texture,
 //   name[62] generation it was set up for, name[63] EXTTEX_MARK once checked.
 #define EXTTEX_DIR      "models/texture/"
 #define EXTTEX_MARK     0x7F
 #define EXTTEX_OFS_ORIG 56
+#define EXTTEX_OFS_OWN  60
 #define EXTTEX_OFS_KIND 61
 #define EXTTEX_OFS_GEN  62
 #define EXTTEX_OFS_MARK 63
@@ -167,10 +169,57 @@ static int ExtTex_Find( const char *mdlbase, const char *file )
 	return ExtTex_LoadAnyExt( p );
 }
 
+// ---- gloves ----
+// cl_glove_male / cl_glove_female N: the hand texture #M_S / #F_S of every view model is
+// taken from models/texture/hands/#M_S_N.bmp / #F_S_N.bmp. 0 = the usual hands.
+// The menu "Gloves" (ui_gloves) sets these two cvars.
+#define EXTTEX_GLOVE_DIR EXTTEX_DIR "hands/"
+
+static cvar_t *s_pCvarGlove[2] = { NULL, NULL }; // male, female
+static int s_iGlove[2] = { 0, 0 };
+
+// 0 = male hand, 1 = female hand, -1 = something else.
+// "hand_M_S" is the name used by models that carry their hand picture inside.
+static int ExtTex_GloveKind( const char *base )
+{
+	if( base[0] == '#' ) base++;
+	else if( !strnicmp( base, "hand_", 5 )) base += 5;
+	if( !stricmp( base, "M_S" )) return 0;
+	if( !stricmp( base, "F_S" )) return 1;
+	return -1;
+}
+
+static int ExtTex_FindGlove( int kind )
+{
+	if( s_iGlove[kind] <= 0 )
+		return 0;
+	char p[128];
+	snprintf( p, sizeof( p ), EXTTEX_GLOVE_DIR "#%s_%d", kind ? "F_S" : "M_S", s_iGlove[kind] );
+	int texnum = ExtTex_LoadAnyExt( p );
+	if( texnum )
+		return texnum;
+	snprintf( p, sizeof( p ), EXTTEX_GLOVE_DIR "%s_%d", kind ? "F_S" : "M_S", s_iGlove[kind] );
+	return ExtTex_LoadAnyExt( p );
+}
+
 static void ExtTex_NewGeneration( void )
 {
 	s_extGen++;
 	if( s_extGen == 0 ) s_extGen = 1;
+}
+
+// another glove was chosen: all hand textures are set up again
+static void ExtTex_CheckGloves( void )
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		const int n = s_pCvarGlove[i] ? (int)s_pCvarGlove[i]->value : 0;
+		if( n != s_iGlove[i] )
+		{
+			s_iGlove[i] = n;
+			ExtTex_NewGeneration();
+		}
+	}
 }
 
 static inline bool ExtTex_NeedsWork( const mstudiotexture_t *t )
@@ -187,6 +236,8 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 
 	if( s_pCvarExtTextures && s_pCvarExtTextures->value == 0.0f )
 		return;
+
+	ExtTex_CheckGloves();
 
 	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex);
 
@@ -219,14 +270,21 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 		if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK )
 		{
 			memset( t->name + EXTTEX_OFS_ORIG, 0, 64 - EXTTEX_OFS_ORIG );
-			// only "#..." names and tiny placeholders; colormaps keep their palette
-			if(( t->name[0] != '#' && t->width * t->height > 64 )
+			char plain[64];
+			strncpy( plain, t->name, sizeof( plain ) - 1 );
+			plain[sizeof( plain ) - 1] = 0;
+			char *ext = strrchr( plain, '.' );
+			if( ext ) *ext = 0;
+			// only "#..." names, tiny placeholders and hands; colormaps keep their palette
+			const bool own = t->name[0] != '#' && t->width * t->height > 64;
+			if(( own && ExtTex_GloveKind( plain ) < 0 )
 				|| !strnicmp( t->name, "DM_Base", 7 ) || !strnicmp( t->name, "remap", 5 ))
 			{
 				t->name[EXTTEX_OFS_MARK] = (char)EXTTEX_MARK;
 				continue;
 			}
 			memcpy( t->name + EXTTEX_OFS_ORIG, &t->index, sizeof( int ));
+			t->name[EXTTEX_OFS_OWN] = own ? 1 : 0;
 			t->name[EXTTEX_OFS_KIND] = 'E';
 		}
 
@@ -254,7 +312,15 @@ void StudioCheckExternalTextures( model_t *mod, studiohdr_t *hdr )
 
 		int texnum = 0;
 
-		const bool hasOwnPicture = base[0] != '#' && t->width * t->height > 64;
+		const bool hasOwnPicture = t->name[EXTTEX_OFS_OWN] != 0;
+		const int gloveKind = ExtTex_GloveKind( base );
+		if( gloveKind >= 0 )
+		{
+			texnum = ExtTex_FindGlove( gloveKind );
+			// the hand meshes are made for 512x512 pictures, a glove may have any size
+			if( texnum && t->width * t->height <= 64 )
+				codedW = codedH = 512;
+		}
 		if( !texnum && !hasOwnPicture )
 			texnum = ExtTex_Find( mdlbase, base );
 		if( !texnum && !hasOwnPicture && shortname != base )
@@ -734,6 +800,8 @@ void CStudioModelRenderer::Init(void)
 
 	m_pCvarViewHand = CVAR_CREATE("cl_viewhand", "0", FCVAR_ARCHIVE );
 	s_pCvarExtTextures = CVAR_CREATE("cl_exttextures", "1", FCVAR_ARCHIVE ); // models/texture/ pictures for models
+	s_pCvarGlove[0] = CVAR_CREATE("cl_glove_male", "0", FCVAR_ARCHIVE );   // models/texture/hands/#M_S_<n>, 0 = usual hands
+	s_pCvarGlove[1] = CVAR_CREATE("cl_glove_female", "0", FCVAR_ARCHIVE ); // models/texture/hands/#F_S_<n>
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
 	s_pCvarViewHandHide = CVAR_CREATE("cl_viewhand_hide", "1", FCVAR_ARCHIVE ); // hide the weapon's own hands under cl_viewhand hands
 	s_pCvarViewHandHideTex = CVAR_CREATE("cl_viewhand_hidetex", "hand;arm;glove;finger;sleeve;view_skin", FCVAR_ARCHIVE ); // words of hand texture names
@@ -1919,6 +1987,15 @@ static model_t *StudioFemaleViewModel( model_t *mod )
 		return mod;
 
 	return knifeW;
+}
+
+// [inspect] the model that is really drawn as the view model
+studiohdr_t *StudioViewModelHeader( void )
+{
+	cl_entity_t *view = gEngfuncs.GetViewModel();
+	if( !view || !view->model || view->model->type != mod_studio )
+		return NULL;
+	return (studiohdr_t *)IEngineStudio.Mod_Extradata( StudioFemaleViewModel( view->model ));
 }
 
 int CStudioModelRenderer::StudioDrawModel(int flags)

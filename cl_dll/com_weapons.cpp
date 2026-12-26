@@ -23,6 +23,7 @@
 #include "const.h"
 #include "entity_state.h"
 #include "r_efx.h"
+#include "inspect.h"
 
 // g_runfuncs is true if this is the first time we've "predicated" a particular movement/firing
 //  command.  If it is 1, then we should play events/sounds etc., otherwise, we just will be
@@ -87,6 +88,10 @@ void HUD_SendWeaponAnim( int iAnim, int iWeaponId, int iBody, int iForce )
 	{
 		g_currentanim = iAnim;
 		g_currentweapon = iWeaponId;
+
+		// [inspect] idle animations wait until the inspect animation is over
+		if( Inspect_KeepOver( iAnim ))
+			return;
 
 		// Tell animation system new info
 		gEngfuncs.pfnWeaponAnim( iAnim, iBody );

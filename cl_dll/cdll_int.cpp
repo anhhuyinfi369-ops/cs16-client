@@ -36,6 +36,7 @@
 #include "environment.h"
 
 #include "cl_util.h"
+#include "inspect.h"
 
 cl_enginefunc_t		gEngfuncs  = { };
 render_api_t		gRenderAPI = { };
@@ -286,6 +287,7 @@ void DLLEXPORT HUD_Init( void )
 		gEngfuncs.Con_Printf( "Warning: Menu initialization failed\n" );
 	}
 	//Scheme_Init();
+	Inspect_Init(); // [inspect] command to look at the weapon (inspect.cpp)
 }
 
 
@@ -365,6 +367,7 @@ void DLLEXPORT HUD_Frame( double time )
 	}
 
 	GetClientVoice()->Frame( time );
+	Inspect_Frame(); // [inspect]
 }
 
 
