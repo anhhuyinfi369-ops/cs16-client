@@ -32,6 +32,7 @@ bool UI_PCConsole_Open( void ); // [cs16-console] PCConsole.cpp
 
 void UI_ClassicMain_Menu( void );   // the original menu (renamed in Main.cpp by the patch)
 void UI_AdvSettings_Menu( void );   // menus/AdvancedSettings.cpp
+void UI_Gloves_Menu( void );        // [cs16-gloves] PCGloves.cpp, the window "Inventory"
 
 #define PCM_MAX_ITEMS 32
 
@@ -283,6 +284,23 @@ void CMenuPCMain::LoadItems( void )
 		}
 	}
 
+	// [cs16-gloves] "Inventory" (gloves, knife) above Options, also with an own GameMenu.res
+	int inv = -1, opt = m_iNumItems;
+	for( int i = 0; i < m_iNumItems; i++ )
+	{
+		if( !stricmp( m_items[i].command, "OpenInventory" )) inv = i;
+		if( !stricmp( m_items[i].command, "OpenOptionsDialog" )) opt = i;
+	}
+	if( inv < 0 && m_iNumItems < PCM_MAX_ITEMS )
+	{
+		for( int i = m_iNumItems; i > opt; i-- )
+			m_items[i] = m_items[i - 1];
+		m_iNumItems++;
+		Q_strncpy( m_items[opt].label, "Inventory", sizeof( m_items[opt].label ));
+		Q_strncpy( m_items[opt].command, "OpenInventory", sizeof( m_items[opt].command ));
+		m_items[opt].flags = 0;
+	}
+
 	// console button at the top, like the old menu (developer mode or ui_pc_console 1)
 	bool hasConsole = false;
 	for( int i = 0; i < m_iNumItems; i++ )
@@ -345,6 +363,7 @@ void CMenuPCMain::Execute( const pcMenuItem_t &it )
 	else if( !stricmp( c, "OpenMultiplayerMenu" )) UI_MultiPlayer_Menu();
 	else if( !stricmp( c, "OpenOptionsDialog" )) UI_Options_Menu();
 	else if( !stricmp( c, "OpenAdvancedSettings" )) UI_AdvSettings_Menu();
+	else if( !stricmp( c, "OpenInventory" )) UI_Gloves_Menu();
 	else if( !stricmp( c, "OpenChangeGameDialog" )) UI_CustomGame_Menu();
 	else if( !stricmp( c, "OpenLoadGameDialog" )) UI_LoadGame_Menu();
 	else if( !stricmp( c, "OpenSaveGameDialog" )) UI_SaveLoad_Menu();

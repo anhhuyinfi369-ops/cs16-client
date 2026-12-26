@@ -1007,10 +1007,16 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Glove", "Găng" },
 	{ "Usual hands", "Tay gốc" },
 	{ "No picture", "Không có ảnh" },
-	{ "The gloves need the new client library.", "Cần thư viện client mới thì găng tay mới đổi được." },
-	{ "No pictures found. Put them into models/texture/hands/ as #M_S_1.bmp, #M_S_2.bmp...", "Chưa có ảnh nào. Hãy chép vào models/texture/hands/ với tên #M_S_1.bmp, #M_S_2.bmp..." },
-	{ "No pictures found. Put them into models/texture/hands/ as #F_S_1.bmp, #F_S_2.bmp...", "Chưa có ảnh nào. Hãy chép vào models/texture/hands/ với tên #F_S_1.bmp, #F_S_2.bmp..." },
 	{ "Inspect weapon", "Xem vũ khí" },
+	{ "Inventory", "Inventory" },
+	{ "Knife skin", "Dao" },
+	{ "Usual knife", "Dao gốc" },
+	{ "This needs the new client library.", "Cần thư viện client mới thì mục này mới dùng được." },
+	{ "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp...", "Danh sách chưa có găng nào. Ảnh đặt ở models/texture/hands/ với tên #M_S_1.bmp, #M_S_2.bmp..." },
+	{ "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp...", "Danh sách chưa có găng nào. Ảnh đặt ở models/texture/hands/ với tên #F_S_1.bmp, #F_S_2.bmp..." },
+	{ "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black", "Chỉ hiện găng có ghi trong hands.txt cùng thư mục, ví dụ: 1 Đỏ đen" },
+	{ "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl...", "Danh sách chưa có dao nào. File dao đặt ở models/knife/ với tên v_knife_1.mdl, v_knife_2.mdl..." },
+	{ "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet", "Chỉ hiện dao có ghi trong knife.txt cùng thư mục, ví dụ: 1 Bayonet" },
 };
 
 // ---------------------------------------------------------------------------
@@ -1990,10 +1996,16 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Glove", "手套" },
 	{ "Usual hands", "默认手" },
 	{ "No picture", "没有图片" },
-	{ "The gloves need the new client library.", "手套需要新的客户端文件。" },
-	{ "No pictures found. Put them into models/texture/hands/ as #M_S_1.bmp, #M_S_2.bmp...", "没有找到图片。放到 models/texture/hands/，文件名 #M_S_1.bmp、#M_S_2.bmp..." },
-	{ "No pictures found. Put them into models/texture/hands/ as #F_S_1.bmp, #F_S_2.bmp...", "没有找到图片。放到 models/texture/hands/，文件名 #F_S_1.bmp、#F_S_2.bmp..." },
 	{ "Inspect weapon", "查看武器" },
+	{ "Inventory", "装备" },
+	{ "Knife skin", "刀" },
+	{ "Usual knife", "默认刀" },
+	{ "This needs the new client library.", "需要新的客户端文件。" },
+	{ "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #M_S_1.bmp、#M_S_2.bmp..." },
+	{ "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #F_S_1.bmp、#F_S_2.bmp..." },
+	{ "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black", "只显示 hands.txt 中的手套，例如：1 Red" },
+	{ "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl...", "列表中没有刀。模型放到 models/knife/，文件名 v_knife_1.mdl、v_knife_2.mdl..." },
+	{ "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet", "只显示 knife.txt 中的刀，例如：1 Bayonet" },
 };
 
 // Advanced Settings window: English text -> Chinese (the window has its own
