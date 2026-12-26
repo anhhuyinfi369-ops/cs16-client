@@ -24,6 +24,7 @@ public:
 	void UserCmd_HideRadar();
 	void UserCmd_ToggleMinimap();      // minimap <-> original radar
 	void UserCmd_ToggleMinimapShape(); // square <-> round
+	void UserCmd_RebuildMinimap();     // make the picture of this map again
 
 	// width (in HUD units) of whatever is drawn in the radar's place
 	int GetWidth();
@@ -88,6 +89,13 @@ private:
 	void FreeMinimap();
 	bool ParseOverviewTxt( const char *name, char *image, size_t imageSize );
 	bool LoadOverviewBMP( const char *path );
+	bool UploadOverview( const byte *data, int len );
+
+	// ---- pictures for maps that come without one, made from the .bsp ----
+	cvar_t *cl_minimap_auto;   // 1 = make them
+	void StartAutoMinimap( const char *level, const char *name, bool save );
+	void PollAutoMinimap();
+	void StopAutoMinimap();
 	int  GetMinimapSize();
 	void SetupMinimapView();
 	void MinimapUV( float sx, float sy, float &u, float &v );
