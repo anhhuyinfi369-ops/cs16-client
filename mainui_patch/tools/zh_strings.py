@@ -1026,3 +1026,18 @@ ZH.update({
 "Walk joystick": "移动摇杆",
 "Direction pad": "方向键",
 })
+
+# gloves / inspect
+ZH.update({
+"Gloves": "手套",
+"Change gloves...": "更换手套...",
+"Male hands": "男手",
+"Female hands": "女手",
+"Glove": "手套",
+"Usual hands": "默认手",
+"No picture": "没有图片",
+"The gloves need the new client library.": "手套需要新的客户端文件。",
+"No pictures found. Put them into models/texture/hands/ as #M_S_1.bmp, #M_S_2.bmp...": "没有找到图片。放到 models/texture/hands/，文件名 #M_S_1.bmp、#M_S_2.bmp...",
+"No pictures found. Put them into models/texture/hands/ as #F_S_1.bmp, #F_S_2.bmp...": "没有找到图片。放到 models/texture/hands/，文件名 #F_S_1.bmp、#F_S_2.bmp...",
+"Inspect weapon": "查看武器",
+})
