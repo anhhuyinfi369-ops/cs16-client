@@ -1268,6 +1268,14 @@ else:
         shutil.copyfile(src, os.path.join(root, 'menus', os.path.basename(src)))
         print('copied: menus/' + os.path.basename(src))
 
+# ---- 13. [cs16-gloves] glove window PCGloves.cpp (console: ui_gloves), opened from Options -> Multiplayer
+gl_src = os.path.join(here, 'menus', 'PCGloves.cpp')
+if os.path.exists(os.path.join(root, 'menus', 'PCWindow.h')):
+    if not os.path.exists(gl_src):
+        sys.exit('mainui patch FAILED: PCGloves.cpp is missing in mainui_patch/menus (PCOptions.cpp needs it)')
+    shutil.copyfile(gl_src, os.path.join(root, 'menus', 'PCGloves.cpp'))
+    print('copied: menus/PCGloves.cpp')
+
 # ---- 12. [cs16-studio] map builder: its build screen is drawn from UI_UpdateMenu, over the game
 if pcm_ok:
     bpath = os.path.join(root, 'BaseMenu.cpp')
