@@ -10,6 +10,9 @@ Tabs: Server (map list, name, password, [gamemodes] game mode + its options, max
              pcsv_join_team (1 T, 2 CT, 5 auto, 6 spectator), pcsv_join_class (0 random,
              1..4, 5..8 female versions), given to the client in _ui_autojoin.
 
+[pluginmodes] The mode list also shows every addons/amxmodx/configs/<name>.mode file (AMX Mod X
+             plugin lists). See "plugin modes" below.
+
 Used instead of the old Create Game page while ui_pcmenu is 1.
 The values are kept in archived cvars "pcsv_*" and given to the server
 in pcmenu_server.cfg, which is executed right after the map starts.
@@ -92,6 +95,18 @@ static const pcsvChoice_t s_rounds[] = { { "No limit", "0" }, { "10", "10" }, { 
 // [gamemodes] game modes and bot type
 static const pcsvChoice_t s_gmMode[] = {
 	{ "Classic", "0" }, { "Team Deathmatch", "1" }, { "Deathmatch", "2" }, { "Gun Random", "3" }, { "Knife", "4" } };
+
+// [pluginmodes] the list on the screen: the modes above, then the *.mode files.
+// Value of a plugin mode = "plugin:<name>": read as a number it is 0, so every other part of the
+// menu treats it as Classic, which is the base of all plugin modes.
+#define PCSV_MODE_DIR     "addons/amxmodx/configs/"
+#define PCSV_MODE_INI     PCSV_MODE_DIR "plugins-mode.ini"
+#define PCSV_MODE_PREFIX  "plugin:"
+#define PCSV_MAX_PLUGIN_MODES 48
+static pcsvChoice_t s_gmModeAll[PCSV_COUNT( s_gmMode ) + PCSV_MAX_PLUGIN_MODES];
+static char s_pluginModeName[PCSV_MAX_PLUGIN_MODES][64];
+static char s_pluginModeValue[PCSV_MAX_PLUGIN_MODES][80];
+
 static const pcsvChoice_t s_gmFrags[] = {
 	{ "No limit", "0" }, { "10", "10" }, { "20", "20" }, { "30", "30" }, { "50", "50" },
 	{ "75", "75" }, { "100", "100" }, { "150", "150" }, { "200", "200" } };
@@ -115,7 +130,7 @@ enum { SO_MAXPLAYERS = 0, SO_BOTS, SO_BOTTYPE, SO_LAN };
 
 // [gamemodes] Game mode group of the Server tab (values written by Start())
 static pcsvOpt_t s_optMode[] = {
-	DROP( "pcsv_gamemode", NULL, "0", "Mode", s_gmMode ),
+	DROP( "pcsv_gamemode", NULL, "0", "Mode", s_gmMode ), // [pluginmodes] list replaced by PCSV_ScanPluginModes
 	DROP( "pcsv_gm_frags", NULL, "50", "Frag limit", s_gmFrags ),
 	DROP( "pcsv_gm_respawn", NULL, "3", "Respawn delay", s_gmRespawn ),
 	DROP( "pcsv_gm_protect", NULL, "3", "Spawn protection", s_gmProtect ),
@@ -260,6 +275,13 @@ public:
 	const pcsvOpt_t *m_pDrop;  // open list, NULL = closed
 	int m_dropRect[4];         // the box that opened it
 	int m_iDropHot;
+	float m_flDropScroll;      // [pluginmodes] pixels, long lists only
+	float m_flDropDownScroll;
+	int m_iDropDownY;
+	bool m_bDropDown, m_bDropMoved;
+	int DropRows( void ) const; // rows on the screen
+	void DropClampScroll( void );
+	void DragDrop( void );
 	void DropListRect( int r[4] ) const;
 
 	// confirm dialog (new game while playing)
@@ -316,6 +338,9 @@ CMenuPCCreateServer::CMenuPCCreateServer() : CMenuFramework( "CMenuPCCreateServe
 	m_flListDownScroll = 0;
 	m_pDrop = NULL;
 	m_iDropHot = -1;
+	m_flDropScroll = m_flDropDownScroll = 0;
+	m_iDropDownY = 0;
+	m_bDropDown = m_bDropMoved = false;
 	m_bConfirm = false;
 	m_iPressed = -1;
 	m_iNumPlaced = 0;
@@ -377,6 +402,154 @@ static void PCSV_RegisterCvars( void )
 		if( !aj || !aj[0] )
 			EngFuncs::CvarRegister( "_ui_autojoin", "0", 0 ); // read by the client (nametags.cpp)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// [pluginmodes] modes made with AMX Mod X plugins
+//
+//   addons/amxmodx/configs/zombie-hero.mode   a plugin list, written like plugins.ini:
+//                                             zombie_plague4.amxx
+//                                             (one plugin per line)
+//
+// The mode list shows the file name without ".mode". Start copies the whole file over
+// addons/amxmodx/configs/plugins-mode.ini, and AMX Mod X loads every configs/plugins-*.ini when
+// the map starts. plugins-mode.ini is never created: when it does not exist nothing is written.
+// All other modes (Classic, TDM...) make plugins-mode.ini empty.
+// ---------------------------------------------------------------------------
+static bool PCSV_FileExists( const char *path )
+{
+	// not COM_LoadFile: an empty plugins-mode.ini is fine too
+	int n = 0;
+	char **files = EngFuncs::GetFilesList( path, &n, true );
+	return files && n > 0;
+}
+
+static const char *PCSV_PluginMode( void ) // name of the chosen plugin mode or NULL
+{
+	const char *v = EngFuncs::GetCvarString( "pcsv_gamemode" );
+	const size_t n = sizeof( PCSV_MODE_PREFIX ) - 1;
+	return ( v && !strncmp( v, PCSV_MODE_PREFIX, n ) && v[n] ) ? v + n : NULL;
+}
+
+static int PCSV_CompareNames( const void *a, const void *b )
+{
+	return stricmp( (const char *)a, (const char *)b );
+}
+
+static void PCSV_ScanPluginModes( void )
+{
+	int n = 0;
+	for( int i = 0; i < PCSV_COUNT( s_gmMode ); i++ )
+		s_gmModeAll[n++] = s_gmMode[i];
+
+	int numFiles = 0, count = 0;
+	char **files = EngFuncs::GetFilesList( PCSV_MODE_DIR "*.mode", &numFiles, true );
+	for( int i = 0; files && i < numFiles && count < PCSV_MAX_PLUGIN_MODES; i++ )
+	{
+		const char *name = files[i];
+		for( const char *p = files[i]; *p; p++ )
+			if( *p == '/' || *p == '\\' ) name = p + 1;
+
+		const int len = (int)strlen( name ) - 5; // ".mode"
+		if( len <= 0 || len >= (int)sizeof( s_pluginModeName[0] ) || stricmp( name + len, ".mode" ))
+			continue;
+		if( strpbrk( name, "\";" )) // cannot be kept in config.cfg
+			continue;
+		memcpy( s_pluginModeName[count], name, len );
+		s_pluginModeName[count++][len] = 0;
+	}
+	qsort( s_pluginModeName, count, sizeof( s_pluginModeName[0] ), PCSV_CompareNames );
+
+	for( int i = 0; i < count; i++ )
+	{
+		if( i > 0 && !stricmp( s_pluginModeName[i], s_pluginModeName[i - 1] ))
+			continue; // the same file in two search paths
+		snprintf( s_pluginModeValue[i], sizeof( s_pluginModeValue[i] ), "%s%s", PCSV_MODE_PREFIX, s_pluginModeName[i] );
+		s_gmModeAll[n].label = s_pluginModeName[i];
+		s_gmModeAll[n++].value = s_pluginModeValue[i];
+	}
+
+	s_optMode[GM_MODE].choices = s_gmModeAll;
+	s_optMode[GM_MODE].numChoices = n;
+
+	// the chosen .mode file was deleted: back to classic
+	if( PCSV_PluginMode( ))
+	{
+		const char *v = EngFuncs::GetCvarString( "pcsv_gamemode" );
+		bool found = false;
+		for( int i = 0; i < n; i++ )
+			if( !stricmp( v, s_gmModeAll[i].value ))
+				found = true;
+		if( !found )
+			EngFuncs::CvarSetString( "pcsv_gamemode", "0" );
+	}
+}
+
+// the plugins of a .mode file for the info text: "a.amxx, b.amxx"
+static void PCSV_PluginModeInfo( const char *mode, char *out, int size )
+{
+	char path[160];
+	out[0] = 0;
+	snprintf( path, sizeof( path ), PCSV_MODE_DIR "%s.mode", mode );
+	int len = 0, n = 0;
+	char *data = (char *)EngFuncs::COM_LoadFile( path, &len );
+	if( !data )
+		return;
+
+	for( int i = 0; i < len; )
+	{
+		char word[64];
+		int w = 0;
+		while( i < len && ( data[i] == ' ' || data[i] == '\t' )) i++;
+		while( i < len && (byte)data[i] > ' ' && data[i] != ';' )
+		{
+			if( w < (int)sizeof( word ) - 1 ) word[w++] = data[i];
+			i++;
+		}
+		word[w] = 0;
+		while( i < len && data[i] != '\n' ) i++; // rest of the line: "debug" or a comment
+		i++;
+		if( strstr( word, ".amxx" ) && n < size - 1 )
+		{
+			n += snprintf( out + n, size - n, "%s%s", n ? ", " : "", word );
+			if( n > size - 1 ) n = size - 1;
+		}
+	}
+	EngFuncs::COM_FreeFile( data );
+}
+
+// before the map starts: plugins-mode.ini = the .mode file of a plugin mode, empty for all other modes
+static void PCSV_WritePluginMode( void )
+{
+	if( !PCSV_FileExists( PCSV_MODE_INI ))
+		return;
+
+	char *data = NULL;
+	int len = 0;
+	const char *mode = PCSV_PluginMode();
+	if( mode )
+	{
+		char path[160];
+		snprintf( path, sizeof( path ), PCSV_MODE_DIR "%s.mode", mode );
+		data = (char *)EngFuncs::COM_LoadFile( path, &len );
+	}
+
+	const char *src = data;
+	if( src && len >= 3 && !memcmp( src, "\xEF\xBB\xBF", 3 )) // UTF-8 mark of some editors, AMXX would skip the first plugin
+	{
+		src += 3;
+		len -= 3;
+	}
+	if( !src || len <= 0 )
+	{
+		src = "\n"; // the engine does not write files of 0 bytes
+		len = 1;
+	}
+
+	if( !EngFuncs::COM_SaveFile( PCSV_MODE_INI, src, len ))
+		Con_Printf( "Create Server: could not write %s\n", PCSV_MODE_INI );
+	if( data )
+		EngFuncs::COM_FreeFile( data );
 }
 
 void CMenuPCCreateServer::_Init( void )
@@ -504,6 +677,7 @@ void CMenuPCCreateServer::LoadMaps( void )
 void CMenuPCCreateServer::Show( void )
 {
 	PCSV_RegisterCvars();
+	PCSV_ScanPluginModes(); // [pluginmodes]
 	UI_LoadScriptConfig();
 	PCScheme_Load();
 	LoadMaps();
@@ -660,9 +834,38 @@ void CMenuPCCreateServer::OptRect( const pcsvOpt_t *o, int x, int y, int w, int 
 	}
 }
 
+// [pluginmodes] a list longer than this is scrolled with the finger or the wheel
+int CMenuPCCreateServer::DropRows( void ) const
+{
+	const int rows = m_pDrop ? m_pDrop->numChoices : 0;
+	return rows > 14 ? 14 : rows;
+}
+
+void CMenuPCCreateServer::DropClampScroll( void )
+{
+	const float maxScroll = m_pDrop ? ( m_pDrop->numChoices - DropRows( )) * U( 20 ) : 0;
+	if( m_flDropScroll > maxScroll ) m_flDropScroll = maxScroll;
+	if( m_flDropScroll < 0 ) m_flDropScroll = 0;
+}
+
+void CMenuPCCreateServer::DragDrop( void )
+{
+	if( !m_bDropDown || !m_pDrop )
+		return;
+	const int dy = uiStatic.cursorY - m_iDropDownY;
+	if( m_pDrop->numChoices > DropRows() && abs( dy ) > U( 6 ))
+	{
+		m_bDropMoved = true;
+		m_iDropHot = -1;
+	}
+	if( m_bDropMoved )
+		m_flDropScroll = m_flDropDownScroll - dy;
+	DropClampScroll();
+}
+
 void CMenuPCCreateServer::DropListRect( int r[4] ) const
 {
-	int rows = m_pDrop ? m_pDrop->numChoices : 0;
+	int rows = DropRows();
 	int rh = U( 20 );
 	r[0] = m_dropRect[0];
 	r[2] = m_dropRect[2];
@@ -744,12 +947,13 @@ bool UI_PCServer_Option( int group, int row, const char **cvar, const char **lab
 	if( row < 0 || row >= n )
 		return false;
 
-	static const char *names[2][GM_MAX_ROWS + 1][16], *vals[2][GM_MAX_ROWS + 1][16];
+	// [pluginmodes] room for the plugin modes
+	static const char *names[2][GM_MAX_ROWS + 1][64], *vals[2][GM_MAX_ROWS + 1][64];
 	const pcsvOpt_t *o = rows[row];
 	*cvar = o->cvar;
 	*label = o->label;
 	*count = 0;
-	for( int i = 0; i < o->numChoices && i < 16; i++ )
+	for( int i = 0; i < o->numChoices && i < 64; i++ )
 	{
 		names[group][row][i] = o->choices[i].label;
 		vals[group][row][i] = o->choices[i].value;
@@ -927,7 +1131,46 @@ void CMenuPCCreateServer::DrawPanel( void )
 			int n = ModeRows( rows );
 			PC_Text( f, X( 282 ), Y( 176 + n * 24 + 2 ), U( 332 ), U( 18 ), "Free: always $16000, buy anywhere.", s.textDim, QM_LEFT );
 		}
-		if( gmode == 0 )
+		const char *pluginMode = PCSV_PluginMode(); // [pluginmodes]
+		if( pluginMode )
+		{
+			// read the file once, not every frame
+			static char lastMode[64] = "", info[512] = "";
+			static bool haveIni = false;
+			static float nextCheck = 0.0f;
+			if( strcmp( lastMode, pluginMode ) || gpGlobals->time >= nextCheck || nextCheck - gpGlobals->time > 5.0f )
+			{
+				Q_strncpy( lastMode, pluginMode, sizeof( lastMode ));
+				PCSV_PluginModeInfo( pluginMode, info, sizeof( info ));
+				haveIni = PCSV_FileExists( PCSV_MODE_INI );
+				nextCheck = gpGlobals->time + 2.0f;
+			}
+			PC_Text( f, X( 282 ), Y( 182 ), U( 330 ), U( 18 ), "Plugin mode (AMX Mod X), played on the classic rules.", s.textDim, QM_LEFT );
+			if( !haveIni )
+				PC_Text( f, X( 282 ), Y( 200 ), U( 330 ), U( 18 ), "No plugins-mode.ini file: this mode will not load.", s.textBright, QM_LEFT );
+
+			// names of the plugins, as many lines as fit in the frame
+			char line[256] = "";
+			int row = 0;
+			for( const char *p = info; *p && row < 6; )
+			{
+				const char *e = strstr( p, ", " );
+				const int n = e ? (int)( e - p ) + 2 : (int)strlen( p );
+				char test[256];
+				snprintf( test, sizeof( test ), "%s%.*s", line, n, p );
+				if( line[0] && PC_TextW( f, test ) > U( 326 ))
+				{
+					PC_Text( f, X( 282 ), Y( 222 + row++ * 18 ), U( 330 ), U( 18 ), line, s.text, QM_LEFT );
+					line[0] = 0;
+					continue;
+				}
+				Q_strncpy( line, test, sizeof( line ));
+				p += n;
+			}
+			if( line[0] && row < 6 )
+				PC_Text( f, X( 282 ), Y( 222 + row * 18 ), U( 330 ), U( 18 ), line, s.text, QM_LEFT );
+		}
+		else if( gmode == 0 )
 		{
 			PC_Text( f, X( 282 ), Y( 182 ), U( 330 ), U( 18 ), "Original rules: bomb / hostage rounds.", s.textDim, QM_LEFT );
 			PC_Text( f, X( 282 ), Y( 200 ), U( 330 ), U( 18 ), "Round time, money... are in the Game tab.", s.textDim, QM_LEFT );
@@ -989,13 +1232,24 @@ void CMenuPCCreateServer::DrawOverlay( void )
 		PC_Box( r[0], r[1], r[2], r[3], s.bg, false );
 		int rh = U( 20 );
 		int cur = PCSV_ChoiceIndex( m_pDrop );
+		const bool scroll = m_pDrop->numChoices > DropRows(); // [pluginmodes]
+		const int bar = scroll ? U( 6 ) : 0;
+		DropClampScroll();
+		EngFuncs::PIC_EnableScissor( r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2 );
 		for( int i = 0; i < m_pDrop->numChoices; i++ )
 		{
-			int y = r[1] + 1 + i * rh;
+			int y = r[1] + 1 + i * rh - (int)m_flDropScroll;
+			if( y + rh <= r[1] || y >= r[1] + r[3] ) continue;
 			bool hot = ( i == m_iDropHot ) || ( m_iDropHot < 0 && i == cur );
 			if( hot )
-				UI_FillRect( r[0] + 1, y, r[2] - 2, rh, s.selBg );
-			PC_Text( f, r[0] + U( 6 ), y, r[2] - U( 8 ), rh, m_pDrop->choices[i].label, hot ? s.selText : s.text, QM_LEFT );
+				UI_FillRect( r[0] + 1, y, r[2] - 2 - bar, rh, s.selBg );
+			PC_Text( f, r[0] + U( 6 ), y, r[2] - U( 8 ) - bar, rh, m_pDrop->choices[i].label, hot ? s.selText : s.text, QM_LEFT );
+		}
+		EngFuncs::PIC_DisableScissor();
+		if( scroll )
+		{
+			const int total = m_pDrop->numChoices * rh, th = r[3] * r[3] / total;
+			UI_FillRect( r[0] + r[2] - 1 - bar, r[1] + 1 + (int)(( r[3] - 2 - th ) * m_flDropScroll / ( total - r[3] + 2 )), bar, th, s.borderLight );
 		}
 	}
 
@@ -1030,7 +1284,12 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 {
 	if( key == K_MWHEELUP || key == K_MWHEELDOWN )
 	{
-		if( m_iTab == 0 && !m_pDrop )
+		if( m_pDrop )
+		{
+			m_flDropScroll += ( key == K_MWHEELUP ? -3 : 3 ) * U( 20 );
+			DropClampScroll();
+		}
+		else if( m_iTab == 0 )
 			m_flListScroll += ( key == K_MWHEELUP ? -3 : 3 ) * ListRowH();
 		return true;
 	}
@@ -1069,9 +1328,13 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 		DropListRect( r );
 		if( PCSV_In( r[0], r[1], r[2], r[3] ))
 		{
-			int i = ( uiStatic.cursorY - r[1] - 1 ) / U( 20 );
+			int i = ( uiStatic.cursorY - r[1] - 1 + (int)m_flDropScroll ) / U( 20 );
 			if( i >= 0 && i < m_pDrop->numChoices )
 				m_iDropHot = i;
+			m_bDropDown = true;
+			m_bDropMoved = false;
+			m_iDropDownY = uiStatic.cursorY;
+			m_flDropDownScroll = m_flDropScroll;
 			return true;
 		}
 		// click outside closes the list
@@ -1162,6 +1425,9 @@ bool CMenuPCCreateServer::PanelKeyDown( int key )
 			m_pDrop = o;
 			m_dropRect[0] = r[0]; m_dropRect[1] = r[1]; m_dropRect[2] = r[2]; m_dropRect[3] = r[3];
 			m_iDropHot = -1;
+			m_bDropDown = false;
+			m_flDropScroll = ( PCSV_ChoiceIndex( o ) - DropRows() / 2 ) * U( 20 ); // the chosen one can be seen
+			DropClampScroll();
 			UpdateFields();
 		}
 		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
@@ -1199,11 +1465,18 @@ bool CMenuPCCreateServer::PanelKeyUp( int key )
 		return true;
 	}
 
+	if( m_bDropDown )
+	{
+		m_bDropDown = false;
+		if( m_bDropMoved )
+			return true; // the list was dragged, nothing is chosen
+	}
+
 	if( m_pDrop && m_iDropHot >= 0 )
 	{
 		int r[4];
 		DropListRect( r );
-		int i = ( uiStatic.cursorY - r[1] - 1 ) / U( 20 );
+		int i = ( uiStatic.cursorY - r[1] - 1 + (int)m_flDropScroll ) / U( 20 );
 		if( PCSV_In( r[0], r[1], r[2], r[3] ) && i == m_iDropHot )
 		{
 			EngFuncs::CvarSetString( m_pDrop->cvar, m_pDrop->choices[i].value );
@@ -1539,6 +1812,8 @@ bool UI_PCServer_StartMap( const char *mapName )
 			EngFuncs::HostEndGame( "starting new server" );
 	}
 
+	PCSV_WritePluginMode(); // [pluginmodes]
+
 	EngFuncs::CvarSetValue( "deathmatch", 1.0f );
 
 	// engine cvars (the name and the password were written by the window)
@@ -1661,6 +1936,7 @@ void CPCServerPanel::Draw( void )
 		if( owner->m_bListMoved )
 			owner->m_flListScroll = owner->m_flListDownScroll - dy;
 	}
+	owner->DragDrop(); // [pluginmodes]
 	owner->DrawPanel();
 }
 
@@ -1696,6 +1972,7 @@ static void PCServer_Precache( void )
 {
 	s_pPCServer = new CMenuPCCreateServer();
 	PCSV_RegisterCvars();
+	PCSV_ScanPluginModes(); // [pluginmodes] also for the window of the map builder
 }
 
 static void PCServer_Shutdown( void )

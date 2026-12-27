@@ -655,6 +655,8 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Original rules: bomb / hostage rounds.", "Luật gốc: đặt bom / giải cứu con tin theo hiệp." }, // [gamemodes]
 	{ "Round time, money... are in the Game tab.", "Thời gian hiệp, tiền... chỉnh ở tab Trò chơi." }, // [gamemodes]
 	{ "Free: always $16000, buy anywhere.", "Miễn phí: luôn có $16000, mua ở mọi nơi." }, // [gamemodes]
+	{ "Plugin mode (AMX Mod X), played on the classic rules.", "Chế độ plugin (AMX Mod X), chạy trên nền Cổ điển." }, // [pluginmodes]
+	{ "No plugins-mode.ini file: this mode will not load.", "Thiếu plugins-mode.ini: chế độ sẽ không chạy." }, // [pluginmodes]
 	{ "Customize crosshair", "Tùy chỉnh tâm ngắm" }, // [cs16-xhairmenu] / [cs16-touchmenu]
 	{ "Customize crosshair...", "Tùy chỉnh tâm ngắm..." }, // [cs16-xhairmenu] / [cs16-touchmenu]
 	{ "Shape", "Hình dạng" }, // [cs16-xhairmenu] / [cs16-touchmenu]
@@ -1667,6 +1669,8 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Original rules: bomb / hostage rounds.", "原版规则：爆破 / 解救人质回合。" },
 	{ "Round time, money... are in the Game tab.", "回合时间、金钱等在“游戏”页设置。" },
 	{ "Free: always $16000, buy anywhere.", "免费：始终 $16000，随地都可购买。" },
+	{ "Plugin mode (AMX Mod X), played on the classic rules.", "AMX Mod X 模式，使用原版规则。" },
+	{ "No plugins-mode.ini file: this mode will not load.", "没有 plugins-mode.ini 文件：不会使用此模式。" },
 	{ "Customize crosshair", "自定义准星" },
 	{ "Customize crosshair...", "自定义准星..." },
 	{ "Shape", "形状" },
