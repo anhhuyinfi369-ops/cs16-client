@@ -2507,7 +2507,8 @@ int CStudioModelRenderer::StudioDrawPlayer(int flags, entity_state_t *pplayer)
 
 	if (flags & STUDIO_RENDER)
 	{
-		if (!IEngineStudio.StudioCheckBBox())
+		// PRONE: the lying body is longer than the box of the crouch animation
+		if (Prone_Phase(m_pCurrentEntity->index) <= 0.0f && !IEngineStudio.StudioCheckBBox())
 			return 0;
 
 		(*m_pModelsDrawn)++;

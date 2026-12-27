@@ -492,6 +492,71 @@ void IN_Alt1Up(void) {KeyUp(&in_alt1);}
 // SLIDE: slide at once (any speed), the server needs regamedll_patch/patch_slide.py (mp_slide 1)
 void IN_SlideDown(void) {KeyDown(&in_slide);}
 void IN_SlideUp(void) {KeyUp(&in_slide);}
+// PRONE: lie down and crawl (pm_shared.cpp IN_PRONE = IN_RUN), the server needs
+// regamedll_patch/patch_prone.py (mp_prone 1).
+//   prone / nam      lie down, again = get up
+//   +prone / +nam    lie while the key is held
+// Jump, duck and slide also get up (jump only gets up, it does not jump).
+extern int g_iPronePM;					// pm_shared.cpp: 1 = the last move was lying
+extern unsigned int g_uiPronePMRuns;	// counts the predicted moves
+static bool s_proneOn;
+static float s_proneTime;				// last time the movement code accepted it
+static unsigned int s_proneRuns;
+
+static void Prone_Set( bool on )
+{
+	if ( on && ( gHUD.m_Health.m_iHealth <= 0 || g_iUser1 ) )
+		return;
+
+	if ( on )
+	{
+		const char *v = gEngfuncs.PhysInfo_ValueForKey( "prn" );
+
+		if ( !v || atoi( v ) <= 0 )
+		{
+			gEngfuncs.Con_Printf( "prone: the server does not allow it (mp_prone 1 and patch_prone.py needed)\n" );
+			return;
+		}
+	}
+
+	s_proneOn = on;
+	s_proneTime = gEngfuncs.GetClientTime();
+	s_proneRuns = g_uiPronePMRuns;
+}
+
+static void Cmd_Prone( void ) { Prone_Set( !s_proneOn ); }
+static void Cmd_ProneDown( void ) { Prone_Set( true ); }
+static void Cmd_ProneUp( void ) { Prone_Set( false ); }
+
+// every command: does the player still want to lie?
+static bool Prone_Update( void )
+{
+	if ( !s_proneOn )
+		return false;
+
+	const float now = gEngfuncs.GetClientTime();
+
+	// dead, spectating, new map, or a new press of jump / duck / slide
+	if ( gHUD.m_Health.m_iHealth <= 0 || g_iUser1 || now + 1.0f < s_proneTime
+		|| ( ( in_jump.state | in_duck.state | in_slide.state ) & 2 ) )
+	{
+		s_proneOn = false;
+		return false;
+	}
+
+	if ( g_iPronePM )
+		s_proneTime = now;
+
+	// not possible here (water, ladder, long fall ...): forget it instead of lying down later
+	if ( now - s_proneTime > 0.7f && g_uiPronePMRuns != s_proneRuns )
+	{
+		s_proneOn = false;
+		return false;
+	}
+
+	return true;
+}
+
 void IN_GraphDown(void) {KeyDown(&in_graph);}
 void IN_GraphUp(void) {KeyUp(&in_graph);}
 
@@ -882,6 +947,13 @@ int CL_ButtonBits( int bResetState )
 		bits |= IN_ALT1 | IN_DUCK;
 	}
 
+	// PRONE: IN_RUN = wants to lie (IN_PRONE in pm_shared.cpp)
+	if ( bResetState )
+		Prone_Update();
+
+	if ( s_proneOn )
+		bits |= IN_RUN;
+
 	if ( in_score.state & 3 )
 	{
 		bits |= IN_SCORE;
@@ -997,6 +1069,12 @@ void InitInput (void)
 	gEngfuncs.pfnAddCommand ("-slide", IN_SlideUp);
 	gEngfuncs.pfnAddCommand ("+truot", IN_SlideDown);
 	gEngfuncs.pfnAddCommand ("-truot", IN_SlideUp);
+	gEngfuncs.pfnAddCommand ("prone", Cmd_Prone);		// PRONE
+	gEngfuncs.pfnAddCommand ("nam", Cmd_Prone);
+	gEngfuncs.pfnAddCommand ("+prone", Cmd_ProneDown);
+	gEngfuncs.pfnAddCommand ("-prone", Cmd_ProneUp);
+	gEngfuncs.pfnAddCommand ("+nam", Cmd_ProneDown);
+	gEngfuncs.pfnAddCommand ("-nam", Cmd_ProneUp);
 	gEngfuncs.pfnAddCommand ("+score", IN_ScoreDown);
 	gEngfuncs.pfnAddCommand ("-score", IN_ScoreUp);
 	gEngfuncs.pfnAddCommand ("+graph", IN_GraphDown);

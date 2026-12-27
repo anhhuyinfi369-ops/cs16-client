@@ -93,6 +93,8 @@ private:
 	void StudioEmoteProcedural(int player);
 	void StudioGiantScale(entity_state_t *pplayer); // GIANT
 	void StudioSlidePose(int player, float pos[][3], vec4_t *q); // SLIDE: run + duck = slide
+	bool StudioPronePose(int player, float pos[][3], vec4_t *q); // PRONE: lie down and crawl
+	void StudioProneTilt(int player);
 	void StudioEmoteRotate(int bone, const float *axis, float deg);
 	void StudioEmoteMove(const float *dir, float dist);
 };
@@ -101,6 +103,7 @@ private:
 void Emote_Init(void);
 void Emote_Frame(void);
 bool Emote_HideWeapon(int player);
+float Prone_Phase(int player); // PRONE: 0 = not lying, 1 = lies
 
 extern CGameStudioModelRenderer g_StudioRenderer;
 extern int g_rseq;

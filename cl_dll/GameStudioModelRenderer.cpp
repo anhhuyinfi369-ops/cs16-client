@@ -106,6 +106,9 @@ mstudioanim_t *CGameStudioModelRenderer::LookupAnimation(mstudioseqdesc_t *pseqd
 float Emote_KickLegWeight(int player, bool *pCrouch);
 static bool Emote_NameEq(const char *a, const char *b);
 
+// PRONE: the body lies where the player looks (defined in the PRONE block)
+static float Prone_Yaw(int player, float look, float legs);
+
 void CGameStudioModelRenderer::StudioSetupBones(void)
 {
 	int i;
@@ -389,6 +392,9 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 	// emote from the animation model (models/player/emotes.mdl)
 	StudioEmoteExternal(m_pCurrentEntity->index, pos, q);
 
+	// PRONE: lying / crawling body
+	const bool prone = m_pPlayerInfo && StudioPronePose(m_pCurrentEntity->index, pos, q);
+
 	for (i = 0; i < m_pStudioHeader->numbones; i++)
 	{
 		QuaternionMatrix(q[i], bonematrix);
@@ -417,6 +423,13 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 			ConcatTransforms((*m_pbonetransform)[pbones[i].parent], bonematrix, (*m_pbonetransform)[i]);
 			ConcatTransforms((*m_plighttransform)[pbones[i].parent], bonematrix, (*m_plighttransform)[i]);
 		}
+	}
+
+	// PRONE: the lying body follows the slope of the floor
+	if (prone)
+	{
+		StudioProneTilt(m_pCurrentEntity->index);
+		return;
 	}
 
 	// built-in emote motion (kick / dance / slide) when there is no animation model
@@ -524,6 +537,7 @@ void CGameStudioModelRenderer::CalculatePitchBlend(entity_state_t *pplayer)
 void CGameStudioModelRenderer::CalculateYawBlend(entity_state_t *pplayer)
 {
 	float flYaw;
+	const float lookYaw = m_pCurrentEntity->angles[YAW]; // PRONE
 
 	StudioEstimateGait(pplayer);
 
@@ -558,7 +572,7 @@ void CGameStudioModelRenderer::CalculateYawBlend(entity_state_t *pplayer)
 	m_pCurrentEntity->latched.prevblending[0] = m_pCurrentEntity->curstate.blending[0];
 	m_pCurrentEntity->latched.prevseqblending[0] = m_pCurrentEntity->curstate.blending[0];
 
-	m_pCurrentEntity->angles[YAW] = m_pPlayerInfo->gaityaw;
+	m_pCurrentEntity->angles[YAW] = Prone_Yaw(m_pCurrentEntity->index, lookYaw, m_pPlayerInfo->gaityaw); // PRONE
 
 	if (m_pCurrentEntity->angles[YAW] < -0)
 		m_pCurrentEntity->angles[YAW] += 360;
@@ -1383,6 +1397,10 @@ static void Emote_StartEx(int player, const char *name, bool toggle, bool noCam)
 	if (player < 1 || player > MAX_CLIENTS || !name || !name[0])
 		return;
 
+	// PRONE: no kick, dance ... while lying
+	if (Prone_Phase(player) > 0.0f)
+		return;
+
 	emote_state_t &e = s_emo[player];
 
 	// the same emote again stops it (toggle for touch buttons)
@@ -1457,8 +1475,13 @@ static void Emote_Start(int player, const char *name)
 //   kick_attack / da_chan   kick (the server does the damage: ReGameDLL patch_kick.py)
 // The server answers with the user message "KickAnim" (player index) to everybody, and every
 // client plays the kick motion on that player (emotes.mdl "kick" sequence or the built-in one).
+static int Emote_LocalIndex(void);
+
 static void Cmd_KickAttack(void)
 {
+	if (Prone_Phase(Emote_LocalIndex()) > 0.0f) // PRONE: not from the floor
+		return;
+
 	gEngfuncs.pfnServerCmd("kick_sv");
 }
 
@@ -1497,7 +1520,7 @@ static void Cmd_Shove(void)
 	if (s_shoveNext - now > 5.0f)
 		s_shoveNext = 0.0f;
 
-	if (now < s_shoveNext || gHUD.m_Health.m_iHealth <= 0 || g_iUser1)
+	if (now < s_shoveNext || gHUD.m_Health.m_iHealth <= 0 || g_iUser1 || Prone_Phase(Emote_LocalIndex()) > 0.0f)
 		return;
 
 	s_shoveNext = now + s_shoveCooldown; // = mp_shove_cooldown
@@ -1741,6 +1764,8 @@ void Portal2_ViewModel(cl_entity_t *e);
 bool Portal2_InPass(void);
 cl_entity_t *Portal2_SelfEntity(void);
 
+static void Prone_Init(void); // PRONE (below)
+
 void Emote_Init(void)
 {
 	Portal_Init(); // PORTAL
@@ -1773,6 +1798,7 @@ void Emote_Init(void)
 	gEngfuncs.pfnAddCommand("shove", Cmd_Shove); // SHOVE
 	gEngfuncs.pfnAddCommand("vay_sung", Cmd_Shove);
 	gEngfuncs.pfnHookUserMsg("ShoveAnim", MsgFunc_ShoveAnim);
+	Prone_Init(); // PRONE
 	// HOLD: hold the button = kick / shove again and again (touch buttons +kick / +shove)
 	gEngfuncs.pfnAddCommand("+kick", Cmd_KickHoldDown);
 	gEngfuncs.pfnAddCommand("-kick", Cmd_KickHoldUp);
@@ -1795,6 +1821,7 @@ static emote_bonemap_t s_emoMaps[8];
 static int s_emoMapNext;
 
 static void Slide_Frame(float now); // SLIDE (below)
+static void Prone_Frame(float now, bool newmap); // PRONE (below)
 
 // called every frame (from CAM_Think): ends emotes, drives the camera
 void Emote_Frame(void)
@@ -1807,7 +1834,9 @@ void Emote_Frame(void)
 	Hold_Frame(now); // HOLD
 
 	// map change / reconnect: the clock went back
-	if (now + 1.0f < s_emoLastTime)
+	const bool newmap = now + 1.0f < s_emoLastTime;
+
+	if (newmap)
 	{
 		memset(s_emo, 0, sizeof(s_emo));
 		memset(s_emoMaps, 0, sizeof(s_emoMaps));
@@ -1817,6 +1846,7 @@ void Emote_Frame(void)
 	s_emoLastTime = now;
 
 	Slide_Frame(now); // SLIDE
+	Prone_Frame(now, newmap); // PRONE
 
 	// a dead or spectating local player stops
 	if (local >= 1 && local <= MAX_CLIENTS && s_emo[local].active && (gHUD.m_Health.m_iHealth <= 0 || g_iUser1))
@@ -2451,6 +2481,418 @@ void CGameStudioModelRenderer::StudioSlidePose(int player, float pos[][3], vec4_
 	}
 }
 
+// ---- PRONE: lie down and crawl (movement in pm_shared.cpp, server ReGameDLL patch_prone.py) ----
+// The poses are sequences of the animation model (cl_emote_model, models/player/emotes.mdl):
+//   nam (lying), bo (crawling), nam_xuong (getting down, played backwards to get up)
+// They are put on any player model by bone name. The server uses the same lying pose for the
+// hitboxes (patch_prone.py): the head is above the origin, where the eye is, the legs lie behind.
+//   own player     : the predicted movement knows when it lies
+//   other players  : user message "Prone" (player, on/off), repeated every 2 s while lying
+// Cvar: cl_prone_anim 1/0 (0 = the crouch animation is shown instead)
+#define PRONE_DOWN_TIME		0.7f	// 0.4 s ducking + 0.3 s until the eye is down
+#define PRONE_UP_TIME		0.6f
+#define PRONE_SHIFT			-11.0f	// the body is moved back: head above the origin (server: PRONE_ROOT_X)
+#define PRONE_THIGH			16.574f	// thigh of the usual player models; bigger models are lifted
+#define PRONE_STAND_Z		36.0f	// the sequences are made for the standing origin
+#define PRONE_CRAWL_LEN		40.0f	// units per crawl cycle
+#define PRONE_TILT_LEN		45.0f
+
+extern int g_iPronePM;					// pm_shared.cpp
+extern unsigned int g_uiPronePMRuns;
+
+struct prone_state_t
+{
+	bool on;			// what the server says
+	float onTime;		// ... and when
+	float phase;		// 0 = normal, 1 = lies
+	float crawl;		// 0..1 crawling
+	float cycle;		// 0..1 of the crawl
+	float feet;			// origin above the floor (36 standing, 18 crouch hull)
+	float tilt;			// degrees, slope of the floor
+	float yaw;			// last yaw of the body
+	vec3_t org;
+	float orgTime;
+	float speed;		// along the body, + = forward
+};
+
+static prone_state_t s_prone[MAX_CLIENTS + 1];
+static float s_proneFrameT, s_pronePMTime = -100.0f;
+static unsigned int s_pronePMRuns;
+static cvar_t *cl_prone_anim;
+
+static int MsgFunc_Prone(const char *pszName, int iSize, void *pbuf)
+{
+	BufferReader reader(pszName, pbuf, iSize);
+	int idx = reader.ReadByte();
+	int on = reader.ReadByte();
+
+	if (idx >= 1 && idx <= MAX_CLIENTS)
+	{
+		s_prone[idx].on = on != 0;
+		s_prone[idx].onTime = Emote_Now();
+	}
+
+	return 1;
+}
+
+static void Prone_Init(void)
+{
+	cl_prone_anim = CVAR_CREATE("cl_prone_anim", "1", FCVAR_ARCHIVE);
+	gEngfuncs.pfnHookUserMsg("Prone", MsgFunc_Prone);
+}
+
+float Prone_Phase(int player)
+{
+	if (player < 1 || player > MAX_CLIENTS)
+		return 0.0f;
+
+	return s_prone[player].phase;
+}
+
+static float Prone_Smooth(float u)
+{
+	return u * u * (3.0f - 2.0f * u);
+}
+
+static float Prone_AngleDiff(float a, float b)
+{
+	float d = fmod(a - b, 360.0f);
+
+	if (d > 180.0f)
+		d -= 360.0f;
+	else if (d < -180.0f)
+		d += 360.0f;
+
+	return d;
+}
+
+static float Prone_Yaw(int player, float look, float legs)
+{
+	float p = Prone_Phase(player);
+
+	if (p <= 0.0f)
+		return legs;
+
+	return legs + Prone_AngleDiff(look, legs) * Prone_Smooth(p);
+}
+
+static bool Prone_Trace(const float *from, const float *to, float *end)
+{
+	pmtrace_t tr;
+
+	gEngfuncs.pEventAPI->EV_PlayerTrace((float *)from, (float *)to, PM_WORLD_ONLY, -1, &tr);
+	VectorCopy(tr.endpos, end);
+	return !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f;
+}
+
+// slope of the floor under the body, the same as Prone_FloorTilt in patch_prone.py
+static float Prone_FloorTilt(const float *org, float yaw)
+{
+	const float rad = yaw * (M_PI / 180.0);
+	float a[3], b[3], top[3], floor0[3], floor1[3];
+
+	VectorCopy(org, a);
+	VectorCopy(org, b);
+	b[2] -= 36.0f;
+
+	if (!Prone_Trace(a, b, floor0))
+		return 0.0f;
+
+	b[0] = org[0] - cos(rad) * PRONE_TILT_LEN;
+	b[1] = org[1] - sin(rad) * PRONE_TILT_LEN;
+	b[2] = org[2];
+
+	if (Prone_Trace(a, b, top))
+	{
+		// the legs side goes up: look from higher
+		a[2] += 16.0f;
+		b[2] += 24.0f;
+
+		if (Prone_Trace(a, b, top))
+			return 0.0f;
+	}
+
+	VectorCopy(top, a);
+	VectorCopy(top, b);
+	b[2] -= 60.0f;
+
+	if (!Prone_Trace(a, b, floor1))
+		return 0.0f; // over an edge
+
+	float t = atan2(floor0[2] - floor1[2], PRONE_TILT_LEN) * (180.0 / M_PI);
+	return (t > 40.0f || t < -40.0f) ? 0.0f : t;
+}
+
+static void Prone_Frame(float now, bool newmap)
+{
+	if (newmap)
+	{
+		memset(s_prone, 0, sizeof(s_prone));
+		s_pronePMTime = -100.0f;
+	}
+
+	float dt = now - s_proneFrameT;
+	s_proneFrameT = now;
+
+	if (dt < 0.0f || dt > 0.5f)
+		dt = 0.0f;
+
+	if (s_pronePMRuns != g_uiPronePMRuns)
+	{
+		s_pronePMRuns = g_uiPronePMRuns;
+		s_pronePMTime = now;
+	}
+
+	const int local = Emote_LocalIndex();
+	const bool enabled = !cl_prone_anim || cl_prone_anim->value > 0.0f;
+	bool traceReady = false;
+
+	for (int i = 1; i <= MAX_CLIENTS; i++)
+	{
+		prone_state_t &p = s_prone[i];
+
+		// the message comes again every 2 s: none for a long time = the player has left
+		if (p.on && now - p.onTime > 5.0f)
+			p.on = false;
+
+		bool want = p.on, dead = false;
+		cl_entity_t *e = gEngfuncs.GetEntityByIndex(i);
+
+		if (i == local)
+		{
+			if (now - s_pronePMTime < 0.25f)
+				want = g_iPronePM != 0;
+
+			if (gHUD.m_Health.m_iHealth <= 0 || g_iUser1)
+				dead = true;
+		}
+		else if (e && e->curstate.sequence >= ANIM_FIRST_DEATH_SEQUENCE && e->curstate.sequence <= ANIM_LAST_DEATH_SEQUENCE)
+			dead = true;
+
+		if (dead || !enabled || !e)
+			want = false;
+
+		if (!want && p.phase <= 0.0f)
+		{
+			p.orgTime = 0.0f;
+			continue;
+		}
+
+		if (want)
+			p.phase = min(1.0f, p.phase + dt / PRONE_DOWN_TIME);
+		else
+			p.phase = max(0.0f, p.phase - dt / (dead ? 0.15f : PRONE_UP_TIME));
+
+		if (!e)
+		{
+			p.phase = 0.0f;
+			continue;
+		}
+
+		const bool ducked = (i == local && !dead) ? (gEngfuncs.pEventAPI->EV_LocalPlayerDucking() != 0) : (e->curstate.usehull == 1);
+		const float feet = ducked ? 18.0f : 36.0f;
+
+		if (p.orgTime <= 0.0f)
+		{
+			p.feet = feet;
+			p.crawl = p.speed = p.tilt = 0.0f;
+			p.yaw = e->angles[YAW];
+			VectorCopy(e->origin, p.org);
+			p.orgTime = now;
+			continue;
+		}
+
+		// the origin of the other players moves in 0.1 s (interpolation), the own one at once
+		if (i == local)
+			p.feet = feet;
+		else if (p.feet < feet)
+			p.feet = min(feet, p.feet + dt * 180.0f);
+		else
+			p.feet = max(feet, p.feet - dt * 180.0f);
+
+		if (dt > 0.0f)
+		{
+			const float rad = p.yaw * (M_PI / 180.0);
+			const float dx = (e->origin[0] - p.org[0]) / dt, dy = (e->origin[1] - p.org[1]) / dt;
+			const float all = sqrt(dx * dx + dy * dy);
+			float along = dx * cos(rad) + dy * sin(rad);
+
+			if (all > 400.0f)
+				along = 0.0f; // teleport
+			else
+				along = (along < -all * 0.3f) ? -all : all; // sideways: crawl forward
+
+			p.speed += (along - p.speed) * min(1.0f, dt * 8.0f);
+			VectorCopy(e->origin, p.org);
+			p.orgTime = now;
+
+			const bool moving = fabs(p.speed) > 6.0f;
+
+			p.crawl = moving ? min(1.0f, p.crawl + dt * 4.0f) : max(0.0f, p.crawl - dt * 4.0f);
+			p.cycle += bound(-100.0f, p.speed, 100.0f) * dt / PRONE_CRAWL_LEN;
+			p.cycle -= floor(p.cycle);
+
+			if (!traceReady)
+			{
+				traceReady = true;
+				gEngfuncs.pEventAPI->EV_SetTraceHull(2); // a point
+			}
+
+			const float d = Prone_FloorTilt(e->origin, p.yaw) - p.tilt;
+			const float step = 120.0f * dt;
+
+			p.tilt += bound(-step, d, step);
+		}
+	}
+}
+
+// an old emotes.mdl: say it once, the crouch animation is shown
+static bool Prone_Missing(const char *name)
+{
+	static bool told = false;
+
+	if (!told)
+	{
+		told = true;
+		gEngfuncs.Con_Printf("prone: models/player/emotes.mdl has no sequence \"%s\", install the new emotes.mdl\n", name);
+	}
+
+	return false;
+}
+
+// replaces the local bone pose (pos/q) by the lying pose; false = this player does not lie
+bool CGameStudioModelRenderer::StudioPronePose(int player, float pos[][3], vec4_t *q)
+{
+	const float phase = Prone_Phase(player);
+
+	if (phase <= 0.0f)
+		return false;
+
+	prone_state_t &p = s_prone[player];
+	model_t *amod = NULL;
+	studiohdr_t *ahdr = Emote_Model(&amod);
+
+	if (!ahdr)
+		return Prone_Missing("nam");
+
+	const int seqLie = Emote_FindSeq(ahdr, "nam"), seqCrawl = Emote_FindSeq(ahdr, "bo"), seqDown = Emote_FindSeq(ahdr, "nam_xuong");
+
+	if (seqLie < 0 || seqCrawl < 0 || seqDown < 0)
+		return Prone_Missing(seqLie < 0 ? "nam" : seqCrawl < 0 ? "bo" : "nam_xuong");
+
+	static float apos[MAXSTUDIOBONES][3], bpos[MAXSTUDIOBONES][3], epos[MAXSTUDIOBONES][3];
+	static vec4_t aq[MAXSTUDIOBONES], bq[MAXSTUDIOBONES], eq[MAXSTUDIOBONES];
+
+	studiohdr_t *playerHdr = m_pStudioHeader;
+	model_t *playerMod = m_pRenderModel;
+	mstudioseqdesc_t *all = (mstudioseqdesc_t *)((byte *)ahdr + ahdr->seqindex);
+
+	// StudioCalcRotations / StudioSlerpBones work on m_pStudioHeader / m_pRenderModel
+	m_pStudioHeader = ahdr;
+	m_pRenderModel = amod;
+
+	if (phase < 1.0f)
+	{
+		mstudioseqdesc_t *sd = all + seqDown;
+
+		StudioCalcRotations(apos, aq, sd, StudioGetAnim(amod, sd), phase * (sd->numframes - 1.001f));
+	}
+	else
+	{
+		mstudioseqdesc_t *sd = all + seqLie;
+
+		StudioCalcRotations(apos, aq, sd, StudioGetAnim(amod, sd), fmod((float)m_clTime * sd->fps, sd->numframes - 1.001f));
+
+		if (p.crawl > 0.0f)
+		{
+			sd = all + seqCrawl;
+			StudioCalcRotations(bpos, bq, sd, StudioGetAnim(amod, sd), p.cycle * (sd->numframes - 1.001f));
+			StudioSlerpBones(aq, apos, bq, bpos, Prone_Smooth(p.crawl));
+		}
+	}
+
+	m_pStudioHeader = playerHdr;
+	m_pRenderModel = playerMod;
+
+	const short *map = Emote_BoneMap(playerHdr, ahdr);
+	mstudiobone_t *pb = (mstudiobone_t *)((byte *)playerHdr + playerHdr->boneindex);
+	const int calf = Emote_Bone(playerHdr, "Bip01 L Calf");
+	float size = (calf >= 0) ? pb[calf].value[0] / PRONE_THIGH : 1.0f;
+
+	if (!(size > 0.3f && size < 3.0f))
+		size = 1.0f;
+
+	for (int i = 0; i < playerHdr->numbones; i++)
+	{
+		const int j = map[i];
+
+		VectorCopy(pos[i], epos[i]);
+
+		if (j < 0)
+		{
+			memcpy(eq[i], q[i], sizeof(vec4_t));
+			continue;
+		}
+
+		memcpy(eq[i], aq[j], sizeof(vec4_t));
+
+		if (pb[i].parent == -1)
+		{
+			epos[i][0] = apos[j][0] + PRONE_SHIFT * Prone_Smooth(phase);
+			epos[i][1] = apos[j][1];
+			epos[i][2] = (apos[j][2] + PRONE_STAND_Z) * size - p.feet;
+		}
+	}
+
+	// into and out of the normal animation
+	StudioSlerpBones(q, pos, eq, epos, min(1.0f, phase / 0.15f));
+	p.yaw = m_pCurrentEntity->angles[YAW];
+	return true;
+}
+
+// slope: turn the finished skeleton around the point of the floor under the origin
+void CGameStudioModelRenderer::StudioProneTilt(int player)
+{
+	prone_state_t &p = s_prone[player];
+	const float a = p.tilt * Prone_Smooth(p.phase) * (M_PI / 180.0);
+
+	if (fabs(a) < 0.01f || !IEngineStudio.IsHardware())
+		return;
+
+	const float y = m_pCurrentEntity->angles[YAW] * (M_PI / 180.0);
+	const float fx = cos(y), fy = sin(y), c = cos(a), s = sin(a);
+	const float pivot[3] = { m_pCurrentEntity->origin[0], m_pCurrentEntity->origin[1], m_pCurrentEntity->origin[2] - p.feet };
+
+	for (int i = 0; i < m_pStudioHeader->numbones; i++)
+	{
+		float (*m)[4] = (*m_pbonetransform)[i];
+
+		for (int k = 0; k < 4; k++)
+		{
+			float v[3] = { m[0][k], m[1][k], m[2][k] };
+
+			if (k == 3)
+				VectorSubtract(v, pivot, v);
+
+			const float f = v[0] * fx + v[1] * fy; // along the body
+			const float df = f * c - v[2] * s - f;
+
+			m[0][k] = v[0] + fx * df;
+			m[1][k] = v[1] + fy * df;
+			m[2][k] = v[2] * c + f * s;
+
+			if (k == 3)
+			{
+				m[0][k] += pivot[0];
+				m[1][k] += pivot[1];
+				m[2][k] += pivot[2];
+			}
+		}
+
+		MatrixCopy((*m_pbonetransform)[i], (*m_plighttransform)[i]);
+	}
+}
+
 // ---- first person: shadow and lower body of the local player ----
 //   cl_legs        - 0/1 draw the legs in first person (default 1)
 //   cl_legs_offset - how far the body is moved back, units (default 8)
@@ -2520,7 +2962,9 @@ void CGameStudioModelRenderer::StudioDrawLocalBody(void)
 			s_legsKickW = s_slideW[li];
 	}
 
-	const bool wantLegs = pLegs->value > 0.0f || s_legsKickW > 0.0f;
+	// PRONE: the legs lie behind the camera, not under it
+	const bool lying = Prone_Phase(Emote_LocalIndex()) > 0.0f;
+	const bool wantLegs = !lying && (pLegs->value > 0.0f || s_legsKickW > 0.0f);
 	const bool wantShadow = m_pCvarShadows->value >= 2.0f;
 
 	if (!wantLegs && !wantShadow)
