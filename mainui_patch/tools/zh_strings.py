@@ -623,6 +623,8 @@ ZH = {
 "Original rules: bomb / hostage rounds.": "原版规则：爆破 / 解救人质回合。",
 "Round time, money... are in the Game tab.": "回合时间、金钱等在“游戏”页设置。",
 "Free: always $16000, buy anywhere.": "免费：始终 $16000，随地都可购买。",
+"Plugin mode (AMX Mod X), played on the classic rules.": "AMX Mod X 模式，使用原版规则。",
+"No plugins-mode.ini file: this mode will not load.": "没有 plugins-mode.ini 文件：不会使用此模式。",
 # [cs16-studio] map builder
 "Block size: 1": "方块大小：1",
 "Block size: 0.5": "方块大小：0.5",
