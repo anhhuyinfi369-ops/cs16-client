@@ -1047,3 +1047,27 @@ ZH.update({
 "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl...": "列表中没有刀。模型放到 models/knife/，文件名 v_knife_1.mdl、v_knife_2.mdl...",
 "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet": "只显示 knife.txt 中的刀，例如：1 Bayonet",
 })
+
+# [buyteams] buy menu
+ZH.update({
+"Buy menu": "购买武器",
+"Auto buy ammo": "自动购买弹药",
+"Other style": "切换样式",
+"Rifles and snipers": "步枪与狙击枪",
+"SMG, shotguns, M249": "冲锋枪、霰弹枪、M249",
+"Current inventory": "当前装备",
+"Buy time left": "剩余购买时间",
+"Re-buy previous": "重复上次购买",
+"Weapon": "武器",
+"Go back": "返回",
+"Snipers": "狙击步枪",
+"Exit menu": "退出",
+"Kevlar": "防弹衣",
+"Kevlar + Helmet": "防弹衣+头盔",
+"HE Grenade": "高爆手雷",
+"Flashbang": "闪光弹",
+"Smoke Grenade": "烟雾弹",
+"Night Vision": "夜视仪",
+"Defuse Kit": "拆弹工具",
+"Tactical Shield": "战术盾牌",
+})
