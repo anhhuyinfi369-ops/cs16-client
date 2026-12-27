@@ -1246,6 +1246,101 @@ static void PM_SlideReduceTimer()
 }
 // [slide] ---------------------------------------------------------------------------------------
 
+// [prone] ---- lie down and crawl ---------------------------------------------------------------
+// No extra state is sent: lying = the button IN_PRONE + the duck hull, and the height of the eye
+// (view_ofs, already predicted) says how far the player has gone down.
+// physinfo key "prn" = crawl speed in percent of the run speed, no key or 0 = not allowed.
+// The server has the same code (regamedll_patch/patch_prone.py): keep both the same.
+#define IN_PRONE        IN_RUN
+#define PRONE_VIEW      -1.0f	// eye above the origin of the duck hull = 17 units above the floor
+#define PRONE_VIEW_TIME 0.3f	// seconds between the crouching eye and the lying eye
+
+int g_iPronePM = 0;				// 1 = the last move was lying / going down
+unsigned int g_uiPronePMRuns = 0;	// counts the moves (the client sees that prediction runs)
+
+static float PM_ProneSpeed()
+{
+	const char *v = pmove->PM_Info_ValueForKey(pmove->physinfo, "prn");
+	float f = (v && v[0]) ? (float)atof(v) * 0.01f : 0.0f;
+
+	if (!(f > 0.0f)) return 0.0f;
+	return (f > 1.0f) ? 1.0f : f;
+}
+
+// the eye is lower than when crouching: lying, going down or getting up
+static int PM_ProneLow()
+{
+	return ((pmove->flags & FL_DUCKING) && !pmove->dead && pmove->view_ofs[2] < PM_VEC_DUCK_VIEW - 0.2f) ? 1 : 0;
+}
+
+// start of PM_Duck
+static void PM_ProneCheck()
+{
+	g_uiPronePMRuns++;
+	g_iPronePM = 0;
+
+	if (pmove->dead)
+		return;
+
+	if ((pmove->cmd.buttons & IN_PRONE) && PM_ProneSpeed() > 0.0f
+		&& pmove->movetype == MOVETYPE_WALK && !g_onladder && pmove->waterlevel < 2
+		&& !(pmove->iuser3 & (1 << 4))	// PLAYER_PREVENT_DUCK
+		&& (pmove->onground != -1 || PM_ProneLow()))
+	{
+		g_iPronePM = 1;
+		// ReGameDLL uses this bit for a faster run when fuser3 is set
+		pmove->cmd.buttons &= ~IN_RUN;
+	}
+
+	const int low = PM_ProneLow();
+
+	if (g_iPronePM || low)
+	{
+		// ducked the whole time; when getting up the hull grows only after the eye is up again
+		pmove->cmd.buttons |= IN_DUCK;
+		// no jump from the floor (PM_Jump wants a new press)
+		pmove->oldbuttons |= IN_JUMP;
+	}
+
+	if ((pmove->flags & FL_DUCKING) && (g_iPronePM || low))
+	{
+		const float step = (PM_VEC_DUCK_VIEW - PRONE_VIEW) / PRONE_VIEW_TIME * pmove->frametime;
+
+		if (g_iPronePM)
+		{
+			pmove->view_ofs[2] -= step;
+
+			if (pmove->view_ofs[2] < PRONE_VIEW)
+				pmove->view_ofs[2] = PRONE_VIEW;
+		}
+		else
+		{
+			pmove->view_ofs[2] += step;
+
+			if (pmove->view_ofs[2] > PM_VEC_DUCK_VIEW - 0.2f)
+				pmove->view_ofs[2] = PM_VEC_DUCK_VIEW;
+		}
+	}
+}
+
+// the crouch speed was applied already: down to the crawl speed
+static void PM_ProneMove()
+{
+	if (!g_iPronePM && !PM_ProneLow())
+		return;
+
+	float speed = PM_ProneSpeed();
+
+	if (speed <= 0.0f || speed >= PLAYER_DUCKING_MULTIPLIER)
+		return;
+
+	speed /= PLAYER_DUCKING_MULTIPLIER;
+	pmove->cmd.forwardmove *= speed;
+	pmove->cmd.sidemove *= speed;
+	pmove->cmd.upmove *= speed;
+}
+// [prone] ------------------------------------------------------------------------------------------
+
 void PM_Friction()
 {
 	float *vel;
@@ -1303,6 +1398,10 @@ void PM_Friction()
 		// Bleed off some speed, but if we have less than the bleed
 		// threshhold, bleed the theshold amount.
 		control = (speed < pmove->movevars->stopspeed) ? pmove->movevars->stopspeed : speed;
+
+		// [prone] the crawl is slower than sv_stopspeed, which would stop it completely
+		if (g_iPronePM || PM_ProneLow())
+			control = (speed < 10.0f) ? 10.0f : speed;
 
 		// Add the amount to t'he drop amount.
 		drop += friction * (control * pmove->frametime);
@@ -2050,6 +2149,8 @@ void PM_UnDuck()
 
 void PM_Duck()
 {
+	PM_ProneCheck(); // [prone]
+
 	int buttonsChanged = (pmove->oldbuttons ^ pmove->cmd.buttons);	// These buttons have changed this frame
 	int nButtonPressed =  buttonsChanged & pmove->cmd.buttons;		// The changed ones still down are "pressed"
 
@@ -2081,7 +2182,10 @@ void PM_Duck()
 #endif
 
 	// [slide] run + duck = slide
-	PM_SlideCheck(duckpressed);
+	if (g_iPronePM || PM_ProneLow()) /* [prone] */
+		PM_SlideStop();
+	else
+		PM_SlideCheck(duckpressed);
 
 	if (pmove->dead || (!(pmove->cmd.buttons & IN_DUCK) && !pmove->bInDuck && !(pmove->flags & FL_DUCKING)))
 	{
@@ -2091,10 +2195,11 @@ void PM_Duck()
 	pmove->cmd.forwardmove *= PLAYER_DUCKING_MULTIPLIER;
 	pmove->cmd.sidemove *= PLAYER_DUCKING_MULTIPLIER;
 	pmove->cmd.upmove *= PLAYER_DUCKING_MULTIPLIER;
+	PM_ProneMove(); // [prone]
 
 	if (pmove->cmd.buttons & IN_DUCK)
 	{
-		if ((nButtonPressed & IN_DUCK) && !(pmove->flags & FL_DUCKING))
+		if (((nButtonPressed & IN_DUCK) || (g_iPronePM && !pmove->bInDuck) /* [prone] */) && !(pmove->flags & FL_DUCKING))
 		{
 			// Use 1 second so super long jump will work
 			pmove->flDuckTime = 1000;
