@@ -1,7 +1,7 @@
 # Builds for Android arm64-v8a (64-bit) and armeabi-v7a (32-bit), with the patches:
 #   libmenu_android_{arm64,armv7l}.so   (menu, mainui_patch)
 #   libclient_android_{arm64,armv7l}.so (client)
-#   libcs_android_{arm64,armv7l}.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, AMXX crash fix)
+#   libcs_android_{arm64,armv7l}.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, buy guns of both teams, AMXX crash fix)
 # Each ABI is a separate job and a separate artifact.
 # Start it by hand: Actions tab -> "Build libmenu + libclient + libcs (arm64 + armv7)" -> Run workflow.
 name: Build libmenu + libclient + libcs (arm64 + armv7)
@@ -147,6 +147,14 @@ jobs:
             python3 regamedll_patch/patch_studio.py 3rdparty/ReGameDLL_CS
           else
             echo "No regamedll_patch/patch_studio.py, blocks of the map builder all sound like concrete"
+          fi
+
+      - name: Apply ReGameDLL patches (buy guns of both teams)
+        run: |
+          if [ -f regamedll_patch/patch_buyteams.py ]; then
+            python3 regamedll_patch/patch_buyteams.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_buyteams.py, a team cannot buy the guns of the other team"
           fi
 
       - name: Configure (client + menu + server)
