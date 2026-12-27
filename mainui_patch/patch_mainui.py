@@ -1030,9 +1030,9 @@ else:
 
 # ---- 7. [nametags] classic team menu (team picture + members) and buy menu (one window:
 #         categories, weapons with prices, picture, stats, buy button)
-#         copies mainui_patch/menus/client/JoinGame.cpp and BuyMenu.cpp over mainui_cpp/menus/client/
+#         copies mainui_patch/menus/client/JoinGame.cpp and BuyMenu*.cpp/.h over mainui_cpp/menus/client/
 NT = '[nametags]'
-for fname in ('JoinGame.cpp', 'BuyMenu.cpp'):
+for fname in ('JoinGame.cpp', 'BuyMenu.cpp', 'BuyMenu.h', 'BuyMenuWheel.cpp'):
     src = os.path.join(here, 'menus', 'client', fname)
     dst = os.path.join(root, 'menus', 'client', fname)
     if not os.path.exists(src):
@@ -1042,6 +1042,25 @@ for fname in ('JoinGame.cpp', 'BuyMenu.cpp'):
     else:
         shutil.copyfile(src, dst)
         print('copied (%s): menus/client/%s' % (NT, fname))
+
+# [buyteams] cvars of the buy menus: registered in UI_Init, before config.cfg is executed,
+# otherwise the saved values are lost
+BT = '[buyteams]'
+bt_path = os.path.join(root, 'BaseMenu.cpp')
+bt = read(bt_path)
+bt_re = re.compile(r'\n([ \t]*)EngFuncs\s*::\s*CvarRegister\s*\(\s*"ui_cs_autofill"[^\n]*')
+if BT in bt:
+    print('already patched (%s cvars): BaseMenu.cpp' % BT)
+else:
+    m = bt_re.search(bt)
+    if not m:
+        print('WARNING: ui_cs_autofill not found in BaseMenu.cpp, the style of the buy menu is not saved')
+    else:
+        bt = (bt[:m.end()] + '\n' + m.group(1) + '// %s buy menu: 0 = CSO, 1 = wheel; last bought set of the CSO one' % BT
+              + '\n' + m.group(1) + 'EngFuncs::CvarRegister( "ui_buy_style", "1", FCVAR_ARCHIVE );'
+              + '\n' + m.group(1) + 'EngFuncs::CvarRegister( "ui_buy_set", "- - -", FCVAR_ARCHIVE );' + bt[m.end():])
+        write(bt_path, bt)
+        print('patched (%s cvars): BaseMenu.cpp' % BT)
 
 
 # ---- 8. [cs16-zh] Simplified Chinese menu (ui_vietnamese 2, Options -> Video -> Language)
