@@ -11,6 +11,8 @@ Knives, numbers 1 to 99:
 Small pictures for this window (bmp, tga or png), number 0 = the usual ones:
   models/texture/hands/icon/M_S_<number>.bmp, F_S_<number>.bmp   256x256
   models/knife/icon/v_knife_<number>.bmp                         512x192
+The large picture on the right has the same name in the folder icon/big/ (688x512), without
+one the small picture is shown there.
 A glove without one shows its own picture. No model is loaded here, that is slow on a phone.
 
 Only what is written in the lists (UTF-8) is shown, in the order of the list:
@@ -34,6 +36,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 
 #include <ctype.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "PCWindow.h"
@@ -44,29 +47,49 @@ void UI_Gloves_Menu( void );
 #define KNIFE_DIR  "models/knife/"
 #define INV_MAX    99
 #define ICON_DIR   "icon/"
+#define BIG_DIR    "icon/big/"
 
-// cards of a page: columns, rows, size, distance, size of the picture
-struct invGrid_t { int cols, rows; float w, h, stepX, stepY, picW, picH; };
-static const invGrid_t s_glove = { 5, 2, 127, 143, 135, 150, 113, 113 };
-static const invGrid_t s_knife = { 3, 3, 219, 102, 226.5f, 106, 205, 77 };
+// layout: kinds, names, large picture from left to right
+#define INV_TOP    30
+#define INV_H      456
+#define INV_KIND_W 139
+#define INV_KIND_H 55       // 8 kinds fit, with more the column scrolls
+#define INV_LIST_X 140
+#define INV_LIST_W 206
+#define INV_ROW_H  38
+#define INV_BOX_X  346
+#define INV_BOX_W  613
+#define INV_CAP_H  52       // strip with the name over the picture
 
+#define INV_ID_KINDS 20
+#define INV_ID_LIST  21     // + kind
+
+// a further kind: one more here, in s_invTabs and s_invCvar, and its files in FindFiles / ReadList
 enum { INV_MALE = 0, INV_FEMALE, INV_KNIFE, INV_COUNT };
 
 static const char *s_invTabs[INV_COUNT] = { "Male hands", "Female hands", "Knife skin" };
 static const char *s_invCvar[INV_COUNT] = { "cl_glove_male", "cl_glove_female", "cl_knife_skin" };
 
+// some engines give NULL for a cvar that is not there
+static bool HasCvar( const char *name )
+{
+	const char *s = EngFuncs::GetCvarString( name );
+	return s && s[0];
+}
+
 class CMenuPCGloves : public CPCWindow
 {
 public:
-	CMenuPCGloves() : CPCWindow( "CMenuPCGloves", "Inventory", 700, 430 ), m_iTab( 0 ), m_bMayLoad( false )
+	CMenuPCGloves() : CPCWindow( "CMenuPCGloves", "Inventory", 960, 500 ), m_iTab( 0 ), m_iLargeTab( -1 ), m_iRow( 0 )
 	{
-		memset( m_iPage, 0, sizeof( m_iPage ));
 		memset( m_iCount, 0, sizeof( m_iCount ));
 		memset( m_usual, 0, sizeof( m_usual ));
 		memset( m_iPick, 0, sizeof( m_iPick ));
+		memset( &m_large, 0, sizeof( m_large ));
 	}
 	void Show() override;
 	void DrawContents( void ) override;
+	void DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected ) override;
 	void OnClose( void ) override { Leave(); }
 
 private:
@@ -82,9 +105,13 @@ private:
 	void FindFiles( void );
 	void ReadList( bool knives );
 	void AddItem( int kind, int number, const char *name );
-	void Card( const invGrid_t &gr, int slot, item_t &g );
-	void PageCards( void );
-	void IconName( int kind, int number, char *out, int size ) const;
+	int DarkList( int id, float x, float w, int rows, float rowH, pcListState_t &st );
+	void Page( void );
+	void DrawLarge( int row );
+	void ListFill( int x, int y, int w, int h, unsigned int color );
+	void FindIcons( bool big );
+	void IconName( int kind, int number, char *out, int size, bool big = false ) const;
+	item_t &Item( int row ) { return row > 0 ? m_list[m_iTab][row - 1] : m_usual[m_iTab]; }
 	static void FreeItem( item_t &g );
 	void FreePictures( void );
 	void Leave( void ) { FreePictures(); Hide(); }
@@ -93,13 +120,18 @@ private:
 	item_t m_usual[INV_COUNT];  // number 0
 	int m_iPick[INV_COUNT];     // chosen here, goes to the cvars with OK
 	int m_iCount[INV_COUNT];
-	int m_iPage[INV_COUNT];
+	pcListState_t m_scroll[INV_COUNT];
+	pcListState_t m_kindScroll;
+	item_t m_large;             // the large picture, only one is loaded
+	int m_iLargeTab;
+	int m_iRow;                 // line of the chosen one
+	pcFont_t m_fName;
 	int m_iTab;
-	bool m_bMayLoad;
 
 	// files that are there: bit n = the n-th kind of file name, see AddItem
 	unsigned char m_have[INV_COUNT][INV_MAX + 1];
 	unsigned char m_icon[INV_COUNT][INV_MAX + 1];
+	unsigned char m_big[INV_COUNT][INV_MAX + 1];
 };
 
 void CMenuPCGloves::Show( void )
@@ -118,14 +150,14 @@ void CMenuPCGloves::Show( void )
 		Q_strncpy( u.name, L( k == INV_KNIFE ? "Usual knife" : "Usual hands" ), sizeof( u.name ));
 		if( m_icon[k][0] ) IconName( k, 0, u.file, sizeof( u.file ));
 
-		// open the page with the chosen one
-		const invGrid_t &gr = k == INV_KNIFE ? s_knife : s_glove;
+		// the chosen one is in the middle of the list
 		m_iPick[k] = (int)EngFuncs::GetCvarFloat( s_invCvar[k] );
-		m_iPage[k] = 0;
+		m_scroll[k] = pcListState_t();
 		for( int i = 0; i < m_iCount[k]; i++ )
 			if( m_list[k][i].number == m_iPick[k] )
-				m_iPage[k] = ( i + 1 ) / ( gr.cols * gr.rows );
+				m_scroll[k].scroll = (float)( U( INV_ROW_H ) * ( i - 3 ));
 	}
+	m_iLargeTab = -1;
 	CPCWindow::Show();
 }
 
@@ -139,6 +171,8 @@ void CMenuPCGloves::FreeItem( item_t &g )
 
 void CMenuPCGloves::FreePictures( void )
 {
+	FreeItem( m_large );
+	m_iLargeTab = -1;
 	for( int k = 0; k < INV_COUNT; k++ )
 	{
 		FreeItem( m_usual[k] );
@@ -198,11 +232,21 @@ void CMenuPCGloves::FindFiles( void )
 			m_have[INV_KNIFE][n] = 1;
 	}
 
-	memset( m_icon, 0, sizeof( m_icon ));
+	FindIcons( false );
+	FindIcons( true );
+}
+
+void CMenuPCGloves::FindIcons( bool big )
+{
+	unsigned char ( *have )[INV_MAX + 1] = big ? m_big : m_icon;
+	const char *ext = "";
+	memset( have, 0, sizeof( m_icon ));
 	for( int d = 0; d < 2; d++ )
 	{
-		numFiles = 0;
-		files = EngFuncs::GetFilesList( d ? KNIFE_DIR ICON_DIR "*" : GLOVE_DIR ICON_DIR "*", &numFiles, false );
+		char mask[64];
+		int numFiles = 0;
+		snprintf( mask, sizeof( mask ), "%s%s*", d ? KNIFE_DIR : GLOVE_DIR, big ? BIG_DIR : ICON_DIR );
+		char **files = EngFuncs::GetFilesList( mask, &numFiles, false );
 		for( int i = 0; files && i < numFiles; i++ )
 		{
 			const char *s = strrchr( files[i], '/' );
@@ -213,17 +257,18 @@ void CMenuPCGloves::FindFiles( void )
 			const int n = FileNumber( s + ( d ? 8 : 4 ), &ext );
 			for( int e = 0; n >= 0 && e < 3; e++ )
 				if( !stricmp( ext, s_exts[e] ))
-					m_icon[kind][n] |= 1 << e;
+					have[kind][n] |= 1 << e;
 		}
 	}
 }
 
-void CMenuPCGloves::IconName( int kind, int number, char *out, int size ) const
+void CMenuPCGloves::IconName( int kind, int number, char *out, int size, bool big ) const
 {
-	static const char *names[INV_COUNT] = { GLOVE_DIR ICON_DIR "M_S_", GLOVE_DIR ICON_DIR "F_S_", KNIFE_DIR ICON_DIR "v_knife_" };
+	static const char *names[INV_COUNT] = { "M_S_", "F_S_", "v_knife_" };
+	const unsigned char have = big ? m_big[kind][number] : m_icon[kind][number];
 	int e = 0;
-	while( e < 2 && !( m_icon[kind][number] & ( 1 << e ))) e++;
-	snprintf( out, size, "%s%d.%s", names[kind], number, s_exts[e] );
+	while( e < 2 && !( have & ( 1 << e ))) e++;
+	snprintf( out, size, "%s%s%s%d.%s", kind == INV_KNIFE ? KNIFE_DIR : GLOVE_DIR, big ? BIG_DIR : ICON_DIR, names[kind], number, s_exts[e] );
 }
 
 // a line of the list; nothing happens when the file is missing or the number is there already
@@ -329,116 +374,168 @@ void CMenuPCGloves::ReadList( bool knives )
 	EngFuncs::COM_FreeFile( file );
 }
 
-// picture + name, a tap chooses it
-void CMenuPCGloves::Card( const invGrid_t &gr, int slot, item_t &g )
+// the scissor does not hold for filled boxes: keep them inside the list
+void CMenuPCGloves::ListFill( int x, int y, int w, int h, unsigned int color )
 {
-	const pcScheme_t &s = g_pcScheme;
-	const int x = X( 14 + ( slot % gr.cols ) * gr.stepX ), y = Y( 72 + ( slot / gr.cols ) * gr.stepY );
-	const int w = U( gr.w ), h = U( gr.h ), picW = U( gr.picW ), picH = U( gr.picH );
-	const int px = x + ( w - picW ) / 2, py = y + U( 4 ), nameH = y + h - ( py + picH ) - 1;
-	const bool on = m_iPick[m_iTab] == g.number;
-
-	PC_Box( x, y, w, h, s.bgDark, !on );
-	if( on )
-	{
-		const int t = U( 2 ) < 2 ? 2 : U( 2 );
-		UI_DrawRectangleExt( x, y, w, h, s.accent, t );
-	}
-
-	if( !g.loaded && ( m_bMayLoad || !g.file[0] ))
-	{
-		g.loaded = true;
-		if( g.file[0] )
-		{
-			m_bMayLoad = false; // one picture per frame, the window stays quick
-			g.pic = EngFuncs::PIC_Load( g.file );
-		}
-	}
-	if( g.pic )
-	{
-		EngFuncs::PIC_Set( g.pic, 255, 255, 255 );
-		EngFuncs::PIC_Draw( px, py, picW, picH );
-	}
-	else
-	{
-		UI_FillRect( px, py, picW, picH, PackRGBA( 58, 60, 62, 255 ));
-		PC_Text( Font(), px, py, picW, picH, !g.loaded ? "..." : ( g.number ? "No picture" : "X" ), s.textDim, QM_CENTER );
-	}
-
-	EngFuncs::PIC_EnableScissor( x + 2, y, w - 4, h );
-	PC_Text( Font(), x + 2, py + picH, w - 4, nameH, g.name, on ? s.textBright : s.text,
-		PC_TextW( Font(), g.name ) > w - 4 ? QM_LEFT : QM_CENTER ); // too long: the start stays readable
-	EngFuncs::PIC_DisableScissor();
-
-	if( !Modal() && ClickedIn( x, y, w, h ))
-	{
-		in.released = false;
-		m_iPick[m_iTab] = g.number;
-		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
-	}
+	const int top = Q_max( y, Y( INV_TOP ));
+	const int bottom = Q_min( y + h, Y( INV_TOP ) + U( INV_H ));
+	if( bottom > top ) UI_FillRect( x, top, w, bottom - top, color );
 }
 
-void CMenuPCGloves::PageCards( void )
+// rows of both columns
+void CMenuPCGloves::DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected )
 {
-	const invGrid_t &gr = m_iTab == INV_KNIFE ? s_knife : s_glove;
-	const int perPage = gr.cols * gr.rows;
-	const int total = m_iCount[m_iTab] + 1; // + the usual one
-	const int pages = ( total + perPage - 1 ) / perPage;
-	int &page = m_iPage[m_iTab];
-
-	for( int i = 0; i < perPage; i++ )
+	const pcScheme_t &s = g_pcScheme;
+	if( listId == INV_ID_KINDS )
 	{
-		const int k = page * perPage + i;
-		if( k >= total ) break;
-		Card( gr, i, k ? m_list[m_iTab][k - 1] : m_usual[m_iTab] );
+		const int gap = U( 7 ), bx = x + U( 5 ), by = y + gap, bw = w - U( 5 ), bh = h - gap;
+		selected = row == m_iTab;
+		ListFill( bx, by, bw, bh, selected ? s.selBg : PackRGBA( 52, 59, 46, 255 ));
+		PC_Text( Font(), bx, by, bw, bh, L( s_invTabs[row] ), selected ? s.textBright : s.text, QM_CENTER );
+		return;
+	}
+	selected = row == m_iRow;
+	if( selected ) ListFill( x, y, w, h, s.selBg );
+	PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, Item( row ).name, selected ? s.textBright : s.text, QM_LEFT );
+}
+
+// List() on a dark column, with a thin bar in place of its wide one
+int CMenuPCGloves::DarkList( int id, float fx, float fw, int rows, float rowH, pcListState_t &st )
+{
+	const pcScheme_t saved = g_pcScheme;
+	const unsigned int dark = PackRGBA( 30, 34, 28, 255 );
+	const int x = X( fx ), y = Y( INV_TOP ), w = U( fw ), h = U( INV_H ), strip = U( 16 ) + 1;
+	bool twice;
+
+	g_pcScheme.bg = g_pcScheme.bgDark = g_pcScheme.borderLight = g_pcScheme.borderDark = dark;
+	const int row = List( id, fx, INV_TOP, fw, INV_H, rows, rowH, -1, st, twice );
+	g_pcScheme = saved;
+
+	const int total = rows * U( rowH );
+	UI_FillRect( x + w - strip, y, strip, h, dark );
+	if( total > h )
+	{
+		const int barH = Q_max( h * h / total, U( 20 )), maxScroll = total - h + 2;
+		UI_FillRect( x + w - U( 9 ), y + (int)(( h - barH ) * ( st.scroll / maxScroll )), U( 5 ), barH, saved.borderLight );
+	}
+	return row;
+}
+
+// the chosen one: large picture, name and number
+void CMenuPCGloves::DrawLarge( int row )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int x = X( INV_BOX_X ), y = Y( INV_TOP ), w = X( INV_BOX_X + INV_BOX_W ) - x, h = U( INV_H );
+	item_t &g = Item( row );
+
+	UI_FillRect( x, y, w, h, PackRGBA( 46, 48, 52, 255 ));
+
+	if( m_iLargeTab != m_iTab || m_large.number != g.number )
+	{
+		FreeItem( m_large );
+		m_iLargeTab = m_iTab;
+		m_large.number = g.number;
+		m_large.file[0] = 0;
+		if( m_big[m_iTab][g.number] )
+			IconName( m_iTab, g.number, m_large.file, sizeof( m_large.file ), true );
+	}
+	if( m_large.file[0] && !m_large.loaded )
+	{
+		m_large.loaded = true;
+		m_large.pic = EngFuncs::PIC_Load( m_large.file );
+	}
+	if( !m_large.pic && !g.loaded )
+	{
+		g.loaded = true;
+		if( g.file[0] ) g.pic = EngFuncs::PIC_Load( g.file );
 	}
 
-	if( total == 1 )
+	const HIMAGE pic = m_large.pic ? m_large.pic : g.pic;
+	if( pic )
 	{
-		const float x = 14 + gr.stepX + 12, w = 686 - x;
-		if( m_iTab == INV_KNIFE )
+		// not stretched: hands fill the panel (a bit is cut off if the shape differs), knives stay whole
+		const int iw = EngFuncs::PIC_Width( pic ), ih = EngFuncs::PIC_Height( pic );
+		if( iw > 0 && ih > 0 )
 		{
-			LabelWrap( x, 90, w, 60, "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl..." );
-			LabelWrap( x, 150, w, 60, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
-		}
-		else
-		{
-			LabelWrap( x, 100, w, 60, m_iTab == INV_FEMALE ? "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp..."
-				: "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp..." );
-			LabelWrap( x, 160, w, 60, "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black" );
+			const float kw = (float)w / iw, kh = (float)h / ih;
+			const float k = m_large.pic && ( m_iTab != INV_KNIFE || fabs( kw / kh - 1.0f ) < 0.02f ) ? Q_max( kw, kh ) : Q_min( kw, kh );
+			const int pw = Q_min( w, (int)( iw * k + 0.5f )), ph = Q_min( h, (int)( ih * k + 0.5f ));
+			wrect_t rc;
+			rc.left = Q_max( 0, (int)(( iw - pw / k ) / 2 ));
+			rc.right = iw - rc.left;
+			rc.top = Q_max( 0, (int)(( ih - ph / k ) / 2 ));
+			rc.bottom = ih - rc.top;
+			EngFuncs::PIC_Set( pic, 255, 255, 255 );
+			EngFuncs::PIC_Draw( x + ( w - pw ) / 2, y + ( h - ph ) / 2, pw, ph, &rc );
 		}
 	}
+	else
+		PC_Text( Font(), x, y, w, h - U( INV_CAP_H ), "No picture", s.textDim, QM_CENTER );
 
-	if( pages > 1 )
+	// the buttons are on the right of the strip
+	const int capH = U( INV_CAP_H ), ty = y + h - capH, tw = U( 340 );
+	UI_FillRect( x, ty, w, capH, PackRGBA( 20, 24, 18, 160 ));
+	if( row > 0 )
 	{
 		char txt[32];
-		snprintf( txt, sizeof( txt ), "%d / %d", page + 1, pages );
-		if( Button( 10, 14, 392, 44, 28, "<", false, page > 0 )) page--;
-		PC_Text( Font(), X( 62 ), Y( 392 ), U( 70 ), U( 28 ), txt, g_pcScheme.text, QM_CENTER );
-		if( Button( 11, 136, 392, 44, 28, ">", false, page < pages - 1 )) page++;
+		snprintf( txt, sizeof( txt ), "%d / %d", row, m_iCount[m_iTab] );
+		PC_Text( Font(), x + U( 14 ), ty + U( 29 ), tw, U( 18 ), txt, s.textDim, QM_LEFT );
 	}
+	PC_Text( m_fName.GetPx( s.titleFont, U( 18 )), x + U( 14 ), ty + ( row > 0 ? U( 3 ) : 0 ), tw, row > 0 ? U( 28 ) : capH, g.name, s.textBright, QM_LEFT );
+}
+
+void CMenuPCGloves::Page( void )
+{
+	const int kind = m_iTab;
+	int sel = 0;
+	for( int i = 0; i < m_iCount[kind]; i++ )
+		if( m_list[kind][i].number == m_iPick[kind] ) sel = i + 1;
+
+	m_iRow = sel; // DrawListRow marks it, not List()
+	const int row = DarkList( INV_ID_LIST + kind, INV_LIST_X, INV_LIST_W, m_iCount[kind] + 1, INV_ROW_H, m_scroll[kind] );
+	if( row >= 0 )
+	{
+		sel = row;
+		m_iPick[kind] = Item( row ).number;
+	}
+	DrawLarge( sel );
+
+	if( m_iCount[kind] > 0 )
+		return;
+
+	// how to add some, on top of the empty picture
+	const float x = INV_BOX_X + 20, w = INV_BOX_W - 40;
+	UI_FillRect( X( INV_BOX_X ), Y( INV_TOP ), U( INV_BOX_W ), U( INV_H - INV_CAP_H ), g_pcScheme.bgDark );
+	if( kind == INV_KNIFE )
+	{
+		LabelWrap( x, 100, w, 60, "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl..." );
+		LabelWrap( x, 160, w, 60, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
+		return;
+	}
+	LabelWrap( x, 100, w, 60, kind == INV_FEMALE ? "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp..."
+		: "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp..." );
+	LabelWrap( x, 160, w, 60, "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black" );
 }
 
 void CMenuPCGloves::DrawContents( void )
 {
-	m_iTab = Tabs( 14, 38, s_invTabs, INV_COUNT, m_iTab );
-	UI_FillRect( X( 14 ), Y( 63 ), U( 672 ), 1, g_pcScheme.borderLight );
-	m_bMayLoad = true;
+	const int kind = DarkList( INV_ID_KINDS, 1, INV_KIND_W, INV_COUNT, INV_KIND_H, m_kindScroll );
+	if( kind >= 0 ) m_iTab = kind;
 
-	if( EngFuncs::GetCvarString( s_invCvar[m_iTab] )[0] == 0 )
-		LabelWrap( 30, 100, 640, 60, "This needs the new client library." );
-	else PageCards();
+	if( !HasCvar( s_invCvar[m_iTab] ))
+		LabelWrap( INV_LIST_X + 20, 100, 640, 60, "This needs the new client library." );
+	else Page();
 
-	if( Button( 901, 496, 394, 90, 26, "OK", true ))
+	if( Button( 901, 712, 443, 114, 34, "OK", true ))
 	{
 		for( int k = 0; k < INV_COUNT; k++ )
-			if( EngFuncs::GetCvarString( s_invCvar[k] )[0] && m_iPick[k] != (int)EngFuncs::GetCvarFloat( s_invCvar[k] ))
+			if( HasCvar( s_invCvar[k] ) && m_iPick[k] != (int)EngFuncs::GetCvarFloat( s_invCvar[k] ))
 				SetCvarValue( s_invCvar[k], (float)m_iPick[k] );
 		EngFuncs::ClientCmd( false, "host_writeconfig\n" );
 		ForgetSavedCvars();
 		Leave();
 	}
-	else if( Button( 902, 596, 394, 90, 26, "Cancel" )) OnClose();
+	else if( Button( 902, 834, 443, 114, 34, "Cancel" )) OnClose();
 }
 
 // ---------------------------------------------------------------------------
