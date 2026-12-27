@@ -157,6 +157,14 @@ jobs:
             echo "No regamedll_patch/patch_buyteams.py, a team cannot buy the guns of the other team"
           fi
 
+      - name: Apply ReGameDLL patches (lie down and crawl)
+        run: |
+          if [ -f regamedll_patch/patch_prone.py ]; then
+            python3 regamedll_patch/patch_prone.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_prone.py, server without lying down"
+          fi
+
       - name: Configure (client + menu + server)
         run: |
           NDK=$ANDROID_HOME/ndk/28.2.13676358
