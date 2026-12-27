@@ -51,6 +51,8 @@ int CHudBattery::VidInit( void )
 }
 
 
+int g_iBuyArmor = 0; // [buyteams] 0 none, 1 vest, 2 vest + helmet (BuyInfo_Update in hud.cpp)
+
 int CHudBattery:: MsgFunc_Battery(const char *pszName, int iSize, void *pbuf )
 {
 	BufferReader reader( pszName, pbuf, iSize );
@@ -65,6 +67,7 @@ int CHudBattery:: MsgFunc_Battery(const char *pszName, int iSize, void *pbuf )
 		if( m_iBat < 0 )
 			m_enArmorType = Vest;
 	}
+	g_iBuyArmor = m_iBat <= 0 ? 0 : m_enArmorType == VestHelm ? 2 : 1;
 
 	return 1;
 }
@@ -145,6 +148,7 @@ int CHudBattery::MsgFunc_ArmorType(const char *pszName,  int iSize, void *pbuf )
 	BufferReader reader( pszName, pbuf, iSize );
 
 	m_enArmorType = (armortype_t)reader.ReadByte();
+	g_iBuyArmor = m_iBat <= 0 ? 0 : m_enArmorType == VestHelm ? 2 : 1;
 
 	return 1;
 }

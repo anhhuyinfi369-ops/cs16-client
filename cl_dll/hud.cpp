@@ -247,7 +247,34 @@ char *Q_buildnum( void )
 }
 
 int __MsgFunc_ADStop( const char *name, int size, void *buf ) { return 1; }
-int __MsgFunc_ItemStatus( const char *name, int size, void *buf ) { return 1; }
+
+// [buyteams] what the player carries, for the buy menu (BuyMenuWheel.cpp in the menu library):
+// cvar _buy_inv "<weapon bits> <0, 1 vest, 2 vest + helmet> <1 night vision + 2 defuse kit>"
+static int g_iItemStatus = 0;
+extern int g_iBuyArmor; // battery.cpp
+
+int __MsgFunc_ItemStatus( const char *name, int size, void *buf )
+{
+	BufferReader reader( name, buf, size );
+	g_iItemStatus = reader.ReadByte();
+	return 1;
+}
+
+void BuyInfo_Update( void ) // every frame, CHud::Think
+{
+	static int oldBits = -1, oldArmor = -1, oldItems = -1;
+	const int armor = g_iBuyArmor;
+	if( gHUD.m_iWeaponBits == oldBits && armor == oldArmor && g_iItemStatus == oldItems )
+		return;
+
+	oldBits = gHUD.m_iWeaponBits;
+	oldArmor = armor;
+	oldItems = g_iItemStatus;
+	char inv[64];
+	snprintf( inv, sizeof( inv ), "%u %d %d", (unsigned int)oldBits, oldArmor, oldItems );
+	gEngfuncs.Cvar_Set( (char *)"_buy_inv", inv );
+}
+
 // int __MsgFunc_ReqState( const char *name, int size, void *buf ) { return 1; }
 int __MsgFunc_ForceCam( const char *name, int size, void *buf ) { return 1; }
 int __MsgFunc_Spectator( const char *name, int size, void *buf ) { return 1; }
@@ -329,6 +356,8 @@ void CHud :: Init( void )
 	cscl_currentmap = CVAR_CREATE( "cscl_currentmap", "", 0 );
 	cscl_mapprefix = CVAR_CREATE( "cscl_mapprefix", "", 0 );
 	cscl_currentmoney = CVAR_CREATE( "cscl_currentmoney", "0", 0 );
+	CVAR_CREATE( "_buy_inv", "", 0 );   // [buyteams] BuyInfo_Update
+	CVAR_CREATE( "_buy_left", "-1", 0 ); // [buyteams] seconds left to buy, sent by the server with the buy menu
 	CVAR_CREATE( "teammenu_showscores", "0", FCVAR_ARCHIVE );
 	CVAR_CREATE( "menu_bg_fill", "0", FCVAR_ARCHIVE );
 	CVAR_CREATE( "buymenu_stayon", "0", FCVAR_ARCHIVE );
@@ -460,6 +489,7 @@ CHud :: ~CHud()
 
 void CHud :: VidInit( void )
 {
+	gEngfuncs.Cvar_SetValue( "_buy_left", -1.0f ); // [buyteams] unknown until this server tells it
 	static bool firstinit = true;
 	m_scrinfo.iSize = sizeof( m_scrinfo );
 	GetScreenInfo( &m_scrinfo );

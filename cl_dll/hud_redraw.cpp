@@ -39,8 +39,12 @@ extern int g_iVisibleMouse;
 float HUD_GetFOV( void );
 
 // Think
+void BuyInfo_Update( void ); // [buyteams] hud.cpp
+
 void CHud::Think(void)
 {
+	BuyInfo_Update();
+
 	int newfov;
 
 	extern int g_weaponselect_frames;
