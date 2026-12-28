@@ -94,6 +94,7 @@ void ZHeroHud_Draw( float flTime );   // [zhero] thanh LV + ATK cua plugin Zombi
 void ZClassHud_Draw( float flTime );  // [zclass] bang chon class zombie (zclass_hud.cpp)
 bool ZClassHud_IsOpen( void );        // [zclass]
 void ZClassHud_Close( void );         // [zclass]
+void ZDmgHud_Draw( float flTime );    // [zdmg] so sat thuong bat ra tu zombie (zdmg_hud.cpp)
 
 bool Studio_Active( void );        // [cs16-studio] map builder (studio_build.cpp)
 
@@ -140,6 +141,7 @@ int CHud :: Redraw( float flTime, int intermission )
 	{
 		NameTags_Draw();
 		AimAssist_Draw(); // [aimassist]
+		ZDmgHud_Draw( flTime ); // [zdmg]
 	}
 
 	if ( m_pCvarDraw->value && (intermission || !(m_iHideHUDDisplay & HIDEHUD_ALL) ) )

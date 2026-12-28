@@ -1,0 +1,376 @@
+/*
+zcoin_hud.cpp -- damage coins and the KILL medal of the zombie mode
+
+Fed by zdmg_hud.cpp with the damage that a zombie took from us (user message "ZDmg"):
+  * every 100 damage throws a gold coin from the place of the hit to the right side
+  * there it becomes a badge "100 DAMAGE"; five of them become one "500 DAMAGE"
+  * with 1000 damage the badges fold up and a white coin flies back to the middle, where the
+    ring "1 KILL / 1000 DAMAGE" lights up
+  * a zombie that we really kill gives the ring with a silver star and the number of kills
+    in a row
+
+Console:
+  hud_zcoin 1/0           enable / disable
+  hud_zcoin_x 0.955       badges, fraction of the screen width
+  hud_zcoin_y 0.35        first badge, fraction of the screen height
+  hud_zcoin_medal_y 0.62  ring, fraction of the screen height
+  hud_zcoin_scale 1       size of everything
+
+This program is free software; you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation; either version 2 of the License, or (at
+your option) any later version.
+*/
+
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+
+#include "hud.h"
+#include "cl_util.h"
+#include "triangleapi.h"
+#include "zcoin_art.h"
+
+#define ZC_COINS     12
+#define ZC_FLY       0.55f // gold coin
+#define ZC_GAP       0.06f // between two coins
+#define ZC_FOLD      0.22f // badges fold up
+#define ZC_BACK      0.50f // white coin
+#define ZC_IDLE      6.0f  // badges fade when nothing comes any more
+#define ZC_MEDAL     2.6f
+#define ZC_STREAK    10.0f // seconds between two kills in a row
+
+typedef struct
+{
+	bool   used;
+	float  start;
+	int    value;     // in units of 100 damage
+	bool   projected; // x0, y0 are known
+	vec3_t origin;
+	float  x0, y0;
+} zcoin_t;
+
+static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalY, *s_pScale;
+
+static zcoin_t s_coin[ZC_COINS];
+static float   s_flNextCoin;
+static int     s_iRest;    // damage below the next 100
+static int     s_iWaiting; // units that did not get a coin yet
+static vec3_t  s_vWaiting;
+static int     s_iBank;    // units in the badges, 0-9
+static float   s_flBank;   // last change
+static int     s_iFold;    // badges that fold up now (units)
+static float   s_flFold = -10.0f;
+static float   s_flBack = -10.0f; // white coin started
+static bool    s_bBack;
+static float   s_flMedal = -10.0f;
+static int     s_iMedal;   // number
+static bool    s_bMedalStar, s_bMedalText;
+static int     s_iStreak;
+static float   s_flStreak = -100.0f;
+static int     s_iTex;
+
+void ZCoinHud_Init( void )
+{
+	s_pOn     = CVAR_CREATE( "hud_zcoin", "1", FCVAR_ARCHIVE );
+	s_pX      = CVAR_CREATE( "hud_zcoin_x", "0.955", FCVAR_ARCHIVE );
+	s_pY      = CVAR_CREATE( "hud_zcoin_y", "0.35", FCVAR_ARCHIVE );
+	s_pMedalY = CVAR_CREATE( "hud_zcoin_medal_y", "0.62", FCVAR_ARCHIVE );
+	s_pScale  = CVAR_CREATE( "hud_zcoin_scale", "1", FCVAR_ARCHIVE );
+}
+
+// new map or server
+void ZCoinHud_VidInit( void )
+{
+	memset( s_coin, 0, sizeof( s_coin ));
+	s_flNextCoin = 0.0f;
+	s_iRest = s_iWaiting = s_iBank = s_iFold = s_iStreak = s_iMedal = s_iTex = 0;
+	s_flBank = s_flFold = s_flBack = s_flMedal = -10.0f;
+	s_flStreak = -100.0f;
+	s_bBack = s_bMedalStar = s_bMedalText = false;
+}
+
+static void ZCoin_Medal( float now, int number, bool star, bool text )
+{
+	// both at the same time: one ring with everything
+	if( now >= s_flMedal && now - s_flMedal < 1.0f )
+	{
+		number = max( number, s_iMedal );
+		star = star || s_bMedalStar;
+		text = text || s_bMedalText;
+	}
+	s_flMedal = now;
+	s_iMedal = number;
+	s_bMedalStar = star;
+	s_bMedalText = text;
+}
+
+// from zdmg_hud.cpp
+void ZCoinHud_Hit( int damage, bool killed, const vec3_t &origin )
+{
+	const float now = gEngfuncs.GetClientTime();
+
+	if( !s_pOn->value )
+		return;
+
+	damage = min( damage, 1000000 ) + s_iRest;
+	s_iRest = damage % 100;
+	if( damage >= 100 )
+	{
+		s_iWaiting = min( s_iWaiting + damage / 100, 100000 );
+		s_vWaiting = origin;
+	}
+
+	if( killed )
+	{
+		s_iStreak = ( now >= s_flStreak && now - s_flStreak < ZC_STREAK ) ? s_iStreak + 1 : 1;
+		s_flStreak = now;
+		ZCoin_Medal( now, s_iStreak, true, false );
+	}
+}
+
+static void ZCoin_Fold( float now, int units )
+{
+	s_iFold = units;
+	s_flFold = now;
+}
+
+// a gold coin came to the badges
+static void ZCoin_Arrive( float now, int value )
+{
+	const int before = s_iBank;
+
+	s_iBank += value;
+	s_flBank = now;
+	if( s_iBank >= 10 )
+	{
+		s_iBank %= 10;
+		ZCoin_Fold( now, 10 );
+		s_bBack = true;
+		s_flBack = now + ZC_FOLD * 0.7f;
+	}
+	else if( before < 5 && s_iBank >= 5 )
+		ZCoin_Fold( now, 5 );
+}
+
+static void ZCoin_Launch( float now )
+{
+	if( s_iWaiting <= 0 || now < s_flNextCoin )
+		return;
+
+	for( int i = 0; i < ZC_COINS; i++ )
+	{
+		zcoin_t *c = &s_coin[i];
+		if( c->used )
+			continue;
+
+		// a very strong hit: more damage in one coin, so it does not rain coins for a minute
+		c->value = ( s_iWaiting + 9 ) / 10;
+		s_iWaiting -= c->value;
+		c->used = true;
+		c->projected = false;
+		c->start = now;
+		c->origin = s_vWaiting;
+		s_flNextCoin = now + ZC_GAP;
+		return;
+	}
+}
+
+/* ---------------------------------------------------------------- drawing */
+
+static void ZCoin_Color( int r, int g, int b, float alpha )
+{
+	gEngfuncs.pTriAPI->Color4ub( r, g, b, (byte)( 255.0f * max( 0.0f, min( alpha, 1.0f ))));
+}
+
+// a picture with its middle at x, y
+static void ZCoin_Art( int art, float x, float y, float w, float h, float alpha )
+{
+	triangleapi_t *tri = gEngfuncs.pTriAPI;
+	const float u0 = s_art[art].x / ZCOIN_ART_W, u1 = ( s_art[art].x + s_art[art].w ) / ZCOIN_ART_W;
+	const float v0 = s_art[art].y / ZCOIN_ART_H, v1 = ( s_art[art].y + s_art[art].h ) / ZCOIN_ART_H;
+
+	x -= w * 0.5f;
+	y -= h * 0.5f;
+	ZCoin_Color( 255, 255, 255, alpha );
+	tri->Begin( TRI_QUADS );
+	tri->TexCoord2f( u0, v0 ); tri->Vertex3f( x, y, 0 );
+	tri->TexCoord2f( u0, v1 ); tri->Vertex3f( x, y + h, 0 );
+	tri->TexCoord2f( u1, v1 ); tri->Vertex3f( x + w, y + h, 0 );
+	tri->TexCoord2f( u1, v0 ); tri->Vertex3f( x + w, y, 0 );
+	tri->End();
+}
+
+// k: screen pixels for one pixel of the picture
+static void ZCoin_ArtK( int art, float x, float y, float k, float alpha )
+{
+	ZCoin_Art( art, x, y, s_art[art].w * k, s_art[art].h * k, alpha );
+}
+
+// "units" as badges from the top down, fold: 0 = a list, 1 = all on the first one
+static void ZCoin_Badges( int units, bool allSmall, float x, float y, float step, float k, float fold, float pop, float alpha )
+{
+	const int big = allSmall ? 0 : units / 5;
+	const int count = big + ( allSmall ? units : units % 5 );
+
+	for( int i = 0; i < count; i++ )
+	{
+		const float size = i == count - 1 ? k * ( 1.0f + 0.6f * pop ) : k;
+		ZCoin_ArtK( i < big ? ART_500 : ART_100, x, y + i * step * ( 1.0f - fold ), size, alpha );
+	}
+}
+
+static void ZCoin_DrawMedal( float age, float x, float y, float h )
+{
+	const float in = min( age / 0.16f, 1.0f );
+	const float left = ZC_MEDAL - age;
+	const float alpha = in * ( left < 0.4f ? left / 0.4f : 1.0f );
+	const float k = h * 0.150f / s_art[ART_RING].w * ( 1.0f + 0.55f * ( 1.0f - in ) * ( 1.0f - in ));
+
+	if( s_bMedalStar )
+		ZCoin_ArtK( ART_STAR, x, y, k, alpha );
+	ZCoin_ArtK( ART_RING, x, y, k, alpha );
+
+	// white flash in the ring
+	if( age < 0.45f )
+	{
+		const float f = 1.0f - age / 0.45f;
+		ZCoin_ArtK( ART_WHITE, x, y, k * ( 0.95f + 0.35f * ( 1.0f - f )), f );
+	}
+
+	char text[8];
+	snprintf( text, sizeof( text ), "%d", max( 1, min( s_iMedal, 99 )));
+
+	// the letters have a dark border of 5 pixels, they stand closer than their pictures
+	const float close = 9.0f, space = 8.0f;
+	float width = s_art[ART_KILL].w + space;
+	for( const char *c = text; *c; c++ )
+		width += s_art[ART_DIGIT + *c - '0'].w - close;
+
+	const float ty = y - ( s_bMedalText ? 3.0f : 0.0f ) * k;
+	float tx = x - width * k * 0.5f;
+	for( const char *c = text; *c; c++ )
+	{
+		const int art = ART_DIGIT + *c - '0';
+		ZCoin_ArtK( art, tx + s_art[art].w * k * 0.5f, ty, k, alpha );
+		tx += ( s_art[art].w - close ) * k;
+	}
+	ZCoin_ArtK( ART_KILL, tx + ( space + s_art[ART_KILL].w * 0.5f ) * k, ty, k, alpha );
+
+	if( s_bMedalText )
+		ZCoin_ArtK( ART_TEXT, x, y + 39.0f * k, k, alpha );
+}
+
+static bool ZCoin_LoadTexture( void )
+{
+	if( !s_iTex ) // "#": the picture is in the memory
+		s_iTex = gRenderAPI.GL_LoadTexture( "#zcoin_art.png", s_artPng, sizeof( s_artPng ), TF_CLAMP );
+	return s_iTex != 0;
+}
+
+// from zdmg_hud.cpp
+void ZCoinHud_Draw( void )
+{
+	const float now = gEngfuncs.GetClientTime();
+
+	if( !s_pOn->value )
+		return;
+
+	ZCoin_Launch( now );
+
+	bool any = s_iBank > 0 || s_bBack || s_flMedal > now - ZC_MEDAL || s_flFold > now - ZC_FOLD;
+	for( int i = 0; i < ZC_COINS && !any; i++ )
+		any = s_coin[i].used;
+	if( !any || !ZCoin_LoadTexture( ))
+		return;
+
+	const float w = TrueWidth, h = TrueHeight;
+	const float scale = max( 0.3f, min( s_pScale->value, 3.0f ));
+	const float bk = h * 0.082f * scale / s_art[ART_100].w; // badges
+	const float step = s_art[ART_100].h * bk * 0.97f;
+	const float bx = w * s_pX->value, by = h * s_pY->value;
+	const float mx = w * 0.5f, my = h * s_pMedalY->value;
+
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+	gEngfuncs.pTriAPI->Brightness( 1 );
+	gRenderAPI.GL_SelectTexture( 0 );
+	gRenderAPI.GL_Bind( 0, s_iTex );
+
+	// badges
+	const float fold = ( now - s_flFold ) / ZC_FOLD;
+	const bool folding = fold >= 0.0f && fold < 1.0f;
+	if( folding )
+		ZCoin_Badges( s_iFold, s_iFold == 5, bx, by, step, bk, fold, 0.0f, 1.0f - fold );
+	if( s_iBank > 0 )
+	{
+		const float age = max( 0.0f, now - s_flBank );
+		const float pop = age < 0.18f ? 1.0f - age / 0.18f : 0.0f;
+		float alpha = age > ZC_IDLE ? 1.0f - ( age - ZC_IDLE ) / 0.6f : 1.0f;
+		if( folding )
+			alpha *= fold;
+		if( alpha > 0.0f )
+			ZCoin_Badges( s_iBank, false, bx, by, step, bk, 0.0f, pop, alpha );
+	}
+
+	// gold coins
+	for( int i = 0; i < ZC_COINS; i++ )
+	{
+		zcoin_t *c = &s_coin[i];
+		if( !c->used )
+			continue;
+
+		const float t = ( now - c->start ) / ZC_FLY;
+		if( t >= 1.0f || t < 0.0f )
+		{
+			c->used = false;
+			ZCoin_Arrive( now, c->value );
+			continue;
+		}
+
+		if( !c->projected )
+		{
+			vec3_t screen;
+			c->x0 = w * 0.5f;
+			c->y0 = h * 0.5f;
+			if( !gEngfuncs.pTriAPI->WorldToScreen( c->origin, screen ))
+			{
+				c->x0 = max( 0.0f, min(( 1.0f + screen[0] ) * w * 0.5f, w ));
+				c->y0 = max( 0.0f, min(( 1.0f - screen[1] ) * h * 0.5f, h ));
+			}
+			c->projected = true;
+		}
+
+		// a curve that goes to the right first and then up
+		const float s = t * ( 0.55f + 0.45f * t ), q = 1.0f - s;
+		const float cx = c->x0 + ( bx - c->x0 ) * 0.62f, cy = c->y0 + ( by - c->y0 ) * 0.22f;
+		const float x = q * q * c->x0 + 2.0f * q * s * cx + s * s * bx;
+		const float y = q * q * c->y0 + 2.0f * q * s * cy + s * s * by;
+		const float size = h * scale * ( 0.022f + 0.073f * s );
+		const float alpha = t > 0.8f ? 1.0f - 0.6f * ( t - 0.8f ) / 0.2f : 1.0f;
+		ZCoin_Art( ART_COIN, x, y, size, size, alpha );
+	}
+
+	// white coin from the badges to the ring
+	if( s_bBack )
+	{
+		const float t = ( now - s_flBack ) / ZC_BACK;
+		if( t >= 1.0f || t < -1.0f )
+		{
+			s_bBack = false;
+			ZCoin_Medal( now, 1, false, true );
+		}
+		else if( t >= 0.0f )
+		{
+			const float s = t * ( 0.6f + 0.4f * t );
+			const float size = h * scale * ( 0.085f + 0.02f * s );
+			ZCoin_Art( ART_WHITE, bx + ( mx - bx ) * s, by + ( my - by ) * s, size, size, min( 1.0f, t * 6.0f ));
+		}
+	}
+
+	if( now >= s_flMedal && now - s_flMedal < ZC_MEDAL )
+		ZCoin_DrawMedal( now - s_flMedal, mx, my, h * scale );
+
+	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
+	gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, 255 );
+}

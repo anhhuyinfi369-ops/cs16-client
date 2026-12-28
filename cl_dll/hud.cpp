@@ -311,6 +311,8 @@ void Grab_Init(void); // [grab]
 void ZHeroHud_Init( void ); // [zhero] zhero_hud.cpp
 void ZClassHud_Init( void );    // [zclass] zclass_hud.cpp
 void ZClassHud_VidInit( void ); // [zclass]
+void ZDmgHud_Init( void );      // [zdmg] zdmg_hud.cpp
+void ZDmgHud_VidInit( void );   // [zdmg]
 
 void CHud :: Init( void )
 {
@@ -353,6 +355,7 @@ void CHud :: Init( void )
 	CVAR_CREATE( "_ah", "0", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	ZHeroHud_Init(); // [zhero] cl_zhud: thanh LV + ATK cua plugin Zombie Hero
 	ZClassHud_Init(); // [zclass] bang chon class zombie thay menu bam so cua plugin
+	ZDmgHud_Init(); // [zdmg] so sat thuong bat ra khi ban trung zombie
 
 	// TODO remove hack later
 	CVAR_CREATE( "numericalmenu", "1", FCVAR_ARCHIVE );
@@ -606,6 +609,7 @@ void CHud :: VidInit( void )
 		pList->p->VidInit();
 
 	ZClassHud_VidInit(); // [zclass]
+	ZDmgHud_VidInit(); // [zdmg]
 
 #if 0
 	if( firstinit && gEngfuncs.CheckParm( "-firsttime", NULL ) )
