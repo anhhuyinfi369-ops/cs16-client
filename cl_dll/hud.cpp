@@ -168,7 +168,7 @@ void COM_FileBase ( const char *in, char *out)
 	while ( start >= 0 && in[start] != '/' && in[start] != '\\' )
 		start--;
 
-	if ( in[start] != '/' && in[start] != '\\' )
+	if ( start < 0 || ( in[start] != '/' && in[start] != '\\' ))
 		start = 0;
 	else
 		start++;

@@ -152,6 +152,8 @@ char *CHudTextMessage::LookupString( char *msg, int *msg_dest )
 void StripEndNewlineFromString( char *str )
 {
 	int s = strlen( str ) - 1;
+	if( s < 0 )
+		return; // empty text: nothing in front of it may be touched
 	if ( str[s] == '\n' || str[s] == '\r' )
 		str[s] = 0;
 }

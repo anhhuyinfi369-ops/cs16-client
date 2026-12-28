@@ -93,6 +93,7 @@ void RespawnHud_Draw( float flTime ); // [respawn] thanh dem hoi sinh (respawn_h
 void ZHeroHud_Draw( float flTime );   // [zhero] thanh LV + ATK cua plugin Zombie Hero (zhero_hud.cpp)
 void ZClassHud_Draw( float flTime );  // [zclass] bang chon class zombie (zclass_hud.cpp)
 bool ZClassHud_IsOpen( void );        // [zclass]
+void ZClassHud_Close( void );         // [zclass]
 
 bool Studio_Active( void );        // [cs16-studio] map builder (studio_build.cpp)
 
@@ -123,11 +124,21 @@ int CHud :: Redraw( float flTime, int intermission )
 
 	UpdateDefaultHUDColor();
 
+	// [zclass] only the class panel while it is open, nothing over the picture of the zombie
+	if( ZClassHud_IsOpen( ))
+	{
+		if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+		{
+			ZClassHud_Draw( flTime );
+			return 1;
+		}
+		ZClassHud_Close();
+	}
+
 	// [nametags] names above the players, under the HUD (nametags.cpp)
 	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
 	{
-		if( !ZClassHud_IsOpen( )) // [zclass] not over the class preview
-			NameTags_Draw();
+		NameTags_Draw();
 		AimAssist_Draw(); // [aimassist]
 	}
 

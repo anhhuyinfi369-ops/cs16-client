@@ -640,9 +640,10 @@ void DLLEXPORT HUD_TempEntUpdate (
 					
 					gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
 
+					Vector vEndPos; // has to live until the trace below
 					if ( pTemp->flags & FTENT_BODYTRACE )
 					{
-						Vector vVel, vEndPos;
+						Vector vVel;
 
 						VectorCopy( pTemp->entity.baseline.velocity, vVel );
 						VectorNormalize( vVel );

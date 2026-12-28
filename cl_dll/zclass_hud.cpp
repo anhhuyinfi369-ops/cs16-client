@@ -5,7 +5,10 @@ It takes the place of the number menu of the plugin (zombie_plague40.sma). Nothi
 itself: a small button in the HUD shows the chosen class, a tap on it opens the panel.
 
 From the plugin:
-  physinfo key "zcl" = "<class for the next infection> <class now> <weapon button>"
+  physinfo key "zcl" = "<class for the next infection> <class now> <weapon button> <chosen>"
+                       (chosen = 1: already chose in this life, the CLASS button goes away.
+                       A living zombie with 0 turns into the class he picks right away,
+                       later picks wait for the next respawn. Old plugins send 3 numbers.)
                        (-1 = none; the key is empty when classes are off)
   message "ZClass"     byte 0: one class: byte number, byte count, long health, short speed,
                                short gravity, short knockback %, string name, info, model
@@ -50,7 +53,7 @@ your option) any later version.
 extern engine_studio_api_t IEngineStudio;
 
 #define ZC_MAX       32
-#define ZC_PAGE      10   // cards on one page
+#define ZC_PAGE      9    // classes on one page, keys 1-9
 #define ZC_DIST      11.0f // units from the eye to the preview, nearer than a wall can be
 #define ZC_BACK      2.6f  // the dark board behind it
 #define ZC_FINGERS   10
@@ -74,16 +77,16 @@ static int   s_iCount;             // 0 = the list did not come yet
 static float s_flAsked;            // time of the last zp_class_list
 
 static bool  s_bState;             // the plugin sends the key "zcl"
-static int   s_iNext, s_iNow, s_iWeapons;
+static int   s_iNext, s_iNow, s_iWeapons, s_iChosen;
 static float s_flBecame = -100.0f; // became a zombie: the button blinks for a moment
 
 static bool  s_bOpen, s_bClientOnly;
-static int   s_iShown, s_iPage;    // class in the preview, page of cards
+static int   s_iShown, s_iPage;    // class in the preview, page of the list
 static float s_flOpened, s_flPicked;
 
 // layout of the last frame, for the fingers
 static zrect_t s_rChip, s_rWeapons, s_rPanel, s_rClose, s_rSelect, s_rPage, s_rPreview, s_rCard[ZC_PAGE];
-static bool  s_bChips;
+static bool  s_bChips, s_bPickedInstant;
 static float s_flDrawn = -100.0f;
 
 struct zfinger_t { bool down, ours; int hit; float y; };
@@ -179,6 +182,8 @@ static void ZClass_Open( void )
 	ZClass_ClientOnly( true );
 }
 
+static bool ZClass_Instant( void );
+
 static void ZClass_Pick( void )
 {
 	if( !ZClass_ListComplete() || s_flPicked > 0.0f )
@@ -187,6 +192,7 @@ static void ZClass_Pick( void )
 	snprintf( cmd, sizeof( cmd ), "zp_class_pick %d", s_iShown );
 	ServerCmd( cmd );
 	s_flPicked = gEngfuncs.GetClientTime();
+	s_bPickedInstant = ZClass_Instant();
 	gEngfuncs.pfnPlaySoundByName( "common/wpn_select.wav", 1.0f );
 }
 
@@ -315,20 +321,17 @@ static void ZC_Frame( const zrect_t &q, int t, int r, int g, int b, int a )
 	FillRGBABlend( q.x + q.w - t, q.y + t, t, q.h - 2 * t, r, g, b, a );
 }
 
+// label and value, the bar under them
 static void ZC_Stat( int x, int y, int w, float u, const char *label, const char *value, float part )
 {
-	const float h = u * 2.8f;
-	const int labelW = (int)( u * 15.0f ), valueW = (int)( u * 9.0f );
-	const zrect_t bar = { x + labelW, y + (int)( u * 0.7f ), w - labelW - valueW, max( 3, (int)( u * 1.6f )) };
+	const float h = u * 2.7f;
+	const zrect_t bar = { x, y + (int)( u * 3.9f ), w, max( 3, (int)( u * 1.7f )) };
 
 	part = max( 0.03f, min( part, 1.0f ));
-	ZC_Text( x, y, label, 200, 205, 210, h, labelW - (int)u );
-	ZC_Fill( bar, 80, 84, 90, 140 );
-	const zrect_t lit = { bar.x, bar.y, (int)( bar.w * part ), bar.h };
-	ZC_Fill( lit, 225, 70, 50, 235 );
-	const zrect_t edge = { bar.x, bar.y, lit.w, max( 1, bar.h / 4 ) };
-	ZC_Fill( edge, 255, 255, 255, 60 );
-	ZC_Text( x + w, y, value, 240, 240, 240, h, valueW - (int)( u * 0.6f ), 2 );
+	ZC_Text( x, y, label, 235, 180, 90, h, w * 2 / 3 );
+	ZC_Text( x + w, y, value, 255, 235, 195, h, w / 3, 2 );
+	FillRGBABlend( bar.x, bar.y, (int)( bar.w * part ), bar.h, 255, 176, 0, 255 );
+	ZC_Frame( bar, 1, 122, 84, 24, 255 );
 }
 
 // the class in 3D: the entity is made here, its place comes in ZClassHud_View
@@ -383,9 +386,9 @@ static void ZClass_UpdateEntity( void )
 static bool ZClass_ReadState( float flTime )
 {
 	const char *data = gEngfuncs.PhysInfo_ValueForKey( "zcl" );
-	int next, now, weapons;
+	int next, now, weapons, chosen = -1; // -1: old plugin, the button always stays
 
-	if( !data || !data[0] || sscanf( data, "%d %d %d", &next, &now, &weapons ) != 3 )
+	if( !data || !data[0] || sscanf( data, "%d %d %d %d", &next, &now, &weapons, &chosen ) < 3 )
 		return s_bState = false;
 
 	if( s_bState && now >= 0 && s_iNow < 0 )
@@ -394,7 +397,14 @@ static bool ZClass_ReadState( float flTime )
 	s_iNext = next;
 	s_iNow = now;
 	s_iWeapons = weapons;
+	s_iChosen = chosen;
 	return true;
+}
+
+// a pick changes the living zombie on the spot
+static bool ZClass_Instant( void )
+{
+	return s_iNow >= 0 && s_iChosen == 0;
 }
 
 static void ZClass_DrawChip( const zrect_t &q, float u, const char *label, const char *text, const int *col, float flash )
@@ -404,148 +414,181 @@ static void ZClass_DrawChip( const zrect_t &q, float u, const char *label, const
 	const int ty = q.y + (int)(( q.h - th ) * 0.5f );
 	const int left = q.x + (int)( u * 1.8f );
 
-	ZC_Fill( q, 8 + (int)( 110 * flash ), 10, 14, 150 );
+	ZC_Fill( q, 14 + (int)( 130 * flash ), 12 + (int)( 78 * flash ), 7, 175 );
 	ZC_Fill( mark, col[0], col[1], col[2], 235 );
 	ZC_Frame( q, 1, col[0], col[1], col[2], 110 );
 	const int labelW = label[0] ? ZC_TextWidth( label, th / max( 1, gHUD.GetCharHeight( ))) + (int)( u * 1.2f ) : 0;
 	if( label[0] )
-		ZC_Text( left, ty, label, 180, 185, 190, th );
+		ZC_Text( left, ty, label, 255, 176, 48, th );
 	ZC_Text( left + labelW, ty, text, 245, 245, 245, th, q.x + q.w - left - labelW - (int)u );
 }
 
 static void ZClass_DrawChips( float flTime )
 {
-	static const int red[3] = { 255, 80, 70 }, blue[3] = { 70, 185, 255 };
+	static const int amber[3] = { 255, 176, 48 };
 
 	const int team = g_PlayerExtraInfo[gHUD.m_Scoreboard.m_iPlayerNum].teamnumber;
 	s_bChips = s_pButton->value != 0.0f && ( team == 1 || team == 2 ) && !gHUD.m_Menu.m_fMenuDisplayed;
+	if( s_iChosen > 0 && !s_iWeapons )
+		s_bChips = false;
 	if( !s_bChips )
 		return;
 
 	const float size = max( 0.4f, min( s_pScale->value, 3.0f ));
 	const float u = ScreenHeight * 0.01f * size;
 	const int gap = (int)( u * 1.5f ), h = (int)( u * 6.2f );
-	const int w1 = (int)( u * 34.0f ), w2 = s_iWeapons ? (int)( u * 19.0f ) : 0;
-	const int w = w1 + ( w2 ? gap + w2 : 0 );
+	const int w1 = s_iChosen > 0 ? 0 : (int)( u * 34.0f ), w2 = s_iWeapons ? (int)( u * 19.0f ) : 0;
+	const int w = w1 + ( w1 && w2 ? gap : 0 ) + w2;
 
 	int x = (int)( ScreenWidth * s_pX->value ) - w / 2;
 	int y = (int)( ScreenHeight * s_pY->value );
 	x = max( 0, min( x, ScreenWidth - w ));
 	y = max( 0, min( y, ScreenHeight - h ));
 
-	const zrect_t chip = { x, y, w1, h }, weapons = { x + w1 + gap, y, w2, h };
+	const zrect_t chip = { x, y, w1, h }, weapons = { x + w - w2, y, w2, h };
 	s_rChip = chip;
 	s_rWeapons = weapons;
 
-	// blinks after the infection when no class was ever chosen
+	// blinks after the infection: the class can be changed on the spot
 	const float since = flTime - s_flBecame;
-	const float flash = s_iNext < 0 && since >= 0.0f && since < 6.0f ? 0.5f + 0.5f * sin( since * 6.0f ) : 0.0f;
+	const float flash = ( s_iNext < 0 || ZClass_Instant( )) && since >= 0.0f && since < 6.0f ? 0.5f + 0.5f * sin( since * 6.0f ) : 0.0f;
 	const bool named = s_iNext >= 0 && s_iNext < s_iCount && s_class[s_iNext].have;
 
-	ZClass_DrawChip( s_rChip, u, "CLASS", named ? s_class[s_iNext].name : "TAP TO CHOOSE", red, flash );
+	if( w1 )
+		ZClass_DrawChip( s_rChip, u, "CLASS", named ? s_class[s_iNext].name : "TAP TO CHOOSE", amber, flash );
 	if( w2 )
-		ZClass_DrawChip( s_rWeapons, u, "", "WEAPONS", blue, 0.0f );
+		ZClass_DrawChip( s_rWeapons, u, "", "WEAPONS", amber, 0.0f );
 }
 
+// a button of the classic menus: number, text, amber when it is the chosen one
+static void ZC_Button( const zrect_t &q, float u, const char *num, const char *text, const char *note, bool lit )
+{
+	const float th = u * 3.1f;
+	const int ty = q.y + (int)(( q.h - th ) * 0.5f );
+	const int tx = q.x + (int)( u * ( num[0] ? 5.6f : 1.8f ));
+
+	if( lit )
+		ZC_Fill( q, 122, 80, 4, 245 );
+	else
+		ZC_Fill( q, 18, 14, 6, 235 );
+	if( lit )
+		ZC_Frame( q, max( 2, (int)( u * 0.25f )), 255, 176, 48, 255 );
+	else
+		ZC_Frame( q, max( 1, (int)( u * 0.18f )), 122, 84, 24, 255 );
+
+	const int noteW = note[0] ? ZC_TextWidth( note, u * 2.3f / max( 1, gHUD.GetCharHeight( ))) + (int)( u * 2.0f ) : 0;
+	const int r = 255, g = lit ? 226 : 176, b = lit ? 160 : 48;
+	if( num[0] )
+		ZC_Text( q.x + (int)( u * 1.8f ), ty, num, r, g, b, th );
+	ZC_Text( tx, ty, text, r, g, b, th, q.x + q.w - tx - noteW - (int)u );
+	if( note[0] )
+		ZC_Text( q.x + q.w - (int)( u * 1.4f ), q.y + (int)(( q.h - u * 2.3f ) * 0.5f ), note, 120, 235, 120, u * 2.3f, 0, 2 );
+}
+
+// dark window with cut corners, and a hole for the model that stands in the world behind the HUD
+static void ZC_Window( const zrect_t &p, const zrect_t &hole, float u )
+{
+	const int R = 14, G = 12, B = 7, A = 232;
+	const int c = max( 2, (int)( u * 1.6f ));
+
+	for( int k = 0; k < c; k++ ) // round corners
+	{
+		const float d = c - k - 0.5f;
+		const int in = c - (int)sqrt( max( 0.0f, (float)c * c - d * d ));
+		FillRGBABlend( p.x + in, p.y + k, p.w - 2 * in, 1, R, G, B, A );
+		FillRGBABlend( p.x + in, p.y + p.h - 1 - k, p.w - 2 * in, 1, R, G, B, A );
+	}
+	const int top = p.y + c, bottom = p.y + p.h - c;
+	FillRGBABlend( p.x, top, p.w, hole.y - top, R, G, B, A );
+	FillRGBABlend( p.x, hole.y, hole.x - p.x, hole.h, R, G, B, A );
+	FillRGBABlend( hole.x + hole.w, hole.y, p.x + p.w - hole.x - hole.w, hole.h, R, G, B, A );
+	FillRGBABlend( p.x, hole.y + hole.h, p.w, bottom - hole.y - hole.h, R, G, B, A );
+}
+
+// the same look as the classic team, character and buy menus: black window, amber text,
+// numbered buttons on the left, the picture and the numbers of the class on the right
 static void ZClass_DrawPanel( float flTime )
 {
 	const int H = ScreenHeight, W = ScreenWidth;
-	const float u = min( H * 0.01f, W * 0.0062f );
-	const int pw = (int)( u * 156.0f ), ph = (int)( u * 90.0f );
+	const float u = min( H * 0.01f, W * 0.0060f );
+	const int pw = (int)( u * 164.0f ), ph = (int)( u * 92.0f );
 	const zrect_t panel = { ( W - pw ) / 2, ( H - ph ) / 2, pw, ph };
-	const int pad = (int)( u * 2.0f ), head = (int)( u * 10.0f );
-	const int leftW = (int)( u * 88.0f );
+	const int pad = (int)( u * 3.4f ), head = (int)( u * 11.0f ), line = max( 1, (int)( u * 0.18f ));
+	const int listW = (int)( u * 46.0f );
 	s_rPanel = panel;
 
-	// the preview window is left open, the model stands in the world behind the HUD
-	const zrect_t preview = { panel.x + leftW, panel.y + head, pw - leftW - pad, (int)( u * 48.0f ) };
+	const zrect_t frame = { panel.x + pad + listW + (int)( u * 2.4f ), panel.y + head, pw - pad * 2 - listW - (int)( u * 2.4f ), ph - head - pad };
+	const zrect_t preview = { frame.x + (int)( u * 2.0f ), frame.y + (int)( u * 6.6f ), (int)( u * 50.0f ), frame.h - (int)( u * 8.6f ) };
 	s_rPreview = preview;
 
-	const int R = 10, G = 12, B = 16, A = 225;
-	const int by = preview.y + preview.h;
-	FillRGBABlend( panel.x, panel.y, pw, head, R, G, B, A );
-	FillRGBABlend( panel.x, preview.y, leftW, preview.h, R, G, B, A );
-	FillRGBABlend( preview.x + preview.w, preview.y, panel.x + pw - preview.x - preview.w, preview.h, R, G, B, A );
-	FillRGBABlend( panel.x, by, pw, panel.y + ph - by, R, G, B, A );
-	FillRGBABlend( panel.x, panel.y, pw, max( 2, (int)( u * 0.5f )), 255, 80, 70, 235 );
-	ZC_Frame( preview, 1, 255, 80, 70, 110 );
+	ZC_Window( panel, preview, u );
+	ZC_Text( panel.x + pad, panel.y + (int)( u * 2.8f ), "ZOMBIE CLASS", 255, 176, 48, u * 4.4f );
+	FillRGBABlend( panel.x + pad, panel.y + head - (int)( u * 1.8f ), pw - 2 * pad, line, 122, 84, 24, 255 );
+	ZC_Frame( frame, line, 122, 84, 24, 255 );
+	ZC_Frame( preview, line, 122, 84, 24, 255 );
 
-	ZC_Text( panel.x + pad, panel.y + (int)( u * 3.0f ), "ZOMBIE CLASS", 255, 95, 80, u * 4.6f );
-	const zrect_t close = { panel.x + pw - (int)( u * 11.0f ), panel.y + (int)( u * 1.5f ), (int)( u * 9.0f ), (int)( u * 7.5f ) };
-	s_rClose = close;
-	ZC_Fill( close, 150, 35, 30, 220 );
-	ZC_Text( close.x + close.w / 2, close.y + (int)( u * 1.7f ), "X", 255, 255, 255, u * 4.2f, 0, 1 );
+	memset( &s_rPage, 0, sizeof( s_rPage ));
+	memset( s_rCard, 0, sizeof( s_rCard ));
 
+	const int listY = panel.y + head;
 	if( !ZClass_ListComplete( ))
 	{
 		ZClass_AskList();
-		ZC_Text( panel.x + leftW / 2, panel.y + ph / 2, "LOADING...", 200, 205, 210, u * 3.4f, 0, 1 );
-		memset( s_rCard, 0, sizeof( s_rCard ));
 		memset( &s_rSelect, 0, sizeof( s_rSelect ));
-		memset( &s_rPage, 0, sizeof( s_rPage ));
+		const zrect_t close = { panel.x + pad, listY, listW, (int)( u * 7.6f ) };
+		s_rClose = close;
+		ZC_Button( close, u, "0", "CANCEL", "", false );
+		ZC_Text( frame.x + frame.w / 2, frame.y + (int)( u * 1.8f ), "LOADING...", 255, 176, 48, u * 3.2f, 0, 1 );
 		return;
 	}
 	if( s_iShown >= s_iCount )
 		s_iShown = 0;
 
-	// cards, two in a row
+	if( s_iNext >= 0 && s_iNext < s_iCount )
+	{
+		char text[64];
+		snprintf( text, sizeof( text ), "NEXT: %s", s_class[s_iNext].name );
+		ZC_Text( panel.x + pw - pad, panel.y + (int)( u * 3.4f ), text, 255, 176, 48, u * 3.4f, pw / 2, 2 );
+	}
+
+	// numbered list, CANCEL always at the bottom
 	const int pages = ( s_iCount + ZC_PAGE - 1 ) / ZC_PAGE;
 	s_iPage = max( 0, min( s_iPage, pages - 1 ));
-	const int gap = (int)( u * 1.4f );
-	const int cw = ( leftW - pad * 2 - gap ) / 2, ch = (int)( u * 12.2f );
+	const int rows = pages > 1 ? ZC_PAGE + 2 : max( s_iCount + 1, 8 );
+	const int step = frame.h / rows, bh = min( step - (int)( u * 1.2f ), (int)( u * 7.6f ));
 
 	for( int k = 0; k < ZC_PAGE; k++ )
 	{
 		const int i = s_iPage * ZC_PAGE + k;
-		zrect_t c = { panel.x + pad + ( k & 1 ) * ( cw + gap ), panel.y + head + ( k / 2 ) * ( ch + gap ), cw, ch };
 		if( i >= s_iCount )
-			c.w = c.h = 0;
+			break;
+		const zrect_t c = { panel.x + pad, listY + k * step, listW, bh };
 		s_rCard[k] = c;
-		if( !c.w )
-			continue;
-
-		const bool shown = i == s_iShown, chosen = i == s_iNext;
-		if( shown )
-			ZC_Fill( c, 130, 32, 28, 215 );
-		else
-			ZC_Fill( c, 42, 46, 54, 215 );
-		if( shown )
-			ZC_Frame( c, max( 2, (int)( u * 0.35f )), 255, 100, 80, 255 );
 
 		char num[8];
 		snprintf( num, sizeof( num ), "%d", k + 1 );
-		ZC_Text( c.x + (int)( u * 3.2f ), c.y + (int)( u * 4.0f ), num, 150, 155, 162, u * 4.0f, 0, 1 );
-		const int tx = c.x + (int)( u * 6.6f ), tw = c.x + c.w - tx - (int)u;
-		ZC_Text( tx, c.y + (int)( u * 2.0f ), s_class[i].name, 245, 245, 245, u * 3.8f, tw );
-
-		const char *tag = i == s_iNow ? "PLAYING NOW" : chosen ? "NEXT INFECTION" : s_class[i].info;
-		if( i == s_iNow && chosen )
-			tag = "PLAYING NOW + NEXT";
-		if( i == s_iNow || chosen )
-			ZC_Text( tx, c.y + (int)( u * 7.2f ), tag, 120, 235, 120, u * 2.8f, tw );
-		else
-			ZC_Text( tx, c.y + (int)( u * 7.2f ), tag, 185, 190, 198, u * 2.8f, tw );
+		ZC_Button( c, u, num, s_class[i].name, i == s_iNow ? "NOW" : i == s_iNext ? "NEXT" : "", i == s_iShown );
 	}
-
-	memset( &s_rPage, 0, sizeof( s_rPage ));
 	if( pages > 1 )
 	{
-		const zrect_t page = { panel.x + pad, panel.y + ph - (int)( u * 9.5f ), (int)( u * 26.0f ), (int)( u * 7.5f ) };
+		const zrect_t page = { panel.x + pad, listY + ZC_PAGE * step, listW, bh };
 		char text[32];
-		snprintf( text, sizeof( text ), "PAGE %d/%d >", s_iPage + 1, pages );
+		snprintf( text, sizeof( text ), "MORE  %d/%d", s_iPage + 1, pages );
 		s_rPage = page;
-		ZC_Fill( page, 60, 66, 76, 225 );
-		ZC_Text( page.x + page.w / 2, page.y + (int)( u * 2.1f ), text, 245, 245, 245, u * 3.2f, page.w - pad, 1 );
+		ZC_Button( page, u, ">", text, "", false );
 	}
+	const zrect_t close = { panel.x + pad, frame.y + frame.h - bh, listW, bh };
+	s_rClose = close;
+	ZC_Button( close, u, "0", "CANCEL", "", false );
 
-	// name, description, numbers of the class
+	// name, picture, numbers of the class
 	const zclass_t &c = s_class[s_iShown];
-	const int sx = preview.x, sw = preview.w;
-	int y = by + (int)( u * 1.0f );
+	const int sx = preview.x + preview.w + (int)( u * 3.0f ), sw = frame.x + frame.w - (int)( u * 2.4f ) - sx;
+	ZC_Text( preview.x, frame.y + (int)( u * 1.6f ), c.name, 255, 176, 48, u * 3.6f, preview.w );
 
-	ZC_Text( sx, y, c.name, 255, 205, 90, u * 3.8f, sw / 2 );
-	ZC_Text( sx + sw, y + (int)( u * 0.6f ), c.info, 185, 190, 198, u * 2.8f, sw / 2 - pad, 2 );
-	y += (int)( u * 5.0f );
+	int y = preview.y;
+	ZC_Text( sx, y, c.info, 235, 215, 175, u * 3.0f, sw );
+	y += (int)( u * 7.0f );
 
 	int maxHealth = 1, maxSpeed = 1, maxKnock = 1, minGravity = 10000;
 	for( int i = 0; i < s_iCount; i++ )
@@ -558,32 +601,38 @@ static void ZClass_DrawPanel( float flTime )
 	}
 
 	char num[16];
+	const int dy = (int)( u * 8.4f );
 	snprintf( num, sizeof( num ), "%d", c.health );
 	ZC_Stat( sx, y, sw, u, "HEALTH", num, (float)c.health / maxHealth );
 	snprintf( num, sizeof( num ), "%d", c.speed );
-	ZC_Stat( sx, y + (int)( u * 3.6f ), sw, u, "SPEED", num, (float)c.speed / maxSpeed );
+	ZC_Stat( sx, y + dy, sw, u, "SPEED", num, (float)c.speed / maxSpeed );
 	// height of a jump against the best one: less gravity = higher
 	const float jump = c.gravity > 0 ? (float)minGravity / c.gravity : 1.0f;
 	snprintf( num, sizeof( num ), "%d%%", c.gravity > 0 ? (int)( 80000.0f / c.gravity + 0.5f ) : 100 );
-	ZC_Stat( sx, y + (int)( u * 7.2f ), sw, u, "JUMP", num, jump );
+	ZC_Stat( sx, y + dy * 2, sw, u, "JUMP", num, jump );
 	snprintf( num, sizeof( num ), "%d%%", c.knockback );
-	ZC_Stat( sx, y + (int)( u * 10.8f ), sw, u, "PUSHED BACK", num, (float)c.knockback / maxKnock );
+	ZC_Stat( sx, y + dy * 3, sw, u, "PUSHED BACK", num, (float)c.knockback / maxKnock );
 
-	const zrect_t select = { sx, panel.y + ph - (int)( u * 9.5f ), sw, (int)( u * 7.5f ) };
+	const int selH = (int)( u * 11.0f );
+	const zrect_t select = { sx, preview.y + preview.h - selH, sw, selH };
+	const bool instant = s_flPicked > 0.0f ? s_bPickedInstant : ZClass_Instant();
+	const bool chosen = s_flPicked > 0.0f || ( s_iShown == s_iNext && !instant );
+	const char *when = s_iNow >= 0 ? "for your next respawn" : "for your next infection";
 	s_rSelect = select;
-	const bool chosen = s_iShown == s_iNext;
-	if( chosen || s_flPicked > 0.0f )
-		ZC_Fill( select, 40, 125, 55, 235 );
+	ZC_Text( sx, select.y - (int)( u * 4.4f ), instant ? "You change right now" : s_iNow >= 0 ? "Used from your next respawn" : "Used from your next infection", 190, 160, 110, u * 2.4f, sw );
+	ZC_Fill( select, 122, 80, 4, 245 );
+	ZC_Frame( select, max( 2, (int)( u * 0.25f )), 255, 176, 48, 255 );
+	ZC_Text( select.x + (int)( u * 1.8f ), select.y + (int)( u * 1.6f ), chosen ? "SELECTED" : instant ? "TRANSFORM NOW" : "SELECT THIS CLASS", 255, 232, 180, u * 3.5f, sw - (int)( u * 3.6f ));
+	char hint[48];
+	if( chosen )
+		snprintf( hint, sizeof( hint ), "%s", instant ? "you change right now" : when );
 	else
-		ZC_Fill( select, 195, 50, 40, 235 );
-	ZC_Text( select.x + select.w / 2, select.y + (int)( u * 1.8f ), chosen ? "SELECTED" : "SELECT", 255, 255, 255, u * 4.0f, 0, 1 );
-
-	ZC_Text( panel.x + ( pages > 1 ? pad * 2 + s_rPage.w : pad ), panel.y + ph - (int)( u * 6.8f ), "Used the next time you become a zombie", 160, 165, 172, u * 2.7f,
-		leftW - pad * 2 - ( pages > 1 ? s_rPage.w + pad : 0 ));
+		snprintf( hint, sizeof( hint ), "or tap number %d again", s_iShown % ZC_PAGE + 1 );
+	ZC_Text( select.x + (int)( u * 1.8f ), select.y + (int)( u * 6.4f ), hint, 225, 180, 95, u * 2.5f, sw - (int)( u * 3.6f ));
 
 	ZClass_UpdateEntity();
 	if( !s_bEnt )
-		ZC_Text( preview.x + preview.w / 2, preview.y + preview.h / 2, "NO PREVIEW", 150, 155, 162, u * 3.0f, 0, 1 );
+		ZC_Text( preview.x + preview.w / 2, preview.y + preview.h / 2, "NO PREVIEW", 190, 160, 110, u * 3.0f, 0, 1 );
 }
 
 // hud_redraw.cpp, after the HUD
@@ -786,7 +835,7 @@ void ZClassHud_View( struct ref_params_s *pp )
 	const float nx = ( 2.0f * q.x + q.w ) / ScreenWidth - 1.0f, ny = 1.0f - ( 2.0f * q.y + q.h ) / ScreenHeight;
 	const float high = 2.0f * ZC_DIST * ty * q.h / ScreenHeight;
 	// big models are made smaller, so that all of it is seen
-	s_flScale = high / ( s_flTop - s_flBottom + 13.0f );
+	s_flScale = high / ( s_flTop - s_flBottom + 17.0f );
 	const float middle = ( s_flTop + s_flBottom + 3.0f ) * 0.5f * s_flScale;
 
 	for( int i = 0; i < 3; i++ )
@@ -824,7 +873,7 @@ void ZClassHud_DrawBoard( void )
 	tri->RenderMode( kRenderTransAlpha );
 	tri->CullFace( TRI_NONE );
 	gRenderAPI.GL_Bind( 0, s_iBlackTex );
-	tri->Color4f( 0.05f, 0.055f, 0.07f, 0.86f );
+	tri->Color4f( 0.09f, 0.068f, 0.032f, 0.95f );
 	tri->Begin( TRI_QUADS );
 	for( int k = 0; k < 4; k++ )
 	{
@@ -836,7 +885,13 @@ void ZClassHud_DrawBoard( void )
 	tri->RenderMode( kRenderNormal );
 }
 
-// the panel is open: no weapon (StudioModelRenderer.cpp) and no name tags (hud_redraw.cpp) over it
+// from hud_redraw.cpp: the HUD is hidden (end of the map...)
+void ZClassHud_Close( void )
+{
+	ZClass_Close();
+}
+
+// the panel is open: no weapon (StudioModelRenderer.cpp) and no other HUD (hud_redraw.cpp) over it
 bool ZClassHud_IsOpen( void )
 {
 	return s_bOpen;
