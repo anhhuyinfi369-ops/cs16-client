@@ -22,7 +22,7 @@ bool Studio_LoadFile( const char *path, CStudioMap &map );
 const char *Studio_SkyName( const CStudioMap &map );            // the chosen sky, or one that is installed and fits the light
 const std::vector<std::string> &Studio_Skies( bool refresh );   // all sky boxes in gfx/env
 HIMAGE Studio_SkyPicture( const char *sky );
-bool Studio_LoadTextures( void );                               // own pictures in gfx/studio, true = something changed
+bool Studio_LoadTextures( const char *id = NULL );              // own pictures in gfx/studio (id: also those of this map), true = something changed
 int  Studio_TextureVersion( void );
 // picture of the map in the list: maps/studio/<id>.tga
 enum { STUDIO_PICW = 640, STUDIO_PICH = 325 };

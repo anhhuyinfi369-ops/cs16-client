@@ -271,7 +271,7 @@ bool CStudioBuild::Start( const char *mapId )
 	if( !EngFuncs::COM_SaveFile( "maps/" SHELL_NAME ".bsp", &bsp[0], (int)bsp.size( )))
 		return false;
 
-	Studio_LoadTextures();
+	Studio_LoadTextures( mapId );
 	if( m_iIconVersion != Studio_TextureVersion( )) { m_iIconVersion = Studio_TextureVersion(); memset( m_icons, 0, sizeof( m_icons )); }
 
 	m_map = map;
