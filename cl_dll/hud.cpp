@@ -308,6 +308,10 @@ int __MsgFunc_ReceiveW(const char *pszName, int iSize, void *pbuf)
 // This is called every time the DLL is loaded
 void Grab_Init(void); // [grab]
 
+void ZHeroHud_Init( void ); // [zhero] zhero_hud.cpp
+void ZClassHud_Init( void );    // [zclass] zclass_hud.cpp
+void ZClassHud_VidInit( void ); // [zclass]
+
 void CHud :: Init( void )
 {
 	SetGameType(); // call it first, so we will know gamedir at very early stage
@@ -347,6 +351,8 @@ void CHud :: Init( void )
 	CVAR_CREATE( "_vgui_menus", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	CVAR_CREATE( "_cl_autowepswitch", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	CVAR_CREATE( "_ah", "0", FCVAR_ARCHIVE | FCVAR_USERINFO );
+	ZHeroHud_Init(); // [zhero] cl_zhud: thanh LV + ATK cua plugin Zombie Hero
+	ZClassHud_Init(); // [zclass] bang chon class zombie thay menu bam so cua plugin
 
 	// TODO remove hack later
 	CVAR_CREATE( "numericalmenu", "1", FCVAR_ARCHIVE );
@@ -598,6 +604,8 @@ void CHud :: VidInit( void )
 
 	for( HUDLIST *pList = m_pHudList; pList; pList = pList->pNext )
 		pList->p->VidInit();
+
+	ZClassHud_VidInit(); // [zclass]
 
 #if 0
 	if( firstinit && gEngfuncs.CheckParm( "-firsttime", NULL ) )

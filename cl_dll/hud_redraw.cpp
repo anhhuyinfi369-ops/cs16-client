@@ -90,6 +90,10 @@ void NameTags_Draw( void );        // [nametags]
 void AimAssist_Draw( void );       // [aimassist] vong hut (aim_assist.cpp)
 void IronSight_Draw( void );       // [ironsight] bang chinh ngam (iron_sight.cpp)
 void RespawnHud_Draw( float flTime ); // [respawn] thanh dem hoi sinh (respawn_hud.cpp)
+void ZHeroHud_Draw( float flTime );   // [zhero] thanh LV + ATK cua plugin Zombie Hero (zhero_hud.cpp)
+void ZClassHud_Draw( float flTime );  // [zclass] bang chon class zombie (zclass_hud.cpp)
+bool ZClassHud_IsOpen( void );        // [zclass]
+void ZClassHud_Close( void );         // [zclass]
 
 bool Studio_Active( void );        // [cs16-studio] map builder (studio_build.cpp)
 
@@ -119,6 +123,17 @@ int CHud :: Redraw( float flTime, int intermission )
 		return 1; // [cs16-studio] no HUD, the map builder draws its own buttons
 
 	UpdateDefaultHUDColor();
+
+	// [zclass] only the class panel while it is open, nothing over the picture of the zombie
+	if( ZClassHud_IsOpen( ))
+	{
+		if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+		{
+			ZClassHud_Draw( flTime );
+			return 1;
+		}
+		ZClassHud_Close();
+	}
 
 	// [nametags] names above the players, under the HUD (nametags.cpp)
 	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
@@ -154,6 +169,14 @@ int CHud :: Redraw( float flTime, int intermission )
 	// [respawn] RESPAWN + thanh dem thoi gian hoi sinh khi chet (respawn_hud.cpp)
 	if( m_pCvarDraw->value && !intermission )
 		RespawnHud_Draw( flTime );
+
+	// [zhero] thanh cap do + thanh suc tan cong (zhero_hud.cpp)
+	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+		ZHeroHud_Draw( flTime );
+
+	// [zclass] nut + bang chon class zombie (zclass_hud.cpp)
+	if( m_pCvarDraw->value && !intermission && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+		ZClassHud_Draw( flTime );
 
 	// are we in demo mode? do we need to draw the logo in the top corner?
 	if (m_iLogo)

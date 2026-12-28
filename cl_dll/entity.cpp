@@ -223,6 +223,8 @@ void DLLEXPORT HUD_TxferPredictionData ( struct entity_state_s *ps, const struct
 	memcpy( wd, pwd, sizeof( weapon_data_t ) * 32 );
 }
 
+void ZClassHud_AddEntity( void ); // [zclass] zclass_hud.cpp
+
 /*
 =========================
 HUD_CreateEntities
@@ -238,6 +240,7 @@ void DLLEXPORT HUD_CreateEntities( void )
 
 	HL2Flashlight_CreateEntities();
 	MapBrightness_Update();
+	ZClassHud_AddEntity(); // [zclass]
 }
 
 /*

@@ -1202,6 +1202,11 @@ void CStudioModelRenderer::StudioPlayerBlend(mstudioseqdesc_t *pseqdesc, int *pB
 extern float g_vmMotionOfs[3];
 extern float g_vmMotionAng[3];
 
+// [zclass] zclass_hud.cpp
+bool ZClassHud_IsOpen( void );
+bool ZClassHud_Transform( const cl_entity_t *ent, float matrix[3][4] );
+void ZClassHud_Light( const cl_entity_t *ent, alight_t *light, const float ( *bones )[3][4], int numbones );
+
 void CStudioModelRenderer::StudioSetUpTransform(int trivial_accept)
 {
 	int i;
@@ -1230,6 +1235,9 @@ void CStudioModelRenderer::StudioSetUpTransform(int trivial_accept)
 	}
 
 	AngleMatrix(angles, (*m_protationmatrix));
+
+	if (ZClassHud_Transform(m_pCurrentEntity, (*m_protationmatrix)))
+		return; // [zclass] preview of the class panel
 
 	if (!IEngineStudio.IsHardware())
 	{
@@ -2154,6 +2162,9 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 
 	m_pCurrentEntity = IEngineStudio.GetCurrentEntity();
 
+	if( m_pCurrentEntity == gEngfuncs.GetViewModel() && ZClassHud_IsOpen( ))
+		return 0; // [zclass] the class panel is open
+
 	IEngineStudio.GetTimes(&m_nFrameCount, &m_clTime, &m_clOldTime);
 	IEngineStudio.GetViewInfo(m_vRenderOrigin, m_vUp, m_vRight, m_vNormal);
 	IEngineStudio.GetAliasScale(&m_fSoftwareXScale, &m_fSoftwareYScale);
@@ -2264,6 +2275,7 @@ int CStudioModelRenderer::StudioDrawModel(int flags)
 		IEngineStudio.StudioDynamicLight(m_pCurrentEntity, &lighting);
 
 		IEngineStudio.StudioEntityLight(&lighting);
+		ZClassHud_Light( m_pCurrentEntity, &lighting, *m_pbonetransform, m_pStudioHeader->numbones ); // [zclass]
 		IEngineStudio.StudioSetupLighting(&lighting);
 
 		m_nTopColor = m_pCurrentEntity->curstate.colormap & 0xFF;

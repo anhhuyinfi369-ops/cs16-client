@@ -554,6 +554,8 @@ static void RestoreMain(struct ref_params_s *pp)
 	}
 }
 
+void ZClassHud_View(struct ref_params_s *pp); // [zclass] zclass_hud.cpp
+
 // the exported V_CalcRefdef now lives here (engine finds it by the table in cdll_int.cpp or by name)
 void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 {
@@ -569,6 +571,8 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 
 		if (Studio_View(pp))
 			return; // [cs16-studio] map builder: its own camera
+
+		ZClassHud_View(pp); // [zclass] place of the class preview
 
 		if (pp->nextView || pp->onlyClientDraw || g_iUser1 || pp->intermission)
 			return; // spectator picture-in-picture, overview...

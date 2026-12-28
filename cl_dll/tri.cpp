@@ -84,6 +84,8 @@ void DLLEXPORT HUD_DrawNormalTriangles( void )
 	Studio_DrawBlocks( false ); // [cs16-studio]
 }
 
+void ZClassHud_DrawBoard( void ); // [zclass] zclass_hud.cpp
+
 /*
 =================
 HUD_DrawTransparentTriangles
@@ -114,4 +116,6 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 	Studio_DrawBlocks( true ); // [cs16-studio]
 
 	Portal_DrawScreen(); // PORTAL
+
+	ZClassHud_DrawBoard(); // [zclass] after everything else
 }

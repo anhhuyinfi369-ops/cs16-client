@@ -283,10 +283,12 @@ bool Studio_Key( int key, int down )
 }
 
 // Xash3D calls it for every finger while the game has the input; 1 = the engine does nothing with it
+bool ZClassHud_Touch( int type, int id, float x, float y, float dx, float dy ); // [zclass] zclass_hud.cpp
+
 extern "C" int DLLEXPORT IN_ClientTouchEvent( int type, int fingerID, float x, float y, float dx, float dy )
 {
 	if( !s_bActive )
-		return 0;
+		return ZClassHud_Touch( type, fingerID, x, y, dx, dy ) ? 1 : 0;
 	s_pBuild->Touch( type, fingerID, x, y, dx, dy );
 	return 1;
 }
