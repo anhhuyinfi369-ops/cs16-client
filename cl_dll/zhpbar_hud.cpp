@@ -1,16 +1,18 @@
 /*
-zhpbar_hud.cpp -- health bar above the head of every zombie that we can see
+zhpbar_hud.cpp -- health bar above the head of the zombie that we aim at
 
 The AMXX plugin zombie_plague40 sends the health with the user message
   "ZHp"  byte player, byte part of the full health 1-255 (0 = no bar)
 to clients with the userinfo key cl_zhpbar 1: on every change, and all bars again every second.
 
+Only shown while the crosshair is on the zombie or near it, and a moment longer.
 The bar is above the name tag (nametags.cpp). Green, yellow below 60%, red below 30%; the part
 that was just shot away stays white for a moment and then runs out.
 
 Console:
   cl_zhpbar 1/0        on, off
   hud_zhpbar_scale 1   size
+  hud_zhpbar_aim 0.1   how near the crosshair must be, in screen heights (0 = every zombie in sight)
   hud_zhpbar_wall 0    1 = also behind walls
 
 This program is free software; you can redistribute it and/or modify it
@@ -20,6 +22,7 @@ your option) any later version.
 */
 
 #include <string.h>
+#include <math.h>
 
 #include "hud.h"
 #include "cl_util.h"
@@ -32,6 +35,8 @@ your option) any later version.
 
 #define ZB_EXPIRE 3.5f  // seconds without a message (lost packet, plugin stopped)
 #define ZB_WAIT   0.35f // the lost part stays white this long
+#define ZB_KEEP   0.4f  // stays this long after the crosshair left the zombie
+#define ZB_FADE   0.25f // and then fades out
 #define ZB_FALL   0.9f  // and then gets shorter by this part of the bar per second
 
 extern vec3_t v_origin;
@@ -44,9 +49,10 @@ typedef struct
 	float trail;   // end of the white part
 	float hit;     // time of the last loss
 	float updated; // time of the last message
+	float aimed;   // last time the crosshair was near
 } zhpbar_t;
 
-static cvar_t  *s_pOn, *s_pScale, *s_pWall;
+static cvar_t  *s_pOn, *s_pScale, *s_pWall, *s_pAim;
 static zhpbar_t s_bar[MAX_PLAYERS + 1];
 static float    s_flLast;
 
@@ -77,12 +83,15 @@ void ZHpBar_Init( void )
 	s_pOn    = CVAR_CREATE( "cl_zhpbar", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	s_pScale = CVAR_CREATE( "hud_zhpbar_scale", "1", FCVAR_ARCHIVE );
 	s_pWall  = CVAR_CREATE( "hud_zhpbar_wall", "0", FCVAR_ARCHIVE );
+	s_pAim   = CVAR_CREATE( "hud_zhpbar_aim", "0.1", FCVAR_ARCHIVE );
 	gEngfuncs.pfnHookUserMsg( "ZHp", ZHpBar_Msg );
 }
 
 void ZHpBar_VidInit( void )
 {
 	memset( s_bar, 0, sizeof( s_bar ));
+	for( int i = 0; i <= MAX_PLAYERS; i++ )
+		s_bar[i].aimed = -10.0f;
 	s_flLast = 0.0f;
 }
 
@@ -96,6 +105,32 @@ static bool ZHpBar_Visible( Vector point )
 	gEngfuncs.pEventAPI->EV_PlayerTrace( v_origin, point, PM_WORLD_ONLY, -1, &tr );
 	gEngfuncs.pEventAPI->EV_PopPMStates();
 	return tr.fraction >= 0.98f;
+}
+
+// is the crosshair on the body of the player or near it?
+static bool ZHpBar_Aimed( cl_entity_t *ent, float scale )
+{
+	if( s_pAim->value <= 0.0f )
+		return true;
+
+	Vector head = ent->origin + Vector( 0.0f, 0.0f, 32.0f * scale );
+	Vector feet = ent->origin - Vector( 0.0f, 0.0f, 34.0f * scale );
+	vec3_t a, b;
+	if( gEngfuncs.pTriAPI->WorldToScreen( head, a ) || gEngfuncs.pTriAPI->WorldToScreen( feet, b ))
+		return true; // so close that a part of him is behind the eye
+
+	const float x1 = XPROJECT( a[0] ), y1 = YPROJECT( a[1] );
+	const float x2 = XPROJECT( b[0] ), y2 = YPROJECT( b[1] );
+	const float cx = ScreenWidth * 0.5f, cy = ScreenHeight * 0.5f;
+
+	// distance from the middle of the screen to the line head - feet, minus half the body width
+	const float dx = x2 - x1, dy = y2 - y1;
+	const float len2 = dx * dx + dy * dy;
+	float t = len2 > 0.0f ? (( cx - x1 ) * dx + ( cy - y1 ) * dy ) / len2 : 0.0f;
+	t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+	const float ex = x1 + dx * t - cx, ey = y1 + dy * t - cy;
+	const float reach = ScreenHeight * s_pAim->value + sqrtf( len2 ) * 0.2f;
+	return ex * ex + ey * ey <= reach * reach;
 }
 
 static float ZHpBar_Cvar( const char *name, float def, float lo, float hi )
@@ -146,8 +181,17 @@ void ZHpBar_Draw( void )
 		if( g_iUser1 == OBS_IN_EYE && i == g_iUser2 )
 			continue; // we look through his eyes
 
-		const float gs = Giant_PlayerScale( i, false );
-		Vector top = ent->origin + Vector( 0.0f, 0.0f, height * ( gs > 0.0f ? gs : 1.0f ));
+		float gs = Giant_PlayerScale( i, false );
+		if( gs <= 0.0f )
+			gs = 1.0f;
+		if( ZHpBar_Aimed( ent, gs ))
+			b->aimed = now;
+		const float gone = now - b->aimed - ZB_KEEP;
+		if( gone >= ZB_FADE || now < b->aimed )
+			continue;
+		const float alpha = gone > 0.0f ? 1.0f - gone / ZB_FADE : 1.0f;
+
+		Vector top = ent->origin + Vector( 0.0f, 0.0f, height * gs);
 		vec3_t screen;
 		if( gEngfuncs.pTriAPI->WorldToScreen( top, screen ))
 			continue; // behind us
@@ -180,11 +224,11 @@ void ZHpBar_Draw( void )
 		const int trail = (int)( w * b->trail + 0.5f );
 		const int shade = h / 2;
 
-		FillRGBABlend( x - 2, y - 2, w + 4, h + 4, 0, 0, 0, 200 );
-		FillRGBABlend( x, y, w, h, 70, 18, 18, 200 );
+		FillRGBABlend( x - 2, y - 2, w + 4, h + 4, 0, 0, 0, (int)( 200 * alpha ));
+		FillRGBABlend( x, y, w, h, 70, 18, 18, (int)( 200 * alpha ));
 		if( trail > full )
-			FillRGBABlend( x + full, y, trail - full, h, 255, 245, 225, 240 );
-		FillRGBABlend( x, y, full, h, r, g, bl, 255 );
-		FillRGBABlend( x, y + h - shade, full, shade, 0, 0, 0, 70 ); // darker lower half
+			FillRGBABlend( x + full, y, trail - full, h, 255, 245, 225, (int)( 240 * alpha ));
+		FillRGBABlend( x, y, full, h, r, g, bl, (int)( 255 * alpha ));
+		FillRGBABlend( x, y + h - shade, full, shade, 0, 0, 0, (int)( 70 * alpha )); // darker lower half
 	}
 }
