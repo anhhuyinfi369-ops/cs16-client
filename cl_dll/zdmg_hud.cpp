@@ -55,6 +55,10 @@ void ZCoinHud_VidInit( void );
 void ZCoinHud_Hit( int damage, bool killed, const vec3_t &origin );
 void ZCoinHud_Draw( void );
 
+void ZHpBar_Init( void ); // zhpbar_hud.cpp
+void ZHpBar_VidInit( void );
+void ZHpBar_Draw( void );
+
 static cvar_t *s_pOn, *s_pScale, *s_pNumbers;
 static zdmg_t  s_num[ZD_MAX];
 static int     s_iNext, s_iSide;
@@ -113,6 +117,7 @@ void ZDmgHud_Init( void )
 	s_pScale  = CVAR_CREATE( "hud_zdmg_scale", "1", FCVAR_ARCHIVE );
 	s_pNumbers = CVAR_CREATE( "hud_zdmg_numbers", "0", FCVAR_ARCHIVE );
 	ZCoinHud_Init();
+	ZHpBar_Init();
 	gEngfuncs.pfnHookUserMsg( "ZDmg", ZDmg_Msg );
 }
 
@@ -124,6 +129,7 @@ void ZDmgHud_VidInit( void )
 	s_iMarkFlags = 0;
 	s_iTex = 0;
 	ZCoinHud_VidInit();
+	ZHpBar_VidInit();
 }
 
 static bool ZDmg_LoadTexture( void )
@@ -267,6 +273,8 @@ static void ZDmg_DrawMarker( float age, float life, float w, float h )
 // hud_redraw.cpp, under the HUD
 void ZDmgHud_Draw( float flTime )
 {
+	ZHpBar_Draw(); // under the coins
+
 	if( !s_pOn || !s_pOn->value || !g_iXash )
 		return;
 
