@@ -201,8 +201,9 @@ public:
 	bool Ray( const float org[3], const float dir[3], float maxDist, studioHit_t &hit, bool hitDevices = false, bool hitWater = false, bool hitClear = false ) const;
 
 	// picture of the map (software, RGBA). transparent: no sky (icons)
-	void Render( uint8_t *rgba, int w, int h, const float org[3], float yaw, float pitch, float fov ) const;
-	void RenderOverview( uint8_t *rgba, int w, int h ) const;
+	// row0, row1: only these lines (-1 = to the end), so a picture can be made over several frames
+	void Render( uint8_t *rgba, int w, int h, const float org[3], float yaw, float pitch, float fov, int row0 = 0, int row1 = -1 ) const;
+	void RenderOverview( uint8_t *rgba, int w, int h, int row0 = 0, int row1 = -1 ) const;
 
 	bool Compile( std::vector<uint8_t> &bsp, const char *skyName, studioCompileInfo_t *info = 0 ) const;
 	bool BotGraph( std::vector<uint8_t> &graph ) const; // walking points for YaPB

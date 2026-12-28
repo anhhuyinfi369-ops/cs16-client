@@ -2,10 +2,11 @@
 PCStudio.cpp -- [cs16-studio] map builder: window "Build a map" and the mode tiles of the main menu
 
   ui_studio            opens the window
-Files: maps/studio/<id>.stu (the blocks), .tga (picture for the list), .bsp (compiled when the map
+Files: maps/studio/<id>.stu (the blocks), .tga (picture for the list, taken by Save), .view (picture
+drawn by the menu for a map without .tga, kept so it is drawn only once), .bsp (compiled when the map
 is played), .res (files the server sends to other players), .nav (made by the bots). They are not
 in maps/, so Create Server does not list them.
-Own pictures for the blocks: gfx/studio/<name>.tga, names in s_texFile (PCStudioMap.cpp).
+Own pictures for the blocks: gfx/studio/<name>.tga, or gfx/studio/<map>/<name>.tga for one map only, names in s_texFile (PCStudioMap.cpp).
 Radar: overviews/studio/<id>.bmp + .txt, drawn by the minimap of the client (cl_dll/hud/radar.cpp).
 
 A new mode in the main menu = one more row in s_modes.
@@ -27,6 +28,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <chrono>
+#include <map>
 
 #define STUDIO_DIR "maps/studio/"
 
@@ -53,6 +56,34 @@ bool Studio_LoadMap( const char *id, CStudioMap &map )
 	char path[128];
 	Studio_Path( path, sizeof( path ), id, "stu" );
 	return Studio_LoadFile( path, map );
+}
+
+// names (without folder and ending) of all files like dir/<name>.ext; one search is much cheaper
+// than asking for every file: the engine reads the whole folder again for each file that is missing
+static void Studio_ListFiles( std::vector<std::string> &out, const char *dir, const char *ext )
+{
+	char mask[128];
+	snprintf( mask, sizeof( mask ), "%s/*.%s", dir, ext );
+	int num = 0;
+	char **files = EngFuncs::GetFilesList( mask, &num, false );
+	const size_t tail = strlen( ext ) + 1;
+	out.clear();
+	for( int i = 0; files && i < num; i++ )
+	{
+		const char *s = strrchr( files[i], '/' );
+		std::string n = s ? s + 1 : files[i];
+		if( n.size() <= tail ) continue;
+		n.resize( n.size() - tail );
+		for( size_t k = 0; k < n.size(); k++ ) n[k] = (char)tolower( (unsigned char)n[k] );
+		out.push_back( n );
+	}
+	std::sort( out.begin(), out.end( ));
+}
+
+static bool Studio_InList( const std::vector<std::string> &list, std::string name )
+{
+	for( size_t k = 0; k < name.size(); k++ ) name[k] = (char)tolower( (unsigned char)name[k] );
+	return std::binary_search( list.begin(), list.end(), name );
 }
 
 static void Studio_Remove( const char *path )
@@ -92,6 +123,17 @@ void Studio_DeleteFiles( const char *id, bool mapToo )
 	Studio_Remove( path );
 	Studio_Path( path, sizeof( path ), id, "tga" );
 	Studio_Remove( path );
+	Studio_Path( path, sizeof( path ), id, "view" );
+	Studio_Remove( path );
+	snprintf( path, sizeof( path ), "gfx/studio/%s", id );
+	std::vector<std::string> own;
+	Studio_ListFiles( own, path, "tga" );
+	for( int t = 0; t < STUT_COUNT; t++ ) // the blocks of a new map with this name look normal again
+		if( Studio_TextureFile( t ) && Studio_InList( own, Studio_TextureFile( t )))
+		{
+			snprintf( path, sizeof( path ), "gfx/studio/%s/%s.tga", id, Studio_TextureFile( t ));
+			Studio_Remove( path );
+		}
 }
 
 bool Studio_SaveMap( const char *id, const CStudioMap &given )
@@ -110,18 +152,26 @@ bool Studio_SaveMap( const char *id, const CStudioMap &given )
 	if( !Studio_LoadMap( id, check ) || check.cells != map.cells )
 		return false;
 	Studio_DeleteFiles( id, false );
+	Studio_Path( path, sizeof( path ), id, "view" );
+	Studio_Remove( path );
 	return true;
 }
 
 // side "up" of a sky box: which kind of file it is, NULL = not installed
+// asked every frame by the windows that show a sky, so the answers are kept until Studio_Skies( true )
+static std::map<std::string, std::string> s_skyFiles;
 static const char *Studio_SkyFile( const char *sky, const char *side )
 {
 	static char f[96];
 	static const char *const ext[2] = { "tga", "bmp" };
+	const std::string key = std::string( sky ) + side;
+	const std::map<std::string, std::string>::const_iterator known = s_skyFiles.find( key );
+	if( known != s_skyFiles.end( )) return known->second.empty() ? NULL : known->second.c_str();
+	s_skyFiles[key].clear();
 	for( int i = 0; i < 2; i++ )
 	{
 		snprintf( f, sizeof( f ), "gfx/env/%s%s.%s", sky, side, ext[i] );
-		if( EngFuncs::FileExists( f )) return f;
+		if( EngFuncs::FileExists( f )) { s_skyFiles[key] = f; return f; }
 	}
 	return NULL;
 }
@@ -154,7 +204,11 @@ const std::vector<std::string> &Studio_Skies( bool refresh )
 	static std::vector<std::string> list;
 	if( !refresh && !list.empty( )) return list;
 	list.clear();
+	s_skyFiles.clear();
 	static const char *const mask[2] = { "gfx/env/*up.tga", "gfx/env/*up.bmp" };
+	std::vector<std::string> have[2];
+	Studio_ListFiles( have[0], "gfx/env", "tga" );
+	Studio_ListFiles( have[1], "gfx/env", "bmp" );
 	for( int k = 0; k < 2; k++ )
 	{
 		int num = 0;
@@ -168,7 +222,7 @@ const std::vector<std::string> &Studio_Skies( bool refresh )
 			// all six sides
 			static const char *const side[5] = { "ft", "bk", "lf", "rt", "dn" };
 			bool ok = true;
-			for( int q = 0; q < 5 && ok; q++ ) ok = Studio_SkyFile( n.c_str(), side[q] ) != NULL;
+			for( int q = 0; q < 5 && ok; q++ ) ok = Studio_InList( have[0], n + side[q] ) || Studio_InList( have[1], n + side[q] );
 			if( ok ) list.push_back( n );
 		}
 	}
@@ -189,16 +243,31 @@ HIMAGE Studio_SkyPicture( const char *sky )
 static int s_texVersion;
 int Studio_TextureVersion( void ) { return s_texVersion; }
 
-bool Studio_LoadTextures( void )
+// the pictures of one map come first, then those for all maps, then the built-in ones
+static void Studio_TexturePath( char *out, int size, const char *id, int t )
+{
+	if( id && id[0] ) snprintf( out, size, "gfx/studio/%s/%s.tga", id, Studio_TextureFile( t ));
+	else snprintf( out, size, "gfx/studio/%s.tga", Studio_TextureFile( t ));
+}
+
+bool Studio_LoadTextures( const char *id )
 {
 	const uint32_t before = Studio_TextureHash();
+	std::vector<std::string> own, all;
+	char path[128];
+	if( id && id[0] )
+	{
+		snprintf( path, sizeof( path ), "gfx/studio/%s", id );
+		Studio_ListFiles( own, path, "tga" );
+	}
+	Studio_ListFiles( all, "gfx/studio", "tga" );
 	for( int t = 0; t < STUT_COUNT; t++ )
 	{
 		if( !Studio_TextureFile( t )) continue;
-		char path[96];
-		snprintf( path, sizeof( path ), "gfx/studio/%s.tga", Studio_TextureFile( t ));
+		const bool mine = Studio_InList( own, Studio_TextureFile( t ));
+		Studio_TexturePath( path, sizeof( path ), mine ? id : NULL, t );
 		int len = 0;
-		byte *f = EngFuncs::FileExists( path ) ? EngFuncs::COM_LoadFile( path, &len ) : NULL;
+		byte *f = mine || Studio_InList( all, Studio_TextureFile( t )) ? EngFuncs::COM_LoadFile( path, &len ) : NULL;
 		if( !Studio_SetTexture( t, f, len ))
 			Con_Printf( "studio: %s is not a TGA file that can be used (24 / 32 bit)\n", path );
 		if( f ) EngFuncs::COM_FreeFile( f );
@@ -239,6 +308,26 @@ static void Studio_CopyPicture( const char *from, const char *to )
 	Studio_Path( path, sizeof( path ), to, "tga" );
 	EngFuncs::COM_SaveFile( path, f, len );
 	EngFuncs::COM_FreeFile( f );
+}
+
+// a copy of a map keeps its own pictures of the blocks
+static void Studio_CopyTextures( const char *from, const char *to )
+{
+	char path[128];
+	snprintf( path, sizeof( path ), "gfx/studio/%s", from );
+	std::vector<std::string> own;
+	Studio_ListFiles( own, path, "tga" );
+	for( int t = 0; t < STUT_COUNT; t++ )
+	{
+		if( !Studio_TextureFile( t ) || !Studio_InList( own, Studio_TextureFile( t ))) continue;
+		Studio_TexturePath( path, sizeof( path ), from, t );
+		int len = 0;
+		byte *f = EngFuncs::COM_LoadFile( path, &len );
+		if( !f ) continue;
+		Studio_TexturePath( path, sizeof( path ), to, t );
+		EngFuncs::COM_SaveFile( path, f, len );
+		EngFuncs::COM_FreeFile( f );
+	}
 }
 
 HIMAGE Studio_MakePicture( const char *name, const uint8_t *rgba, int w, int h )
@@ -319,7 +408,7 @@ static void Studio_SaveResList( const char *id, const CStudioMap &map )
 
 bool Studio_Play( const char *id, const CStudioMap *given )
 {
-	Studio_LoadTextures();
+	Studio_LoadTextures( id );
 	const bool yapb = EngFuncs::GetCvarFloat( "pcsv_bottype" ) != 0.0f;
 	char graph[160];
 	snprintf( graph, sizeof( graph ), "addons/yapb/data/graph/studio/%s.graph", id );
@@ -404,10 +493,12 @@ static std::string Studio_MakeId( const char *title )
 // ---------------------------------------------------------------------------
 // window
 // ---------------------------------------------------------------------------
-struct studioRow_t { std::string id, title; int blocks; };
+struct studioRow_t { std::string id, title; int blocks; uint32_t hash; }; // hash: of the .stu file
 
 enum { MSG_DELETE = 1, MSG_INFO };
-enum { PREV_W = 512, PREV_H = 260 };
+enum { PREV_W = 512, PREV_H = 260, PREV_COARSE = 4 }; // first a small picture, then the full one
+enum { NUM_PICS = 8 };                               // pictures that stay in memory
+#define PREV_MS 7                                    // time per frame for drawing a picture
 
 class CMenuPCStudio : public CPCWindow
 {
@@ -421,6 +512,10 @@ public:
 		m_iNewKey = -1;
 		m_iStart = 0;
 		m_iBuild = 0;
+		m_iJob = JOB_NONE;
+		m_iJobRow = 0;
+		m_bJobCoarse = false;
+		m_iTexHash = 0;
 	}
 	void Show() override;
 	void DrawContents( void ) override;
@@ -439,8 +534,28 @@ private:
 	void DrawNewMap( void );
 	void Duplicate( void );
 	void CreateMap( void );
-	void LoadPicture( void );
 	void SetupNew( CStudioMap &map );
+
+	// A picture that is not on the disk is drawn block by block. That takes a second on a phone,
+	// so it is done a few rows per frame and kept in a file.
+	enum { JOB_NONE, JOB_MAP, JOB_NEW };
+	void StartJob( int job );
+	void StopJob( void );
+	bool RunJob( HIMAGE &pic, const char *name );  // true = finished
+	void UpdatePicture( void );
+	void FreePictures( void );
+	bool FindPicture( const studioRow_t &r );
+	void KeepPicture( const std::string &id, const std::string &name );
+	uint32_t ViewStamp( const studioRow_t &r ) const { return ( r.hash ^ m_iTexHash ) * 16777619u; }
+
+	int m_iJob, m_iJobRow;
+	bool m_bJobCoarse;
+	CStudioMap m_jobMap;
+	std::vector<uint8_t> m_jobPx;
+	std::string m_sPic;                            // map of m_hPic, empty = look for the picture
+	struct pic_t { std::string id, name; HIMAGE h; };
+	std::vector<pic_t> m_pics;                     // the last one was used last
+	uint32_t m_iTexHash;                           // own pictures of the blocks for all maps
 
 	std::vector<studioRow_t> m_rows;
 	int m_iTab, m_iSel;
@@ -489,6 +604,8 @@ void CMenuPCStudio::Refresh( const char *select )
 		Studio_Path( path, sizeof( path ), r.id.c_str(), "stu" );
 		byte *f = EngFuncs::COM_LoadFile( path, &len );
 		if( !f ) continue;
+		r.hash = 2166136261u;
+		for( int k = 0; k < len; k++ ) r.hash = ( r.hash ^ f[k] ) * 16777619u;
 		if( CStudioMap::PeekHeader( f, len, r.title, r.blocks, size )) m_rows.push_back( r );
 		EngFuncs::COM_FreeFile( f );
 	}
@@ -496,12 +613,14 @@ void CMenuPCStudio::Refresh( const char *select )
 	m_iSel = m_rows.empty() ? -1 : 0;
 	for( size_t i = 0; select && i < m_rows.size(); i++ )
 		if( m_rows[i].id == select ) m_iSel = (int)i;
-	LoadPicture();
+	StopJob();
+	FreePictures(); // files may have changed
 }
 
 void CMenuPCStudio::Show( void )
 {
 	Studio_LoadTextures();
+	m_iTexHash = Studio_TextureHash();
 	Studio_Skies( true );
 	const char *last = EngFuncs::GetCvarString( "ui_studio_last" );
 	Refresh( last );
@@ -512,28 +631,147 @@ void CMenuPCStudio::Show( void )
 	if( !fields[0].GetBuffer()[0] ) fields[0].SetBuffer( L( "My map" ));
 }
 
-void CMenuPCStudio::LoadPicture( void )
+void CMenuPCStudio::StartJob( int job )
 {
+	m_iJob = job;
+	m_iJobRow = 0;
+	m_bJobCoarse = true;
+	m_jobPx.assign( PREV_W * PREV_H * 4, 0 );
+}
+
+void CMenuPCStudio::StopJob( void )
+{
+	// what was not finished starts again when it is needed
+	if( m_iJob == JOB_MAP )
+	{
+		m_sPic.clear();
+		if( !m_bJobCoarse && !m_pics.empty( )) // only the small picture is there
+		{
+			EngFuncs::PIC_Free( m_pics.back().name.c_str( ));
+			m_pics.pop_back();
+			m_hPic = 0;
+		}
+	}
+	if( m_iJob == JOB_NEW ) m_iNewKey = -1;
+	m_iJob = JOB_NONE;
+}
+
+bool CMenuPCStudio::RunJob( HIMAGE &pic, const char *name )
+{
+	typedef std::chrono::steady_clock clock;
+	const clock::time_point end = clock::now() + std::chrono::milliseconds( PREV_MS );
+	const int w = m_bJobCoarse ? PREV_W / PREV_COARSE : PREV_W, h = m_bJobCoarse ? PREV_H / PREV_COARSE : PREV_H;
+	do
+	{
+		const int next = std::min( m_iJobRow + 2, h );
+		m_jobMap.RenderOverview( &m_jobPx[0], w, h, m_iJobRow, next );
+		m_iJobRow = next;
+	}
+	while( m_iJobRow < h && clock::now() < end );
+	if( m_iJobRow < h ) return false;
+
+	pic = Studio_MakePicture( name, &m_jobPx[0], w, h );
+	m_iJobRow = 0;
+	if( m_bJobCoarse ) { m_bJobCoarse = false; return false; }
+	m_iJob = JOB_NONE;
+	m_jobMap = CStudioMap(); // big
+	return true;
+}
+
+void CMenuPCStudio::FreePictures( void )
+{
+	for( size_t i = 0; i < m_pics.size(); i++ ) EngFuncs::PIC_Free( m_pics[i].name.c_str( ));
+	m_pics.clear();
+	m_sPic.clear();
 	m_hPic = 0;
-	const studioRow_t *r = Selected();
-	CStudioMap map;
-	if( !r || !Studio_LoadMap( r->id.c_str(), map )) return;
-	EngFuncs::CvarSetString( "ui_studio_last", r->id.c_str( ));
-	// the picture taken when the map was saved
-	static std::string shown;
+}
+
+void CMenuPCStudio::KeepPicture( const std::string &id, const std::string &name )
+{
+	if( m_pics.size() >= NUM_PICS )
+	{
+		EngFuncs::PIC_Free( m_pics[0].name.c_str( ));
+		m_pics.erase( m_pics.begin( ));
+	}
+	pic_t p;
+	p.id = id; p.name = name; p.h = m_hPic;
+	m_pics.push_back( p );
+}
+
+// from memory, the picture taken when the map was saved, or the one drawn earlier
+bool CMenuPCStudio::FindPicture( const studioRow_t &r )
+{
+	for( size_t i = 0; i < m_pics.size(); i++ )
+	{
+		if( m_pics[i].id != r.id ) continue;
+		const pic_t p = m_pics[i];
+		m_pics.erase( m_pics.begin() + i );
+		m_pics.push_back( p );
+		m_hPic = p.h;
+		return true;
+	}
+
 	char path[128];
-	if( !shown.empty( )) EngFuncs::PIC_Free( shown.c_str( ));
-	shown.clear();
-	Studio_Path( path, sizeof( path ), r->id.c_str(), "tga" );
+	Studio_Path( path, sizeof( path ), r.id.c_str(), "tga" );
 	if( EngFuncs::FileExists( path ))
 	{
 		m_hPic = EngFuncs::PIC_Load( path );
-		shown = path;
-		if( m_hPic ) return;
+		if( m_hPic ) { KeepPicture( r.id, path ); return true; }
 	}
-	std::vector<uint8_t> px( PREV_W * PREV_H * 4 );
-	map.RenderOverview( &px[0], PREV_W, PREV_H );
-	m_hPic = Studio_MakePicture( "#studio_preview.tga", &px[0], PREV_W, PREV_H );
+
+	// a .view file is a TGA with the stamp of the blocks behind it
+	Studio_Path( path, sizeof( path ), r.id.c_str(), "view" );
+	int len = 0;
+	byte *f = EngFuncs::FileExists( path ) ? EngFuncs::COM_LoadFile( path, &len ) : NULL;
+	if( !f ) return false;
+	uint32_t stamp = 0;
+	if( len > 4 ) memcpy( &stamp, f + len - 4, 4 );
+	const std::string name = "#studio_view_" + r.id + ".tga";
+	m_hPic = len > 4 && stamp == ViewStamp( r ) ? EngFuncs::PIC_Load( name.c_str(), f, len - 4 ) : 0;
+	EngFuncs::COM_FreeFile( f );
+	if( !m_hPic ) return false;
+	KeepPicture( r.id, name );
+	return true;
+}
+
+// every frame while the list is shown
+void CMenuPCStudio::UpdatePicture( void )
+{
+	const studioRow_t *r = Selected();
+	if( !r )
+	{
+		StopJob();
+		m_hPic = 0;
+		return;
+	}
+	if( m_sPic != r->id )
+	{
+		StopJob();
+		m_sPic = r->id;
+		EngFuncs::CvarSetString( "ui_studio_last", r->id.c_str( ));
+		if( FindPicture( *r )) return;
+		m_hPic = 0;
+		if( !Studio_LoadMap( r->id.c_str(), m_jobMap )) return;
+		Studio_LoadTextures( r->id.c_str( ));
+		StartJob( JOB_MAP );
+		return;
+	}
+	if( m_iJob != JOB_MAP ) return;
+
+	const std::string name = "#studio_view_" + r->id + ".tga";
+	const bool first = m_bJobCoarse;
+	const bool done = RunJob( m_hPic, name.c_str( ));
+	if( first && !m_bJobCoarse ) KeepPicture( r->id, name ); // freed with the others
+	if( !done ) return;
+
+	m_pics.back().h = m_hPic;
+	std::vector<uint8_t> tga;
+	Studio_MakeTGA( tga, &m_jobPx[0], PREV_W, PREV_H, false );
+	const uint32_t stamp = ViewStamp( *r );
+	tga.insert( tga.end(), (const uint8_t *)&stamp, (const uint8_t *)&stamp + 4 );
+	char path[128];
+	Studio_Path( path, sizeof( path ), r->id.c_str(), "view" );
+	EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( ));
 }
 
 void CMenuPCStudio::DrawGroup( float fx, float fy, float fw, float fh, const char *title )
@@ -572,11 +810,12 @@ void CMenuPCStudio::DrawListRow( int, int row, int x, int y, int w, int h, bool 
 
 void CMenuPCStudio::DrawMyMaps( void )
 {
+	if( !m_iStart && !m_iBuild ) UpdatePicture();
 	const studioRow_t *sel = Selected();
 	DrawGroup( 21, 74, 322, 334, "Map" );
 	bool dbl = false;
 	const int hit = List( 1, 31, 86, 302, 112, (int)m_rows.size(), 22, m_iSel, m_list, dbl );
-	if( hit >= 0 && hit != m_iSel ) { m_iSel = hit; LoadPicture(); sel = Selected(); }
+	if( hit >= 0 && hit != m_iSel ) { m_iSel = hit; sel = Selected(); } // its picture comes in the next frame
 	DrawPicture( m_hPic, 31, 206, 302, 154 );
 	if( m_rows.empty( ))
 		LabelWrap( 40, 92, 284, 90, "No map yet. Make one on the other page." );
@@ -663,13 +902,13 @@ void CMenuPCStudio::DrawNewMap( void )
 	const int key = CvarInt( "ui_studio_size" ) * 100 + CvarInt( "ui_studio_ground" ) * 10 + CvarInt( "ui_studio_sky" );
 	if( key != m_iNewKey )
 	{
+		StopJob();
 		m_iNewKey = key;
-		CStudioMap map;
-		SetupNew( map );
-		std::vector<uint8_t> px( PREV_W * PREV_H * 4 );
-		map.RenderOverview( &px[0], PREV_W, PREV_H );
-		m_hNewPic = Studio_MakePicture( "#studio_new.tga", &px[0], PREV_W, PREV_H );
+		SetupNew( m_jobMap );
+		Studio_LoadTextures();
+		StartJob( JOB_NEW );
 	}
+	else if( m_iJob == JOB_NEW ) RunJob( m_hNewPic, "#studio_new.tga" );
 	DrawPicture( m_hNewPic, 366, 94, 338, 172 );
 	CStudioMap sky;
 	sky.sky = CvarInt( "ui_studio_sky" );
@@ -690,7 +929,7 @@ void CMenuPCStudio::DrawContents( void )
 {
 	static const char *const tabs[2] = { "My maps", "New map" };
 	const int t = Tabs( 10, 34, tabs, 2, m_iTab );
-	if( t != m_iTab ) m_iTab = t;
+	if( t != m_iTab ) { StopJob(); m_iTab = t; }
 
 	if( m_iTab == 0 ) DrawMyMaps();
 	else DrawNewMap();
@@ -704,6 +943,7 @@ void CMenuPCStudio::DrawContents( void )
 	else if( Button( 2, 540, 424, 86, 26, "Create map", true, !busy )) CreateMap();
 	if( Button( 3, 634, 424, 86, 26, "Cancel" )) Hide();
 
+	if( m_iBuild == 1 || m_iStart == 1 ) StopJob(); // these load the pictures of the blocks of their map
 	if( m_iBuild && --m_iBuild == 0 && Selected( ) && !UI_PCStudio_Build( Selected()->id.c_str( )))
 		Message( MSG_INFO, "Build map", "The map could not be opened.", "OK" );
 	if( m_iStart && --m_iStart == 0 && Selected( ) && !Studio_Play( Selected()->id.c_str(), NULL ))
@@ -735,6 +975,7 @@ void CMenuPCStudio::Duplicate( void )
 	const std::string id = Studio_MakeId( map.title.c_str( ));
 	if( !Studio_SaveMap( id.c_str(), map )) return;
 	Studio_CopyPicture( Selected()->id.c_str(), id.c_str( ));
+	Studio_CopyTextures( Selected()->id.c_str(), id.c_str( ));
 	Refresh( id.c_str( ));
 }
 
@@ -748,6 +989,7 @@ void CMenuPCStudio::Rename( const char *title )
 	const std::string id = Studio_MakeId( title );
 	if( !Studio_SaveMap( id.c_str(), map )) return;
 	Studio_CopyPicture( old.c_str(), id.c_str( ));
+	Studio_CopyTextures( old.c_str(), id.c_str( ));
 	Studio_DeleteFiles( old.c_str(), true );
 	Refresh( id.c_str( ));
 }

@@ -1897,7 +1897,7 @@ struct stuLight_t
 // ---------------------------------------------------------------------------
 // pictures
 // ---------------------------------------------------------------------------
-void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float yaw, float pitch, float fov ) const
+void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float yaw, float pitch, float fov, int row0, int row1 ) const
 {
 	const float d2r = 3.14159265f / 180.0f;
 	const float cy = cosf( yaw * d2r ), syw = sinf( yaw * d2r ), cp = cosf( pitch * d2r ), sp = sinf( pitch * d2r );
@@ -1905,8 +1905,9 @@ void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float 
 	const float tx = tanf( fov * 0.5f * d2r ), ty = tx * h / w;
 	const stuSun_t sun = Studio_Sun( sky );
 	Studio_TextureRGBA( 0 );
+	if( row1 < 0 || row1 > h ) row1 = h;
 
-	for( int y = 0; y < h; y++ ) for( int x = 0; x < w; x++ )
+	for( int y = row0; y < row1; y++ ) for( int x = 0; x < w; x++ )
 	{
 		float a = (( x + 0.5f ) / w * 2 - 1 ) * tx, b = ( 1 - ( y + 0.5f ) / h * 2 ) * ty, d[3];
 		for( int k = 0; k < 3; k++ ) d[k] = f[k] + r[k] * a + u[k] * b;
@@ -1968,7 +1969,7 @@ void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float 
 	}
 }
 
-void CStudioMap::RenderOverview( uint8_t *rgba, int w, int h ) const
+void CStudioMap::RenderOverview( uint8_t *rgba, int w, int h, int row0, int row1 ) const
 {
 	// from a corner, above the ground and the walls next to it
 	float org[3] = { sx * 0.07f, sy * 0.03f, 0 };
@@ -1977,7 +1978,7 @@ void CStudioMap::RenderOverview( uint8_t *rgba, int w, int h ) const
 		for( int y = 0; y < sy / 5 && !top; y++ ) for( int x = 0; x < sx / 5; x++ )
 			if( Get( x, y, z )) { top = z; break; }
 	org[2] = std::max( (float)top + 4.0f, sx * 0.34f );
-	Render( rgba, w, h, org, 47.0f, -25.0f, 78.0f );
+	Render( rgba, w, h, org, 47.0f, -25.0f, 78.0f, row0, row1 );
 }
 
 void Studio_RenderIcon( int block, uint8_t *rgba, int size )
