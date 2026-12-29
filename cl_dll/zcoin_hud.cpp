@@ -15,6 +15,8 @@ Console:
   hud_zcoin_y 0.35        first badge, fraction of the screen height
   hud_zcoin_medal_y 0.62  ring, fraction of the screen height
   hud_zcoin_scale 1       size of everything
+  hud_zcoin_path 1        way of the coins: 1 = one bends up, the next one down; 2 = all on one wave; 0 = straight
+  hud_zcoin_curve 0.28    how deep the way bends, fraction of the screen height
 
 This program is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -32,8 +34,8 @@ your option) any later version.
 #include "zcoin_art.h"
 
 #define ZC_COINS     12
-#define ZC_FLY       0.55f // gold coin
-#define ZC_GAP       0.06f // between two coins
+#define ZC_FLY       0.70f // gold coin
+#define ZC_GAP       0.085f// between two coins
 #define ZC_FOLD      0.22f // badges fold up
 #define ZC_BACK      0.50f // white coin
 #define ZC_IDLE      6.0f  // badges fade when nothing comes any more
@@ -48,12 +50,14 @@ typedef struct
 	bool   projected; // x0, y0 are known
 	vec3_t origin;
 	float  x0, y0;
+	bool   down;      // bends down, not up
 } zcoin_t;
 
-static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalY, *s_pScale;
+static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalY, *s_pScale, *s_pPath, *s_pCurve;
 
 static zcoin_t s_coin[ZC_COINS];
 static float   s_flNextCoin;
+static bool    s_bDown;    // the next coin bends down
 static int     s_iRest;    // damage below the next 100
 static int     s_iWaiting; // units that did not get a coin yet
 static vec3_t  s_vWaiting;
@@ -77,6 +81,8 @@ void ZCoinHud_Init( void )
 	s_pY      = CVAR_CREATE( "hud_zcoin_y", "0.35", FCVAR_ARCHIVE );
 	s_pMedalY = CVAR_CREATE( "hud_zcoin_medal_y", "0.62", FCVAR_ARCHIVE );
 	s_pScale  = CVAR_CREATE( "hud_zcoin_scale", "1", FCVAR_ARCHIVE );
+	s_pPath   = CVAR_CREATE( "hud_zcoin_path", "1", FCVAR_ARCHIVE );
+	s_pCurve  = CVAR_CREATE( "hud_zcoin_curve", "0.28", FCVAR_ARCHIVE );
 }
 
 // new map or server
@@ -170,6 +176,8 @@ static void ZCoin_Launch( float now )
 		c->used = true;
 		c->projected = false;
 		c->start = now;
+		c->down = s_bDown;
+		s_bDown = !s_bDown;
 		c->origin = s_vWaiting;
 		s_flNextCoin = now + ZC_GAP;
 		return;
@@ -341,13 +349,19 @@ void ZCoinHud_Draw( void )
 			c->projected = true;
 		}
 
-		// a curve that goes to the right first and then up
-		const float s = t * ( 0.55f + 0.45f * t ), q = 1.0f - s;
-		const float cx = c->x0 + ( bx - c->x0 ) * 0.62f, cy = c->y0 + ( by - c->y0 ) * 0.22f;
-		const float x = q * q * c->x0 + 2.0f * q * s * cx + s * s * bx;
-		const float y = q * q * c->y0 + 2.0f * q * s * cy + s * s * by;
-		const float size = h * scale * ( 0.022f + 0.073f * s );
-		const float alpha = t > 0.8f ? 1.0f - 0.6f * ( t - 0.8f ) / 0.2f : 1.0f;
+		// steady speed, so the coins keep the same distance; the bend is 0 at both ends
+		const int path = (int)s_pPath->value;
+		const float curve = h * max( 0.0f, min( s_pCurve->value, 0.6f ));
+		float bend = 0.0f;
+		if( path == 1 )
+			bend = curve * sinf( (float)M_PI * t ) * ( c->down ? -1.0f : 1.0f );
+		else if( path == 2 )
+			bend = curve * 0.6f * sinf( 2.0f * (float)M_PI * t );
+
+		const float size = h * scale * ( 0.034f + 0.050f * t );
+		const float x = c->x0 + ( bx - c->x0 ) * t;
+		const float y = max( size * 0.5f, min( c->y0 + ( by - c->y0 ) * t - bend, h - size * 0.5f ));
+		const float alpha = t > 0.8f ? 1.0f - 0.6f * ( t - 0.8f ) / 0.2f : min( 1.0f, t * 12.0f );
 		ZCoin_Art( ART_COIN, x, y, size, size, alpha );
 	}
 
