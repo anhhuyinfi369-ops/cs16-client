@@ -72,10 +72,19 @@ int CHudBattery:: MsgFunc_Battery(const char *pszName, int iSize, void *pbuf )
 	return 1;
 }
 
+bool ZVital_Active( void ); // [zscore] zscore_hud.cpp
+void ZVital_Armor( int armor );
+
 int CHudBattery::Draw( float flTime )
 {
 	if( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH )
 		return 1;
+
+	if( ZVital_Active( )) // [zscore] draws the armor beside the health
+	{
+		ZVital_Armor( m_iBat );
+		return 1;
+	}
 
 	if( gHUD.m_CFL.IsActive() ) // the CrossFire HUD draws its own AC panel
 		return 1;

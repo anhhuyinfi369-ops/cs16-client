@@ -115,9 +115,11 @@ int ScrollTextUp( void )
 	return 1;
 }
 
+int ZVital_StatusY( int y, int textHeight ); // [zscore] zscore_hud.cpp: above the health
+
 int CHudSayText :: Draw( float flTime )
 {
-	int y = Y_START;
+	int y = ZVital_StatusY( Y_START, line_height * ( MAX_LINES + 1 ));
 
 	//if ( ( gViewPort && gViewPort->AllowedToPrintText() == FALSE) || !m_HUD_saytext->value )
 	if ( !m_HUD_saytext->value )

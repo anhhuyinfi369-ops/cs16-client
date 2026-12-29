@@ -206,6 +206,8 @@ void CHudStatusBar :: ParseStatusString( int line_num )
 	}
 }
 
+int ZVital_StatusY( int y, int textHeight ); // [zscore] zscore_hud.cpp
+
 int CHudStatusBar :: Draw( float fTime )
 {
 	bool empty = true;
@@ -239,7 +241,7 @@ int CHudStatusBar :: Draw( float fTime )
 		DrawUtils::ConsoleStringSize( m_szStatusBar[i], &TextWidth, &TextHeight );
 
 		int x = 4;
-		int y = Y_START - ( 4 + TextHeight * i ); // draw along bottom of screen
+		int y = ZVital_StatusY( Y_START, TextHeight ) - ( 4 + TextHeight * i ); // draw along bottom of screen
 
 		// let user set status ID bar centering
 		if ( i == STATUSBAR_ID_LINE && hud_centerid->value != 0.0f )

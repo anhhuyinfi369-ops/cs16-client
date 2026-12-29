@@ -1052,6 +1052,9 @@ void CHudAmmo::UserCmd_Rebuy()
 // Drawing code
 //-------------------------------------------------------------------------
 
+bool ZVital_Active( void ); // [zscore] zscore_hud.cpp
+void ZVital_DrawAmmo( const char *weapon, int clip, int ammo );
+
 int CHudAmmo::Draw(float flTime)
 {
 	int a, x, y, r, g, b;
@@ -1096,6 +1099,13 @@ int CHudAmmo::Draw(float flTime)
 	// SPR_Draw Ammo
 	if ((pw->iAmmoType < 0) && (pw->iAmmo2Type < 0))
 		return 0;
+
+	if( ZVital_Active( )) // [zscore]
+	{
+		if( pw->iAmmoType > 0 )
+			ZVital_DrawAmmo( pw->szName, pw->iClip, gWR.CountAmmo( pw->iAmmoType ));
+		return 1;
+	}
 
 	int iFlags = DHN_DRAWZERO; // draw 0 values
 

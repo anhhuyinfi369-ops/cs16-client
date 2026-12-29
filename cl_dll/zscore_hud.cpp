@@ -50,6 +50,10 @@ your option) any later version.
 #include "triangleapi.h"
 #include "zscore_art.h"
 
+#if !defined( ZSCORE_ART_VERSION ) || ZSCORE_ART_VERSION != 2
+#error zscore_art.h is an old copy: take the one that came in the same zip as this file
+#endif
+
 // all places are in pixels of the drawing: 1530 x 272, x = 0 is the middle of the clock
 #define ZS_W      1530.0f
 #define ZS_H      290.0f

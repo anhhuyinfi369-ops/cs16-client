@@ -249,11 +249,16 @@ void CHudHealth::GetPainColor( int &r, int &g, int &b, int &a )
 }
 
 
+bool ZVital_Active( void ); // [zscore] zscore_hud.cpp: health + armor + ammo in the look of the board
+void ZVital_DrawHealth( void );
+
 int CHudHealth::Draw(float flTime)
 {
 	if( !(gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) && !gEngfuncs.IsSpectateOnly() )
 	{
-		if( !gHUD.m_CFL.IsActive() ) // the CrossFire HUD draws its own HP panel
+		if( ZVital_Active( )) // [zscore]
+			ZVital_DrawHealth();
+		else if( !gHUD.m_CFL.IsActive() ) // the CrossFire HUD draws its own HP panel
 			DrawHealthBar( flTime );
 		DrawDamage( flTime );
 		DrawPain( flTime );
