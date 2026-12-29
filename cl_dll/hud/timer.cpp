@@ -38,6 +38,9 @@ version.
 #include "draw_util.h"
 #include "pm_shared.h"
 
+bool ZScoreHud_Active( void ); // [zscore] zscore_hud.cpp, board of the zombie mode
+void ZScoreHud_Clock( int seconds );
+
 int CHudTimer::Init()
 {
 	HOOK_MESSAGE( gHUD.m_Timer, RoundTime );
@@ -60,6 +63,9 @@ int CHudTimer::Draw( float fTime )
 		return 1;
 
 	if( gHUD.m_CFL.IsActive() ) // the CrossFire HUD shows the time in its scoreboard
+		return 1;
+
+	if( ZScoreHud_Active( )) // [zscore] shows the time itself
 		return 1;
 
 	if (!(gHUD.m_iWeaponBits & (1<<(WEAPON_SUIT)) ))
@@ -133,6 +139,7 @@ int CHudTimer::MsgFunc_RoundTime(const char *pszName, int iSize, void *pbuf)
 	BufferReader reader( pszName, pbuf, iSize );
 	m_iTime = reader.ReadShort();
 	m_fStartTime = gHUD.m_flTime;
+	ZScoreHud_Clock( m_iTime ); // [zscore]
 	m_iFlags = HUD_DRAW;
 	return 1;
 }

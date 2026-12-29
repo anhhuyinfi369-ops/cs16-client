@@ -100,6 +100,8 @@ static int GlyphIndex( char c )
 #define HP_SCREEN_W   0.20f    // panel width as a fraction of the screen width
 #define HP_MAX_VALUE  99999    // 5 digits
 
+bool ZScoreHud_Active( void ); // [zscore] zscore_hud.cpp, board of the zombie mode
+
 static const char *s_szTex[] =
 {
 	"gfx/cfl/score_bar.tga", "gfx/cfl/score_tab.tga",
@@ -399,7 +401,8 @@ int CHudCFL::Draw( float flTime )
 	gEngfuncs.pTriAPI->Brightness( 1 );
 	gRenderAPI.GL_SelectTexture( 0 );
 
-	DrawScoreboard();
+	if( !ZScoreHud_Active( )) // [zscore] has its own board
+		DrawScoreboard();
 
 	if( !( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) )
 		DrawHealthPanel();
