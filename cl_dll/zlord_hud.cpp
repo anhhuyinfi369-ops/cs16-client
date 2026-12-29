@@ -8,8 +8,12 @@ send the player himself (far away, not in the PVS).
 
 The mark is above the name tag (nametags.cpp) and the health bar (zhpbar_hud.cpp).
 
+The picture: cstrike/gfx/lord_icon.png (or .tga, .bmp) when there is one, otherwise the one
+in zlord_art.h. Any size, the shape is kept; transparent background.
+
 Console:
   cl_zlord 1/0         on, off
+  zlord_reload         read the picture file again
   hud_zlord_scale 1    size
 
 This program is free software; you can redistribute it and/or modify it
@@ -29,6 +33,7 @@ your option) any later version.
 #include "pm_shared.h"
 #include "zlord_art.h"
 
+#define ZL_FILE   "gfx/lord_icon"
 #define ZL_EXPIRE 1.5f // seconds without a message
 
 extern vec3_t v_origin;
@@ -46,6 +51,7 @@ typedef struct
 static cvar_t *s_pOn, *s_pScale;
 static zlord_t s_lord[MAX_PLAYERS + 1];
 static int     s_iTex;
+static float   s_wide = 1.0f, s_high = 1.0f; // shape of the picture, the longer side is 1
 
 static int ZLord_Msg( const char *pszName, int iSize, void *pbuf )
 {
@@ -66,11 +72,38 @@ static int ZLord_Msg( const char *pszName, int iSize, void *pbuf )
 	return 1;
 }
 
+static void ZLord_LoadPicture( void )
+{
+	// without the extension the engine tries all kinds of pictures; a broken file gives 0
+	s_iTex = gRenderAPI.GL_LoadTexture( ZL_FILE, NULL, 0, TF_CLAMP );
+	if( !s_iTex ) // "#": the picture is in the memory
+		s_iTex = gRenderAPI.GL_LoadTexture( "#zlord_art.png", s_lordPng, sizeof( s_lordPng ), TF_CLAMP );
+
+	const float w = s_iTex ? (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_WIDTH, s_iTex ) : 0.0f;
+	const float h = s_iTex ? (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_HEIGHT, s_iTex ) : 0.0f;
+	s_wide = s_high = 1.0f;
+	if( w > 0.0f && h > 0.0f )
+	{
+		s_wide = min( 1.0f, w / h );
+		s_high = min( 1.0f, h / w );
+	}
+}
+
+static void ZLord_Reload_f( void )
+{
+	if( !g_iXash )
+		return;
+	if( s_iTex )
+		gRenderAPI.GL_FreeTexture( s_iTex );
+	s_iTex = 0; // the next frame loads it
+}
+
 // from zdmg_hud.cpp: the server must know cl_zlord from the connect on
 void ZLordHud_Init( void )
 {
 	s_pOn    = CVAR_CREATE( "cl_zlord", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	s_pScale = CVAR_CREATE( "hud_zlord_scale", "1", FCVAR_ARCHIVE );
+	gEngfuncs.pfnAddCommand( "zlord_reload", ZLord_Reload_f );
 	gEngfuncs.pfnHookUserMsg( "ZLord", ZLord_Msg );
 }
 
@@ -86,6 +119,11 @@ void ZLordHud_Draw( void )
 	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
 
 	if( !s_pOn->value || !g_iXash || !local || gHUD.m_iIntermission )
+		return;
+
+	if( !s_iTex ) // at the start of the map, not in the middle of a fight
+		ZLord_LoadPicture();
+	if( !s_iTex )
 		return;
 
 	for( int i = 1; i <= MAX_PLAYERS; i++ )
@@ -115,11 +153,6 @@ void ZLordHud_Draw( void )
 		if( gEngfuncs.pTriAPI->WorldToScreen( top, screen ))
 			continue; // behind us
 
-		if( !s_iTex ) // "#": the picture is in the memory
-			s_iTex = gRenderAPI.GL_LoadTexture( "#zlord_art.png", s_lordPng, sizeof( s_lordPng ), TF_CLAMP );
-		if( !s_iTex )
-			return;
-
 		const float dist = ( l->shown - Vector( v_origin )).Length();
 		float far_ = dist > 512.0f ? 1.0f - 0.35f * ( dist - 512.0f ) / 1536.0f : 1.0f;
 		far_ = max( 0.65f, far_ );
@@ -128,8 +161,8 @@ void ZLordHud_Draw( void )
 		const float pulse = 1.0f + 0.05f * sinf( now * 4.0f );
 		const float size = TrueHeight * 0.085f * far_ * max( 0.3f, min( s_pScale->value, 4.0f ));
 		const float x = ( 1.0f + screen[0] ) * TrueWidth * 0.5f;
-		const float y = ( 1.0f - screen[1] ) * TrueHeight * 0.5f - ZHpBar_AboveHead( dist ) * k - size * 0.55f;
-		const float r = size * 0.5f * pulse;
+		const float y = ( 1.0f - screen[1] ) * TrueHeight * 0.5f - ZHpBar_AboveHead( dist ) * k - size * 0.5f * ( s_high + 0.1f );
+		const float rx = size * 0.5f * pulse * s_wide, ry = size * 0.5f * pulse * s_high;
 
 		triangleapi_t *tri = gEngfuncs.pTriAPI;
 		tri->RenderMode( kRenderTransAlpha );
@@ -139,10 +172,10 @@ void ZLordHud_Draw( void )
 		gRenderAPI.GL_Bind( 0, s_iTex );
 		tri->Color4ub( 255, 255, 255, 255 );
 		tri->Begin( TRI_QUADS );
-		tri->TexCoord2f( 0, 0 ); tri->Vertex3f( x - r, y - r, 0 );
-		tri->TexCoord2f( 0, 1 ); tri->Vertex3f( x - r, y + r, 0 );
-		tri->TexCoord2f( 1, 1 ); tri->Vertex3f( x + r, y + r, 0 );
-		tri->TexCoord2f( 1, 0 ); tri->Vertex3f( x + r, y - r, 0 );
+		tri->TexCoord2f( 0, 0 ); tri->Vertex3f( x - rx, y - ry, 0 );
+		tri->TexCoord2f( 0, 1 ); tri->Vertex3f( x - rx, y + ry, 0 );
+		tri->TexCoord2f( 1, 1 ); tri->Vertex3f( x + rx, y + ry, 0 );
+		tri->TexCoord2f( 1, 0 ); tri->Vertex3f( x + rx, y - ry, 0 );
 		tri->End();
 		tri->RenderMode( kRenderNormal );
 	}
