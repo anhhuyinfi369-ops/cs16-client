@@ -15,7 +15,8 @@ Console:
   hud_zcoin_y 0.35        first badge, fraction of the screen height
   hud_zcoin_medal_y 0.62  ring, fraction of the screen height
   hud_zcoin_scale 1       size of everything
-  hud_zcoin_path 1        way of the coins: 1 = one bends up, the next one down; 2 = all on one wave; 0 = straight
+  hud_zcoin_way 4         way of the coins: 4 = one of 3 drawn ways, at random; 3 = fan of 5 lanes;
+                          1 = one bends up, the next one down; 2 = all on one wave; 0 = straight
   hud_zcoin_curve 0.28    how deep the way bends, fraction of the screen height
 
 This program is free software; you can redistribute it and/or modify it
@@ -50,14 +51,15 @@ typedef struct
 	bool   projected; // x0, y0 are known
 	vec3_t origin;
 	float  x0, y0;
-	bool   down;      // bends down, not up
+	int    number;    // of the coin, gives its lane
+	int    way;       // random one of s_way
 } zcoin_t;
 
 static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalY, *s_pScale, *s_pPath, *s_pCurve;
 
 static zcoin_t s_coin[ZC_COINS];
 static float   s_flNextCoin;
-static bool    s_bDown;    // the next coin bends down
+static int     s_iNumber;  // of the next coin
 static int     s_iRest;    // damage below the next 100
 static int     s_iWaiting; // units that did not get a coin yet
 static vec3_t  s_vWaiting;
@@ -81,7 +83,7 @@ void ZCoinHud_Init( void )
 	s_pY      = CVAR_CREATE( "hud_zcoin_y", "0.35", FCVAR_ARCHIVE );
 	s_pMedalY = CVAR_CREATE( "hud_zcoin_medal_y", "0.62", FCVAR_ARCHIVE );
 	s_pScale  = CVAR_CREATE( "hud_zcoin_scale", "1", FCVAR_ARCHIVE );
-	s_pPath   = CVAR_CREATE( "hud_zcoin_path", "1", FCVAR_ARCHIVE );
+	s_pPath   = CVAR_CREATE( "hud_zcoin_way", "4", FCVAR_ARCHIVE );
 	s_pCurve  = CVAR_CREATE( "hud_zcoin_curve", "0.28", FCVAR_ARCHIVE );
 }
 
@@ -176,8 +178,9 @@ static void ZCoin_Launch( float now )
 		c->used = true;
 		c->projected = false;
 		c->start = now;
-		c->down = s_bDown;
-		s_bDown = !s_bDown;
+		c->number = s_iNumber;
+		c->way = gEngfuncs.pfnRandomLong( 0, 2 );
+		s_iNumber = ( s_iNumber + 1 ) % 10; // 2 and 5 lanes
 		c->origin = s_vWaiting;
 		s_flNextCoin = now + ZC_GAP;
 		return;
@@ -185,6 +188,28 @@ static void ZCoin_Launch( float now )
 }
 
 /* ---------------------------------------------------------------- drawing */
+
+// Three ways to the badges: a little down and then up, deeper, very deep. How far the coin is
+// below the straight line, in screen heights, at even steps of the way.
+#define ZC_WAYS  3
+#define ZC_STEPS 20
+static const float s_way[ZC_WAYS][ZC_STEPS + 1] =
+{
+	{ 0.000f, 0.007f, 0.013f, 0.020f, 0.026f, 0.032f, 0.037f, 0.043f, 0.046f, 0.040f, 0.020f, -0.008f, -0.038f, -0.071f, -0.100f, -0.111f, -0.097f, -0.073f, -0.049f, -0.024f, 0.000f },
+	{ 0.000f, 0.014f, 0.028f, 0.042f, 0.058f, 0.076f, 0.096f, 0.116f, 0.131f, 0.133f, 0.123f, 0.110f, 0.094f, 0.072f, 0.048f, 0.026f, 0.014f, 0.010f, 0.006f, 0.003f, 0.000f },
+	{ 0.000f, 0.028f, 0.057f, 0.086f, 0.117f, 0.149f, 0.181f, 0.216f, 0.253f, 0.289f, 0.317f, 0.325f, 0.311f, 0.277f, 0.230f, 0.179f, 0.128f, 0.084f, 0.051f, 0.025f, 0.000f }
+};
+
+static float ZCoin_Way( int way, float t )
+{
+	const float *p = s_way[way];
+	const int i = max( 0, min( (int)( t * ZC_STEPS ), ZC_STEPS - 1 ));
+	const float f = t * ZC_STEPS - i;
+	const float a = p[max( i - 1, 0 )], b = p[i], c = p[i + 1], d = p[min( i + 2, ZC_STEPS )];
+
+	// smooth curve through the points (Catmull-Rom)
+	return b + 0.5f * f * ( c - a + f * ( 2.0f * a - 5.0f * b + 4.0f * c - d + f * ( 3.0f * ( b - c ) + d - a )));
+}
 
 static void ZCoin_Color( int r, int g, int b, float alpha )
 {
@@ -354,9 +379,17 @@ void ZCoinHud_Draw( void )
 		const float curve = h * max( 0.0f, min( s_pCurve->value, 0.6f ));
 		float bend = 0.0f;
 		if( path == 1 )
-			bend = curve * sinf( (float)M_PI * t ) * ( c->down ? -1.0f : 1.0f );
+			bend = curve * sinf( (float)M_PI * t ) * ( c->number % 2 ? -1.0f : 1.0f );
 		else if( path == 2 )
 			bend = curve * 0.6f * sinf( 2.0f * (float)M_PI * t );
+		else if( path == 3 )
+		{
+			// neighbours in time are not neighbours in the fan
+			static const float lane[5] = { 1.0f, -0.5f, 0.5f, -1.0f, 0.0f };
+			bend = curve * sinf( (float)M_PI * t ) * lane[c->number % 5];
+		}
+		else if( path == 4 )
+			bend = -h * ZCoin_Way( c->way, t ) * ( curve / ( h * 0.28f ));
 
 		const float size = h * scale * ( 0.034f + 0.050f * t );
 		const float x = c->x0 + ( bx - c->x0 ) * t;
