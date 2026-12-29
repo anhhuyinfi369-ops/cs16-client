@@ -13,11 +13,16 @@ Console:
   hud_zcoin 1/0           enable / disable
   hud_zcoin_x 0.955       badges, fraction of the screen width
   hud_zcoin_y 0.35        first badge, fraction of the screen height
+  hud_zcoin_medal_x 0.5   ring, fraction of the screen width
   hud_zcoin_medal_y 0.62  ring, fraction of the screen height
+  hud_zcoin_alpha 1       coins and badges: 1 = solid, 0 = not visible
+  hud_zcoin_medal_alpha 1 the same for the ring
   hud_zcoin_scale 1       size of everything
   hud_zcoin_way 4         way of the coins: 4 = one of 3 drawn ways, at random; 3 = fan of 5 lanes;
                           1 = one bends up, the next one down; 2 = all on one wave; 0 = straight
   hud_zcoin_curve 0.28    how deep the way bends, fraction of the screen height
+  zhud_move               move the ring, the badges or the LV + ATK panel (zhero_hud.cpp), see
+                          ZMove_f; the parts are shown for some seconds after each call
 
 This program is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -27,6 +32,7 @@ your option) any later version.
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 #include "hud.h"
@@ -41,6 +47,7 @@ your option) any later version.
 #define ZC_BACK      0.50f // white coin
 #define ZC_IDLE      6.0f  // badges fade when nothing comes any more
 #define ZC_MEDAL     2.6f
+#define ZC_PREVIEW   5.0f  // zhud_move
 #define ZC_STREAK    10.0f // seconds between two kills in a row
 
 typedef struct
@@ -55,7 +62,7 @@ typedef struct
 	int    way;       // random one of s_way
 } zcoin_t;
 
-static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalY, *s_pScale, *s_pPath, *s_pCurve;
+static cvar_t *s_pOn, *s_pX, *s_pY, *s_pMedalX, *s_pMedalY, *s_pAlpha, *s_pMedalAlpha, *s_pScale, *s_pPath, *s_pCurve;
 
 static zcoin_t s_coin[ZC_COINS];
 static float   s_flNextCoin;
@@ -75,13 +82,128 @@ static bool    s_bMedalStar, s_bMedalText;
 static int     s_iStreak;
 static float   s_flStreak = -100.0f;
 static int     s_iTex;
+static float   s_flAlpha = 1.0f; // of the part that is drawn now
+static float   s_flPreview; // zhud_move: show the parts until then
+
+// also for zhero_hud.cpp
+bool ZMove_Preview( void )
+{
+	const float left = s_flPreview - gEngfuncs.GetClientTime();
+	return left > 0.0f && left <= ZC_PREVIEW; // the clock starts again on a new map
+}
+
+typedef struct
+{
+	const char *name, *cvarX, *cvarY, *cvarAlpha, *text;
+	float x, y;                   // usual place
+	float minX, maxX, minY, maxY; // still on the screen
+} zmove_t;
+
+static const zmove_t s_move[] =
+{
+	{ "lv",   "hud_zhero_x",       "hud_zhero_y",       "hud_zhero_alpha",       "LV + ATK",    0.5f,   0.80f, 0.15f, 0.85f, 0.03f, 0.92f },
+	{ "kill", "hud_zcoin_medal_x", "hud_zcoin_medal_y", "hud_zcoin_medal_alpha", "KILL ring",   0.5f,   0.62f, 0.05f, 0.95f, 0.09f, 0.91f },
+	{ "coin", "hud_zcoin_x",       "hud_zcoin_y",       "hud_zcoin_alpha",       "DAMAGE list", 0.955f, 0.35f, 0.03f, 0.97f, 0.05f, 0.90f },
+};
+
+static void ZMove_Set( const zmove_t *m, float x, float y )
+{
+	gEngfuncs.Cvar_SetValue( m->cvarX, max( m->minX, min( x, m->maxX )));
+	gEngfuncs.Cvar_SetValue( m->cvarY, max( m->minY, min( y, m->maxY )));
+}
+
+/*
+zhud_move                     show everything and print the places
+zhud_move lv 0.5 0.8          place, fraction of the screen width and height
+zhud_move kill up             left, right, up, down: a small step (0.02)
+zhud_move kill up 0.1         a larger step
+zhud_move lv alpha 0.5        1 = solid, 0 = not visible; 2 to 100 are percent
+zhud_move coin reset          usual place, solid; "zhud_move reset" for all
+*/
+static void ZMove_f( void )
+{
+	const int argc = gEngfuncs.Cmd_Argc();
+	const int count = sizeof( s_move ) / sizeof( s_move[0] );
+	char name[16] = "", arg[32] = "", arg2[32] = "";
+
+	// the engine uses one buffer for all of them
+	if( argc > 1 ) snprintf( name, sizeof( name ), "%s", gEngfuncs.Cmd_Argv( 1 ));
+	if( argc > 2 ) snprintf( arg, sizeof( arg ), "%s", gEngfuncs.Cmd_Argv( 2 ));
+	if( argc > 3 ) snprintf( arg2, sizeof( arg2 ), "%s", gEngfuncs.Cmd_Argv( 3 ));
+
+	const zmove_t *m = NULL;
+	for( int i = 0; i < count; i++ )
+	{
+		if( !stricmp( name, s_move[i].name ))
+			m = &s_move[i];
+	}
+
+	bool ok = argc < 2;
+	if( !stricmp( name, "reset" ))
+	{
+		for( int i = 0; i < count; i++ )
+		{
+			ZMove_Set( &s_move[i], s_move[i].x, s_move[i].y );
+			gEngfuncs.Cvar_SetValue( s_move[i].cvarAlpha, 1.0f );
+		}
+		ok = true;
+	}
+	else if( m && !stricmp( arg, "reset" ))
+	{
+		ZMove_Set( m, m->x, m->y );
+		gEngfuncs.Cvar_SetValue( m->cvarAlpha, 1.0f );
+		ok = true;
+	}
+	else if( m && !stricmp( arg, "alpha" ))
+	{
+		char *end;
+		float alpha = (float)strtod( arg2, &end );
+		ok = end != arg2 && ( !*end || !strcmp( end, "%" )) && alpha >= 0.0f && alpha <= 100.0f;
+		if( ok )
+			gEngfuncs.Cvar_SetValue( m->cvarAlpha, alpha > 1.0f || *end ? alpha * 0.01f : alpha );
+	}
+	else if( m && arg[0] )
+	{
+		float x = gEngfuncs.pfnGetCvarFloat( m->cvarX ), y = gEngfuncs.pfnGetCvarFloat( m->cvarY );
+		float step = arg2[0] ? (float)atof( arg2 ) : 0.02f;
+		if( !( step > 0.0f && step <= 1.0f ))
+			step = 0.02f;
+
+		ok = true;
+		if( !stricmp( arg, "left" ))       x -= step;
+		else if( !stricmp( arg, "right" )) x += step;
+		else if( !stricmp( arg, "up" ))    y -= step;
+		else if( !stricmp( arg, "down" ))  y += step;
+		else
+		{
+			char *endX, *endY;
+			x = (float)strtod( arg, &endX );
+			y = (float)strtod( arg2, &endY );
+			ok = endX != arg && !*endX && endY != arg2 && !*endY && x == x && y == y;
+		}
+		if( ok )
+			ZMove_Set( m, x, y );
+	}
+
+	if( !ok )
+		gEngfuncs.Con_Printf( "zhud_move <lv|kill|coin> <left|right|up|down> [0.02]\n"
+			"zhud_move <lv|kill|coin> <x 0-1> <y 0-1>\nzhud_move <lv|kill|coin> alpha <0-1>\nzhud_move <lv|kill|coin> reset\nzhud_move reset\n" );
+	for( int i = 0; i < count; i++ )
+		gEngfuncs.Con_Printf( "  %-5s %.3f %.3f  alpha %.2f   %s\n", s_move[i].name, gEngfuncs.pfnGetCvarFloat( s_move[i].cvarX ),
+			gEngfuncs.pfnGetCvarFloat( s_move[i].cvarY ), gEngfuncs.pfnGetCvarFloat( s_move[i].cvarAlpha ), s_move[i].text );
+	s_flPreview = gEngfuncs.GetClientTime() + ZC_PREVIEW;
+}
 
 void ZCoinHud_Init( void )
 {
+	gEngfuncs.pfnAddCommand( "zhud_move", ZMove_f );
 	s_pOn     = CVAR_CREATE( "hud_zcoin", "1", FCVAR_ARCHIVE );
 	s_pX      = CVAR_CREATE( "hud_zcoin_x", "0.955", FCVAR_ARCHIVE );
 	s_pY      = CVAR_CREATE( "hud_zcoin_y", "0.35", FCVAR_ARCHIVE );
+	s_pMedalX = CVAR_CREATE( "hud_zcoin_medal_x", "0.5", FCVAR_ARCHIVE );
 	s_pMedalY = CVAR_CREATE( "hud_zcoin_medal_y", "0.62", FCVAR_ARCHIVE );
+	s_pAlpha  = CVAR_CREATE( "hud_zcoin_alpha", "1", FCVAR_ARCHIVE );
+	s_pMedalAlpha = CVAR_CREATE( "hud_zcoin_medal_alpha", "1", FCVAR_ARCHIVE );
 	s_pScale  = CVAR_CREATE( "hud_zcoin_scale", "1", FCVAR_ARCHIVE );
 	s_pPath   = CVAR_CREATE( "hud_zcoin_way", "4", FCVAR_ARCHIVE );
 	s_pCurve  = CVAR_CREATE( "hud_zcoin_curve", "0.28", FCVAR_ARCHIVE );
@@ -213,7 +335,8 @@ static float ZCoin_Way( int way, float t )
 
 static void ZCoin_Color( int r, int g, int b, float alpha )
 {
-	gEngfuncs.pTriAPI->Color4ub( r, g, b, (byte)( 255.0f * max( 0.0f, min( alpha, 1.0f ))));
+	// Color4ub ignores the alpha in Xash, Color4f does not (kRenderTransAlpha)
+	gEngfuncs.pTriAPI->Color4f( r / 255.0f, g / 255.0f, b / 255.0f, max( 0.0f, min( alpha, 1.0f )));
 }
 
 // a picture with its middle at x, y
@@ -225,7 +348,7 @@ static void ZCoin_Art( int art, float x, float y, float w, float h, float alpha 
 
 	x -= w * 0.5f;
 	y -= h * 0.5f;
-	ZCoin_Color( 255, 255, 255, alpha );
+	ZCoin_Color( 255, 255, 255, alpha * s_flAlpha );
 	tri->Begin( TRI_QUADS );
 	tri->TexCoord2f( u0, v0 ); tri->Vertex3f( x, y, 0 );
 	tri->TexCoord2f( u0, v1 ); tri->Vertex3f( x, y + h, 0 );
@@ -312,6 +435,8 @@ void ZCoinHud_Draw( void )
 	ZCoin_Launch( now );
 
 	bool any = s_iBank > 0 || s_bBack || s_flMedal > now - ZC_MEDAL || s_flFold > now - ZC_FOLD;
+	const bool preview = ZMove_Preview();
+	any = any || preview;
 	for( int i = 0; i < ZC_COINS && !any; i++ )
 		any = s_coin[i].used;
 	if( !any || !ZCoin_LoadTexture( ))
@@ -322,13 +447,15 @@ void ZCoinHud_Draw( void )
 	const float bk = h * 0.082f * scale / s_art[ART_100].w; // badges
 	const float step = s_art[ART_100].h * bk * 0.97f;
 	const float bx = w * s_pX->value, by = h * s_pY->value;
-	const float mx = w * 0.5f, my = h * s_pMedalY->value;
+	const float mx = w * s_pMedalX->value, my = h * s_pMedalY->value;
 
 	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
 	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
 	gEngfuncs.pTriAPI->Brightness( 1 );
 	gRenderAPI.GL_SelectTexture( 0 );
 	gRenderAPI.GL_Bind( 0, s_iTex );
+
+	s_flAlpha = max( 0.0f, min( s_pAlpha->value, 1.0f ));
 
 	// badges
 	const float fold = ( now - s_flFold ) / ZC_FOLD;
@@ -345,6 +472,9 @@ void ZCoinHud_Draw( void )
 		if( alpha > 0.0f )
 			ZCoin_Badges( s_iBank, false, bx, by, step, bk, 0.0f, pop, alpha );
 	}
+
+	else if( preview && !folding )
+		ZCoin_Badges( 8, false, bx, by, step, bk, 0.0f, 0.0f, 1.0f );
 
 	// gold coins
 	for( int i = 0; i < ZC_COINS; i++ )
@@ -415,8 +545,21 @@ void ZCoinHud_Draw( void )
 		}
 	}
 
+	s_flAlpha = max( 0.0f, min( s_pMedalAlpha->value, 1.0f ));
 	if( now >= s_flMedal && now - s_flMedal < ZC_MEDAL )
 		ZCoin_DrawMedal( now - s_flMedal, mx, my, h * scale );
+	else if( preview )
+	{
+		const bool text = s_bMedalText, star = s_bMedalStar;
+		const int number = s_iMedal;
+		s_bMedalText = true;
+		s_bMedalStar = false;
+		s_iMedal = 1;
+		ZCoin_DrawMedal( 1.0f, mx, my, h * scale );
+		s_bMedalText = text;
+		s_bMedalStar = star;
+		s_iMedal = number;
+	}
 
 	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
 	gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, 255 );
