@@ -369,8 +369,12 @@ static float ZH_Slide( float now, float target, float dt )
 }
 
 // hud_redraw.cpp, after the HUD
+void ZScoreHud_Draw( bool over ); // zscore_hud.cpp
+
 void ZHeroHud_Draw( float flTime )
 {
+	ZScoreHud_Draw( true ); // board of the zombie mode, over the bar of the spectators
+
 	if( !s_pOn || !s_pOn->value )
 		return;
 

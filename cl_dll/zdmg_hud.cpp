@@ -64,6 +64,9 @@ void ZLordHud_Init( void ); // zlord_hud.cpp
 void ZLordHud_VidInit( void );
 void ZLordHud_Draw( void );
 void ZHeroHud_VidInit( void ); // zhero_hud.cpp
+void ZScoreHud_Init( void );   // zscore_hud.cpp
+void ZScoreHud_VidInit( void );
+void ZScoreHud_Draw( bool over );
 
 static cvar_t *s_pOn, *s_pScale, *s_pNumbers;
 static zdmg_t  s_num[ZD_MAX];
@@ -126,6 +129,7 @@ void ZDmgHud_Init( void )
 	ZCoinHud_Init();
 	ZHpBar_Init();
 	ZLordHud_Init();
+	ZScoreHud_Init();
 	gEngfuncs.pfnHookUserMsg( "ZDmg", ZDmg_Msg );
 }
 
@@ -140,6 +144,7 @@ void ZDmgHud_VidInit( void )
 	ZHpBar_VidInit();
 	ZLordHud_VidInit();
 	ZHeroHud_VidInit();
+	ZScoreHud_VidInit();
 }
 
 static bool ZDmg_LoadTexture( void )
@@ -285,6 +290,7 @@ void ZDmgHud_Draw( float flTime )
 {
 	ZHpBar_Draw(); // under the coins
 	ZLordHud_Draw();
+	ZScoreHud_Draw( false );
 
 	if( !s_pOn || !s_pOn->value || !g_iXash )
 		return;

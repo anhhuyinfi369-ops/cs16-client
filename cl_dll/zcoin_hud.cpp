@@ -103,6 +103,7 @@ static const zmove_t s_move[] =
 {
 	{ "lv",   "hud_zhero_x",       "hud_zhero_y",       "hud_zhero_alpha",       "LV + ATK",    0.5f,   0.80f, 0.15f, 0.85f, 0.03f, 0.92f },
 	{ "kill", "hud_zcoin_medal_x", "hud_zcoin_medal_y", "hud_zcoin_medal_alpha", "KILL ring",   0.5f,   0.62f, 0.05f, 0.95f, 0.09f, 0.91f },
+	{ "score", "hud_zscore_x",     "hud_zscore_y",      "hud_zscore_alpha",      "SCORE BOARD", 0.5f,   0.0f,  0.19f, 0.81f, 0.0f,  0.80f },
 	{ "coin", "hud_zcoin_x",       "hud_zcoin_y",       "hud_zcoin_alpha",       "DAMAGE list", 0.955f, 0.35f, 0.03f, 0.97f, 0.05f, 0.90f },
 };
 
@@ -186,8 +187,8 @@ static void ZMove_f( void )
 	}
 
 	if( !ok )
-		gEngfuncs.Con_Printf( "zhud_move <lv|kill|coin> <left|right|up|down> [0.02]\n"
-			"zhud_move <lv|kill|coin> <x 0-1> <y 0-1>\nzhud_move <lv|kill|coin> alpha <0-1>\nzhud_move <lv|kill|coin> reset\nzhud_move reset\n" );
+		gEngfuncs.Con_Printf( "zhud_move <lv|kill|coin|score> <left|right|up|down> [0.02]\n"
+			"zhud_move <lv|kill|coin|score> <x 0-1> <y 0-1>\nzhud_move <lv|kill|coin|score> alpha <0-1>\nzhud_move <lv|kill|coin|score> reset\nzhud_move reset\n" );
 	for( int i = 0; i < count; i++ )
 		gEngfuncs.Con_Printf( "  %-5s %.3f %.3f  alpha %.2f   %s\n", s_move[i].name, gEngfuncs.pfnGetCvarFloat( s_move[i].cvarX ),
 			gEngfuncs.pfnGetCvarFloat( s_move[i].cvarY ), gEngfuncs.pfnGetCvarFloat( s_move[i].cvarAlpha ), s_move[i].text );
