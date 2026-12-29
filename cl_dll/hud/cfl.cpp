@@ -100,7 +100,8 @@ static int GlyphIndex( char c )
 #define HP_SCREEN_W   0.20f    // panel width as a fraction of the screen width
 #define HP_MAX_VALUE  99999    // 5 digits
 
-bool ZScoreHud_Active( void ); // [zscore] zscore_hud.cpp, board of the zombie mode
+bool ZScoreHud_Active( void ); // [zscore] zscore_hud.cpp, board of the zombie mode, TDM and DM
+bool ZVital_Active( void );    // [zscore] its health + armor
 
 static const char *s_szTex[] =
 {
@@ -404,7 +405,7 @@ int CHudCFL::Draw( float flTime )
 	if( !ZScoreHud_Active( )) // [zscore] has its own board
 		DrawScoreboard();
 
-	if( !( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) )
+	if( !( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) && !ZVital_Active( ))
 		DrawHealthPanel();
 
 	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
