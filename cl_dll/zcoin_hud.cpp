@@ -324,7 +324,7 @@ void ZCoinHud_Draw( void )
 	const float bx = w * s_pX->value, by = h * s_pY->value;
 	const float mx = w * 0.5f, my = h * s_pMedalY->value;
 
-	gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
 	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
 	gEngfuncs.pTriAPI->Brightness( 1 );
 	gRenderAPI.GL_SelectTexture( 0 );

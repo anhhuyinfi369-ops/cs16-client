@@ -423,13 +423,26 @@ static void ZClass_DrawChip( const zrect_t &q, float u, const char *label, const
 	ZC_Text( left + labelW, ty, text, 245, 245, 245, th, q.x + q.w - left - labelW - (int)u );
 }
 
+// The weapon menu belongs to the countdown before the first zombie. zp_sub_hud_lord sends the
+// physinfo key "zwp" ("1" = countdown). Without it: the level bars start with the round.
+static bool ZClass_Countdown( void )
+{
+	const char *data = gEngfuncs.PhysInfo_ValueForKey( "zwp" );
+	if( data && data[0] )
+		return data[0] == '1';
+	data = gEngfuncs.PhysInfo_ValueForKey( "zhl" );
+	return !data || !data[0];
+}
+
 static void ZClass_DrawChips( float flTime )
 {
 	static const int amber[3] = { 255, 176, 48 };
 
 	const int team = g_PlayerExtraInfo[gHUD.m_Scoreboard.m_iPlayerNum].teamnumber;
 	s_bChips = s_pButton->value != 0.0f && ( team == 1 || team == 2 ) && !gHUD.m_Menu.m_fMenuDisplayed;
-	if( s_iChosen > 0 && !s_iWeapons )
+	const bool showClass = s_iNow >= 0 && s_iChosen <= 0; // only for zombies who did not choose yet
+	const bool showWeapons = s_iWeapons && ZClass_Countdown();
+	if( !showClass && !showWeapons )
 		s_bChips = false;
 	if( !s_bChips )
 		return;
@@ -437,7 +450,7 @@ static void ZClass_DrawChips( float flTime )
 	const float size = max( 0.4f, min( s_pScale->value, 3.0f ));
 	const float u = ScreenHeight * 0.01f * size;
 	const int gap = (int)( u * 1.5f ), h = (int)( u * 6.2f );
-	const int w1 = s_iChosen > 0 ? 0 : (int)( u * 34.0f ), w2 = s_iWeapons ? (int)( u * 19.0f ) : 0;
+	const int w1 = showClass ? (int)( u * 34.0f ) : 0, w2 = showWeapons ? (int)( u * 19.0f ) : 0;
 	const int w = w1 + ( w1 && w2 ? gap : 0 ) + w2;
 
 	int x = (int)( ScreenWidth * s_pX->value ) - w / 2;

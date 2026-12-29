@@ -6,15 +6,19 @@ The AMXX plugin zp_sub_zombie_hero sends its numbers with the physinfo key "zhl"
   role: 1 human, 2 hero, 3 zombie, 4 zombie lord
 The key is empty outside a Zombie Hero round, then nothing is drawn.
 
-This draws, at the bottom in the middle:
-  * the role and "LV 3/10"
-  * LV  bar: one box per level, the next box fills up with the damage dealt (humans)
-  * ATK bar: attack power, 100% (level 1) to 100 + 10 * (max level - 1) %
-Both bars light up for a moment on a new level.
+This draws, at the bottom in the middle, the role, the level bar (the next level fills up with
+the damage dealt) and the attack power, 100% (level 1) to 100 + 10 * (max level - 1) %.
+Everything lights up for a moment on a new level.
+
+Three looks (hud_zhero_style):
+  1  badge with the level on the left, slanted level bar and attack bar beside it
+  2  one classic line: black box, amber text
+  3  badge in the middle, level bar to the left, attack bar to the right, soft shadow
 
 Console:
   cl_zhud 1/0          enable / disable (0: the plugin shows its old text line). It is
                        a userinfo cvar, so the plugin knows that we draw the bars.
+  hud_zhero_style 1    look, 1 to 3
   hud_zhero_x 0.5      middle of the panel, fraction of the screen width
   hud_zhero_y 0.80     top of the panel, fraction of the screen height
   hud_zhero_scale 1    size
@@ -32,8 +36,10 @@ your option) any later version.
 #include "hud.h"
 #include "cl_util.h"
 #include "draw_util.h"
+#include "triangleapi.h"
 
-static cvar_t *s_pOn, *s_pX, *s_pY, *s_pScale;
+static cvar_t *s_pOn, *s_pX, *s_pY, *s_pScale, *s_pStyle;
+static int     s_iTex; // white
 
 static int   s_iLastRole, s_iLastLevel;
 static float s_flLevelUp = -10.0f; // time of the last new level
@@ -44,9 +50,17 @@ static float s_flAttack;
 void ZHeroHud_Init( void )
 {
 	s_pOn    = CVAR_CREATE( "cl_zhud", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
+	s_pStyle = CVAR_CREATE( "hud_zhero_style", "1", FCVAR_ARCHIVE );
 	s_pX     = CVAR_CREATE( "hud_zhero_x", "0.5", FCVAR_ARCHIVE );
 	s_pY     = CVAR_CREATE( "hud_zhero_y", "0.80", FCVAR_ARCHIVE );
 	s_pScale = CVAR_CREATE( "hud_zhero_scale", "1", FCVAR_ARCHIVE );
+}
+
+// from zdmg_hud.cpp: new map, the texture is gone
+void ZHeroHud_VidInit( void )
+{
+	s_iTex = 0;
+	s_iLastRole = 0;
 }
 
 // text with the scaled font of the touch buttons (same way as respawn_hud.cpp)
@@ -81,37 +95,252 @@ static int ZH_Mix( int a, int b, float f )
 	return (int)( a + ( b - a ) * f + 0.5f );
 }
 
-// a row of boxes, "filled" of them (with a fraction) are lit
-static void ZH_Boxes( int x, int y, int w, int h, int count, float filled, const int *from, const int *to, float flash )
+typedef struct
 {
-	const int gap = max( 1, h / 5 );
+	int   level, maxLevel, attack;
+	float level01, attack01; // 0..1, slide to the new values
+	float flash;             // 0..1 after a new level
+	float since;             // seconds after a new level
+	const char *name;
+	const int  *col, *dark;
+} zhero_t;
+
+static const int s_white[3] = { 245, 245, 245 }, s_amber[3] = { 255, 176, 48 }, s_back[3] = { 8, 10, 14 };
+static const int s_atkFrom[3] = { 255, 185, 50 }, s_atkTo[3] = { 255, 70, 35 };
+
+/* ---------------------------------------------------------------- slanted shapes (TriAPI) */
+
+static bool ZH_Begin( void )
+{
+	if( !g_iXash )
+		return false;
+	if( !s_iTex )
+	{
+		static byte white[4 * 4 * 4];
+		memset( white, 255, sizeof( white ));
+		s_iTex = gRenderAPI.GL_CreateTexture( "*zhero_white", 4, 4, white, (texFlags_t)( TF_NOMIPMAP | TF_CLAMP | TF_HAS_ALPHA ));
+	}
+	if( !s_iTex )
+		return false;
+
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
+	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+	gEngfuncs.pTriAPI->Brightness( 1 );
+	gRenderAPI.GL_SelectTexture( 0 );
+	gRenderAPI.GL_Bind( 0, s_iTex );
+	return true;
+}
+
+static void ZH_End( void )
+{
+	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
+	gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, 255 );
+}
+
+static void ZH_Color( const int *a, const int *b, float f, float flash, float alpha )
+{
+	int c[3];
+	for( int i = 0; i < 3; i++ )
+		c[i] = ZH_Mix( ZH_Mix( a[i], b[i], f ), 255, flash );
+	gEngfuncs.pTriAPI->Color4ub( c[0], c[1], c[2], (byte)( 255.0f * max( 0.0f, min( alpha, 1.0f ))));
+}
+
+// HUD units, x of the upper and of the lower edge
+static void ZH_Quad( float top0, float top1, float bottom0, float bottom1, float y0, float y1 )
+{
+	const float kx = (float)TrueWidth / ScreenWidth, ky = (float)TrueHeight / ScreenHeight;
+	triangleapi_t *tri = gEngfuncs.pTriAPI;
+
+	tri->Begin( TRI_QUADS );
+	tri->TexCoord2f( 0, 0 ); tri->Vertex3f( top0 * kx, y0 * ky, 0 );
+	tri->TexCoord2f( 0, 1 ); tri->Vertex3f( bottom0 * kx, y1 * ky, 0 );
+	tri->TexCoord2f( 1, 1 ); tri->Vertex3f( bottom1 * kx, y1 * ky, 0 );
+	tri->TexCoord2f( 1, 0 ); tri->Vertex3f( top1 * kx, y0 * ky, 0 );
+	tri->End();
+}
+
+// slanted bar in "count" pieces, dir -1 = from the right to the left
+static void ZH_Slant( float x, float y, float w, float h, int count, float part, float lean, int dir, const int *from, const int *to, float flash )
+{
+	const float gap = max( 1.0f, h * 0.22f );
+	const float one = ( w + gap ) / count;
 
 	for( int i = 0; i < count; i++ )
 	{
-		// from the total width, so the rounding does not add up
-		const int x0 = x + ( w + gap ) * i / count;
-		const int x1 = x + ( w + gap ) * ( i + 1 ) / count - gap;
-		if( x1 <= x0 )
-			continue;
-
-		FillRGBABlend( x0, y, x1 - x0, h, 70, 74, 80, 130 );
-
-		float part = filled - i;
-		if( part <= 0.0f )
-			continue;
-		if( part > 1.0f )
-			part = 1.0f;
-
+		const float a = i * one, b = a + one - gap;
+		const float lit = max( 0.0f, min( part * count - i, 1.0f ));
+		const float m = a + ( b - a ) * lit;
 		const float f = count > 1 ? (float)i / ( count - 1 ) : 1.0f;
-		const int r = ZH_Mix( ZH_Mix( from[0], to[0], f ), 255, flash );
-		const int g = ZH_Mix( ZH_Mix( from[1], to[1], f ), 255, flash );
-		const int b = ZH_Mix( ZH_Mix( from[2], to[2], f ), 255, flash );
-		const int lit = max( 1, (int)(( x1 - x0 ) * part + 0.5f ));
 
-		FillRGBABlend( x0, y, lit, h, r, g, b, 235 );
-		// light edge on top
-		FillRGBABlend( x0, y, lit, max( 1, h / 4 ), 255, 255, 255, 60 );
+		ZH_Color( s_back, s_white, 0.22f, 0.0f, 0.62f );
+		if( dir > 0 ) ZH_Quad( x + a + lean, x + b + lean, x + a, x + b, y, y + h );
+		else          ZH_Quad( x + w - a - lean, x + w - b - lean, x + w - a, x + w - b, y, y + h );
+		if( lit <= 0.0f )
+			continue;
+
+		// two tones: light upper half
+		for( int half = 0; half < 2; half++ )
+		{
+			const float y0 = y + h * 0.5f * half, y1 = y0 + h * 0.5f;
+			const float l0 = lean * ( 1.0f - 0.5f * half ), l1 = l0 - lean * 0.5f;
+			ZH_Color( from, to, f, half ? flash : flash + ( 1.0f - flash ) * 0.28f, 0.96f );
+			if( dir > 0 ) ZH_Quad( x + a + l0, x + m + l0, x + a + l1, x + m + l1, y0, y1 );
+			else          ZH_Quad( x + w - a - l0, x + w - m - l0, x + w - a - l1, x + w - m - l1, y0, y1 );
+		}
 	}
+}
+
+// six corners: cut off at the four edges
+static void ZH_Hex( float cx, float cy, float w, float h )
+{
+	const float in = w * 0.27f;
+	ZH_Quad( cx - w * 0.5f + in, cx + w * 0.5f - in, cx - w * 0.5f, cx + w * 0.5f, cy - h * 0.5f, cy );
+	ZH_Quad( cx - w * 0.5f, cx + w * 0.5f, cx - w * 0.5f + in, cx + w * 0.5f - in, cy, cy + h * 0.5f );
+}
+
+static void ZH_Badge( float cx, float cy, float size, const zhero_t &z )
+{
+	if( z.since >= 0.0f && z.since < 0.6f ) // wave on a new level
+	{
+		const float t = z.since / 0.6f;
+		ZH_Color( z.col, z.col, 0.0f, 0.3f, 0.55f * ( 1.0f - t ));
+		ZH_Hex( cx, cy, size * ( 1.15f + 0.8f * t ), size * ( 1.0f + 0.8f * t ));
+	}
+	ZH_Color( s_back, s_back, 0.0f, 0.0f, 0.80f );
+	ZH_Hex( cx, cy, size * 1.15f, size );
+	ZH_Color( z.col, z.col, 0.0f, z.flash, 1.0f );
+	ZH_Hex( cx, cy, size * 1.03f, size * 0.90f );
+	ZH_Color( z.dark, s_back, 0.55f, z.flash * 0.5f, 1.0f );
+	ZH_Hex( cx, cy, size * 0.87f, size * 0.76f );
+}
+
+/* ---------------------------------------------------------------- the three looks */
+
+// "th": height of the letters, align 0 left, 1 middle, 2 right; y = middle of the line
+static void ZH_Label( float x, float y, const char *text, const int *col, float th, int align )
+{
+	const float scale = th / max( 1, gHUD.GetCharHeight( ));
+	const float h = g_iMobileAPIVersion ? th : gHUD.GetCharHeight();
+	if( align )
+		x -= ZH_TextWidth( text, scale ) * ( align == 1 ? 0.5f : 1.0f );
+	ZH_Text( (int)x, (int)( y - h * 0.5f ), text, col[0], col[1], col[2], scale );
+}
+
+static void ZH_BadgeText( float cx, float cy, float size, const char *level )
+{
+	ZH_Label( cx, cy - size * 0.21f, "LV", s_white, size * 0.22f, 1 );
+	ZH_Label( cx, cy + size * 0.08f, level, s_white, size * 0.46f, 1 );
+}
+
+static void ZH_LevelUp( float cx, float y, float u, const zhero_t &z )
+{
+	if( z.since < 0.0f || z.since > 1.2f )
+		return;
+	// the letters are added to the picture: they need something dark behind them
+	const float ty = y - u * ( 1.5f + 2.5f * min( 1.0f, z.since * 3.0f ));
+	const int w = (int)( ZH_TextWidth( "LEVEL UP!", u * 3.4f / max( 1, gHUD.GetCharHeight( ))) + u * 3.0f );
+	FillRGBABlend( (int)( cx - w * 0.5f ), (int)( ty - u * 2.0f ), w, (int)( u * 4.0f ), 0, 0, 0, 170 );
+	ZH_Label( cx, ty, "LEVEL UP!", s_atkFrom, u * 3.4f, 1 );
+}
+
+static void ZH_StyleBadge( const zhero_t &z, float cx, float y, float u )
+{
+	const float w = u * 56.0f, h = u * 9.4f, size = u * 10.4f;
+	const float x = max( 0.0f, min( cx - w * 0.5f, ScreenWidth - w ));
+	y = max( u, min( y, ScreenHeight - h - u * 0.5f ));
+	const float bx = x + size * 0.56f, by = y + h * 0.5f;      // badge
+	const float x0 = x + size * 1.22f, barW = w - size * 1.22f - u * 2.2f;
+	char num[16], atk[24];
+	snprintf( num, sizeof( num ), "%d", z.level );
+	snprintf( atk, sizeof( atk ), "ATK %d%%", z.attack );
+
+	if( !ZH_Begin( ))
+		return;
+	// back, fades out to the right
+	const int slices = 12;
+	for( int i = 0; i < slices; i++ )
+	{
+		const float a = bx + ( x + w - bx ) * i / slices, b = bx + ( x + w - bx ) * ( i + 1 ) / slices;
+		ZH_Color( z.dark, s_back, 0.72f, 0.0f, 0.62f * ( i < 6 ? 1.0f : 1.0f - ( i - 6 ) / 7.5f ));
+		ZH_Quad( a + u, b + u, a, b, y + u * 0.4f, y + h - u * 0.4f );
+	}
+	ZH_Slant( x0, y + u * 4.1f, barW, u * 2.1f, z.maxLevel, z.level01, u * 0.8f, 1, z.dark, z.col, z.flash );
+	ZH_Slant( x0 - u * 0.55f, y + u * 6.9f, barW, u * 1.1f, 1, z.attack01, u * 0.4f, 1, s_atkTo, s_atkFrom, z.flash );
+	ZH_Badge( bx, by, size, z );
+	ZH_End();
+
+	ZH_BadgeText( bx, by, size, num );
+	ZH_Label( x0 + u, y + u * 2.2f, z.name, z.col, u * 2.9f, 0 );
+	ZH_Label( x0 + barW, y + u * 2.2f, atk, s_atkFrom, u * 2.9f, 2 );
+	ZH_LevelUp( x0 + barW * 0.5f, y, u, z );
+}
+
+static void ZH_StyleClassic( const zhero_t &z, float cx, float y, float u )
+{
+	const float w = u * 84.0f, h = u * 5.2f;
+	const int x = (int)max( 0.0f, min( cx - w * 0.5f, ScreenWidth - w ));
+	y = max( 0.0f, min( y, ScreenHeight - h ));
+	const float my = y + h * 0.5f, th = u * 2.9f;
+	const int line = max( 1, (int)( u * 0.2f ));
+	char num[24], atk[16];
+	snprintf( num, sizeof( num ), "LV %d/%d", z.level, z.maxLevel );
+	snprintf( atk, sizeof( atk ), "%d%%", z.attack );
+
+	FillRGBABlend( x, (int)y, (int)w, (int)h, 0, 0, 0, 165 );
+	FillRGBABlend( x, (int)y, (int)w, line, s_amber[0], s_amber[1], s_amber[2], 150 );
+	FillRGBABlend( x, (int)( y + h ) - line, (int)w, line, s_amber[0], s_amber[1], s_amber[2], 150 );
+	FillRGBABlend( (int)( x + u * 19.0f ), (int)( y + u ), line, (int)( h - u * 2.0f ), s_amber[0], s_amber[1], s_amber[2], 90 );
+	FillRGBABlend( (int)( x + u * 64.0f ), (int)( y + u ), line, (int)( h - u * 2.0f ), s_amber[0], s_amber[1], s_amber[2], 90 );
+
+	ZH_Label( x + u * 9.5f, my, z.name, z.col, th, 1 );
+	ZH_Label( x + u * 20.8f, my, num, s_amber, th, 0 );
+
+	const int bx = (int)( x + u * 34.0f ), bw = (int)( u * 28.0f ), bh = max( 3, (int)( u * 1.7f )), by = (int)( my - bh * 0.5f );
+	FillRGBABlend( bx, by, bw, bh, 255, 176, 48, 45 );
+	FillRGBABlend( bx, by, (int)( bw * z.level01 ), bh, ZH_Mix( 255, 255, z.flash ), ZH_Mix( 176, 255, z.flash ), ZH_Mix( 48, 255, z.flash ), 235 );
+	for( int i = 1; i < z.maxLevel; i++ )
+		FillRGBABlend( bx + bw * i / z.maxLevel, by, line, bh, 0, 0, 0, 220 );
+
+	ZH_Label( x + u * 66.0f, my, "ATK", s_amber, th, 0 );
+	ZH_Label( x + w - u * 1.8f, my, atk, s_white, th, 2 );
+	ZH_LevelUp( x + w * 0.5f, y, u, z );
+}
+
+static void ZH_StyleWings( const zhero_t &z, float cx, float y, float u )
+{
+	const float size = u * 9.6f, wing = u * 27.0f, w = wing * 2.0f + size * 1.3f, h = size;
+	cx = max( w * 0.5f, min( cx, ScreenWidth - w * 0.5f ));
+	y = max( u, min( y, ScreenHeight - h - u ));
+	const float my = y + h * 0.5f, left = cx - w * 0.5f, right = cx + size * 0.65f;
+	char num[16], text[24], atk[16];
+	snprintf( num, sizeof( num ), "%d", z.level );
+	if( z.level >= z.maxLevel )
+		snprintf( text, sizeof( text ), "MAX" );
+	else
+		snprintf( text, sizeof( text ), "%d/%d", z.level, z.maxLevel );
+	snprintf( atk, sizeof( atk ), "%d%%", z.attack );
+
+	if( !ZH_Begin( ))
+		return;
+	// dark behind the text, strong at the badge and gone at the ends
+	for( int i = 0; i < 12; i++ )
+	{
+		const float a = i / 12.0f * ( w * 0.5f + u ), b = ( i + 1 ) / 12.0f * ( w * 0.5f + u );
+		ZH_Color( s_back, s_back, 0.0f, 0.0f, i < 9 ? 0.60f : 0.60f - ( i - 8 ) * 0.09f );
+		ZH_Quad( cx + a, cx + b, cx + a, cx + b, my - u * 4.0f, my + u * 2.5f );
+		ZH_Quad( cx - b, cx - a, cx - b, cx - a, my - u * 4.0f, my + u * 2.5f );
+	}
+	ZH_Slant( left, my, wing, u * 1.9f, z.maxLevel, z.level01, u * 0.9f, -1, z.dark, z.col, z.flash );
+	ZH_Slant( right, my, wing, u * 1.9f, z.maxLevel, z.attack01, u * 0.9f, 1, s_atkTo, s_atkFrom, z.flash );
+	ZH_Badge( cx, my, size, z );
+	ZH_End();
+
+	ZH_BadgeText( cx, my, size, num );
+	ZH_Label( left + wing - u, my - u * 2.0f, z.name, z.col, u * 2.9f, 2 );
+	ZH_Label( left, my - u * 2.0f, text, s_white, u * 2.5f, 0 );
+	ZH_Label( right + u, my - u * 2.0f, "ATK", s_atkFrom, u * 2.9f, 0 );
+	ZH_Label( right + wing, my - u * 2.0f, atk, s_white, u * 2.9f, 2 );
+	ZH_LevelUp( cx, y, u, z );
 }
 
 static float ZH_Slide( float now, float target, float dt )
@@ -148,8 +377,7 @@ void ZHeroHud_Draw( float flTime )
 	if( level < maxLevel )
 		lit += progress / 100.0f;
 
-	const int maxAttack = 100 + 10 * ( maxLevel - 1 );
-	// 10% = level 1 has one lit box, the top level has all of them
+	// level 1 has one lit piece, the top level has all of them
 	const float litAttack = max( 1.0f, min( 1.0f + ( attack - 100 ) / 10.0f, (float)maxLevel ));
 
 	if( role != s_iLastRole || flTime < s_flLevelUp )
@@ -172,55 +400,27 @@ void ZHeroHud_Draw( float flTime )
 	static const char *s_names[] = { "", "HUMAN", "HERO", "ZOMBIE", "ZOMBIE LORD" };
 	static const int s_color[][3] = { { 0, 0, 0 }, { 70, 185, 255 }, { 255, 205, 60 }, { 255, 80, 70 }, { 90, 240, 90 } };
 	static const int s_dark[][3]  = { { 0, 0, 0 }, { 30, 105, 200 }, { 205, 130, 20 }, { 165, 25, 25 }, { 25, 145, 45 } };
-	static const int s_atkFrom[3] = { 255, 190, 50 }, s_atkTo[3] = { 255, 60, 30 };
-	const int *col = s_color[role];
+	const float size = max( 0.4f, min( s_pScale->value, 3.0f ));
+	const float u = ScreenHeight * 0.01f * size; // the same look on wide and narrow screens
 
-	// layout, from the height of the screen: the same look on wide and narrow screens
-	float size = s_pScale->value;
-	size = max( 0.4f, min( size, 3.0f ));
-	const float u = ScreenHeight * 0.01f * size;
-	const float textScale = u * 2.9f / gHUD.GetCharHeight();
-	const int textH = g_iMobileAPIVersion ? (int)( u * 2.9f ) : gHUD.GetCharHeight();
+	zhero_t z;
+	z.level = level;
+	z.maxLevel = maxLevel;
+	z.attack = attack;
+	z.level01 = s_flShown / maxLevel;
+	z.attack01 = s_flAttack / maxLevel;
+	z.flash = flash;
+	z.since = flTime - s_flLevelUp;
+	z.name = s_names[role];
+	z.col = s_color[role];
+	z.dark = s_dark[role];
 
-	const int pad = max( 2, (int)( u * 0.9f ));
-	const int rowH = max( textH, (int)( u * 1.5f )) + max( 1, (int)( u * 0.5f ));
-	const int barH = max( 3, (int)( u * 1.5f ));
-
-	char num[32], atk[32];
-	snprintf( num, sizeof( num ), "%d/%d", level, maxLevel );
-	snprintf( atk, sizeof( atk ), "%d%%", attack );
-	// room for the longest texts, so the panel keeps its width
-	char widestNum[32], widestAtk[32];
-	snprintf( widestNum, sizeof( widestNum ), "%d/%d", maxLevel, maxLevel );
-	snprintf( widestAtk, sizeof( widestAtk ), "%d%%", max( maxAttack, attack ));
-
-	const int labelW = max( ZH_TextWidth( "ATK", textScale ), ZH_TextWidth( "LV", textScale )) + pad;
-	const int valueW = max( ZH_TextWidth( widestAtk, textScale ), ZH_TextWidth( widestNum, textScale )) + pad;
-	const int barW = (int)( u * 36.0f );
-	const int w = pad + labelW + barW + valueW + pad;
-	const int h = pad + rowH * 3 + pad / 2;
-
-	int x = (int)( ScreenWidth * s_pX->value ) - w / 2;
-	int y = (int)( ScreenHeight * s_pY->value );
-	x = max( 0, min( x, ScreenWidth - w ));
-	y = max( 0, min( y, ScreenHeight - h ));
-
-	FillRGBABlend( x, y, w, h, 8, 10, 14, 120 );
-	FillRGBABlend( x, y, w, max( 1, (int)( u * 0.35f )), col[0], col[1], col[2], 220 );
-
-	int ty = y + pad;
-	ZH_Text( x + w / 2 - ZH_TextWidth( s_names[role], textScale ) / 2, ty, s_names[role], col[0], col[1], col[2], textScale );
-	ty += rowH;
-
-	const int bx = x + pad + labelW;
-	const int by = ( textH - barH ) / 2;
-
-	ZH_Text( x + pad, ty, "LV", 235, 235, 235, textScale );
-	ZH_Boxes( bx, ty + by, barW, barH, maxLevel, s_flShown, s_dark[role], col, flash );
-	ZH_Text( bx + barW + pad, ty, num, 235, 235, 235, textScale );
-	ty += rowH;
-
-	ZH_Text( x + pad, ty, "ATK", 235, 235, 235, textScale );
-	ZH_Boxes( bx, ty + by, barW, barH, maxLevel, s_flAttack, s_atkFrom, s_atkTo, flash );
-	ZH_Text( bx + barW + pad, ty, atk, 255, 200, 90, textScale );
+	const float x = ScreenWidth * s_pX->value, y = ScreenHeight * s_pY->value;
+	const int style = (int)s_pStyle->value;
+	if( style == 2 || !g_iXash )
+		ZH_StyleClassic( z, x, y, u );
+	else if( style == 3 )
+		ZH_StyleWings( z, x, y, u );
+	else
+		ZH_StyleBadge( z, x, y, u );
 }
