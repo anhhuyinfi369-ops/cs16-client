@@ -1,23 +1,38 @@
 /*
-zscore_hud.cpp -- board of the zombie mode at the top of the screen
+zscore_hud.cpp -- board at the top of the screen + health, armor and ammo in the same look
 
   gas mask   HUMANS  |  2:02  |  ZOMBIES   biohazard
                 8    | =====  |     8
                      ROUND 8 . Survive
 
-The numbers are the living humans and zombies. The bar under the clock is the time that is
-left. It takes the place of the stock clock (timer.cpp) and of the CrossFire board (cfl.cpp)
-while a Zombie Plague game runs; everything comes from messages that the client already gets.
+Zombie mode: the numbers are the living humans and zombies, the bar is the time that is left.
+Team deathmatch: kills of the CTs and of the Ts, "First to 50".
+Deathmatch: your kills and those of the leader (of the second one while you lead), your rank.
+Without a time limit the clock of the last two counts up and the bar shows how near the best
+one is to the kill limit. Other games (hud_zscore 2): rounds won by the two teams.
+It takes the place of the stock clock (timer.cpp) and of the CrossFire board (cfl.cpp).
+The deathmatch modes are known from the server cvars (mp_freeforall, mp_round_infinite,
+mp_gm_teamfrags): they can only be read on the device that runs the game (Create Server).
+
+Pictures: cstrike/resource/hud/*.png (or .tga, .bmp), any size, see s_file. White ones are coloured
+by the HUD. font.png holds the digits and words: its layout must stay. A missing file is
+replaced by the picture in zscore_art.h.
 
 Console:
-  hud_zscore 1         0 = off (old clock), 1 = in the zombie mode, 2 = always
-  hud_zscore_count 0   0 = living players, 1 = rounds won
+  zscore_reload        read the picture files again
+  hud_zscore 1         0 = off (old clock), 1 = zombie mode, TDM and DM, 2 = always
+  hud_zscore_count 0   zombie mode: 0 = living players, 1 = rounds won
   hud_zscore_x 0.5     middle, fraction of the screen width
   hud_zscore_y 0       top, fraction of the screen height
   hud_zscore_scale 1   size
   hud_zscore_alpha 1   1 = solid, 0 = not visible
   hud_zscore_back 1    dark shade behind it, 0 = none
-  zhud_move score ...  moves it (zcoin_hud.cpp)
+  hud_zvital 1         health, armor and ammo in this look, 0 = the old ones
+  hud_zvital_scale 1   their size
+  hud_zvital_hp_x 0.01, _hp_y 0.985      lower left corner of health + armor
+  hud_zvital_ammo_x 0.99, _ammo_y 0.985  lower right corner of the ammo
+  hud_zvital_hp_alpha 1, hud_zvital_ammo_alpha 1
+  zhud_move score|hp|ammo ...  moves them (zcoin_hud.cpp)
 
 This program is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
@@ -27,6 +42,7 @@ your option) any later version.
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 #include "hud.h"
@@ -42,8 +58,25 @@ your option) any later version.
 
 bool ZMove_Preview( void ); // zcoin_hud.cpp
 
+enum { MODE_ZOMBIE, MODE_TEAM, MODE_SOLO, MODE_ROUNDS };
+
+static cvar_t *s_pVital, *s_pVitalScale, *s_pHpX, *s_pHpY, *s_pHpAlpha, *s_pAmmoX, *s_pAmmoY, *s_pAmmoAlpha;
+// of the server, NULL when it runs on another device
+static cvar_t *s_pFFA, *s_pInfinite, *s_pTeamFrags, *s_pFragLimit, *s_pTimeLimit, *s_pTimeLeft, *s_pKnives, *s_pRandomGuns;
+static float   s_flMatch;               // start of the deathmatch, for the clock that counts up
+static int     s_iKills;                // all kills, less = new game
+
 static cvar_t *s_pOn, *s_pCount, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBack;
-static int     s_iTex;
+static int     s_iTex;                  // digits and words: font.png or the built-in picture
+static int     s_iBuiltIn;              // the built-in picture
+
+static struct { const char *name; int art, tex; float aspect; } s_file[] =
+{
+	{ "human",  ZS_MASK },   { "zombie", ZS_BIO },    { "ct",   ZS_CTICON }, { "t", ZS_TICON },
+	{ "you",    ZS_YOUICON }, { "leader", ZS_CROWN }, { "health", ZS_CROSS }, { "armor", ZS_SHIELD },
+	{ "ammo",   ZS_BULLETS },
+};
+#define ZS_FILES (int)( sizeof( s_file ) / sizeof( s_file[0] ))
 static float   s_flAlpha = 1.0f, s_flK = 1.0f, s_flX, s_flY; // size and place of the drawing now
 
 static float s_flNextCount;
@@ -62,6 +95,31 @@ typedef struct { int r, g, b; } zscolor_t;
 static const zscolor_t s_white = { 248, 247, 240 }, s_light = { 228, 228, 222 }, s_gray = { 168, 168, 166 };
 static const zscolor_t s_orange = { 255, 92, 48 }, s_red = { 255, 64, 48 }, s_black = { 0, 0, 0 };
 
+static void ZVital_Reset( void );
+
+static void ZScore_Forget( void )
+{
+	s_iTex = s_iBuiltIn = 0;
+	for( int i = 0; i < ZS_FILES; i++ )
+		s_file[i].tex = 0;
+}
+
+static void ZScore_Reload_f( void )
+{
+	if( !g_iXash )
+		return;
+	if( s_iTex )
+		gRenderAPI.GL_FreeTexture( s_iTex );
+	if( s_iBuiltIn && s_iBuiltIn != s_iTex )
+		gRenderAPI.GL_FreeTexture( s_iBuiltIn );
+	for( int i = 0; i < ZS_FILES; i++ )
+	{
+		if( s_file[i].tex )
+			gRenderAPI.GL_FreeTexture( s_file[i].tex );
+	}
+	ZScore_Forget(); // the next frame loads them
+}
+
 void ZScoreHud_Init( void )
 {
 	s_pOn    = CVAR_CREATE( "hud_zscore", "1", FCVAR_ARCHIVE );
@@ -71,11 +129,22 @@ void ZScoreHud_Init( void )
 	s_pScale = CVAR_CREATE( "hud_zscore_scale", "1", FCVAR_ARCHIVE );
 	s_pAlpha = CVAR_CREATE( "hud_zscore_alpha", "1", FCVAR_ARCHIVE );
 	s_pBack  = CVAR_CREATE( "hud_zscore_back", "1", FCVAR_ARCHIVE );
+
+	gEngfuncs.pfnAddCommand( "zscore_reload", ZScore_Reload_f );
+
+	s_pVital      = CVAR_CREATE( "hud_zvital", "1", FCVAR_ARCHIVE );
+	s_pVitalScale = CVAR_CREATE( "hud_zvital_scale", "1", FCVAR_ARCHIVE );
+	s_pHpX        = CVAR_CREATE( "hud_zvital_hp_x", "0.01", FCVAR_ARCHIVE );
+	s_pHpY        = CVAR_CREATE( "hud_zvital_hp_y", "0.985", FCVAR_ARCHIVE );
+	s_pHpAlpha    = CVAR_CREATE( "hud_zvital_hp_alpha", "1", FCVAR_ARCHIVE );
+	s_pAmmoX      = CVAR_CREATE( "hud_zvital_ammo_x", "0.99", FCVAR_ARCHIVE );
+	s_pAmmoY      = CVAR_CREATE( "hud_zvital_ammo_y", "0.985", FCVAR_ARCHIVE );
+	s_pAmmoAlpha  = CVAR_CREATE( "hud_zvital_ammo_alpha", "1", FCVAR_ARCHIVE );
 }
 
 void ZScoreHud_VidInit( void )
 {
-	s_iTex = 0;
+	ZScore_Forget();
 	s_flNextCount = s_flClock = 0.0f;
 	s_iClock = 0;
 	s_bNewClock = true;
@@ -83,6 +152,24 @@ void ZScoreHud_VidInit( void )
 	s_bCountdown = s_bLooked = false;
 	s_iShown[0] = s_iShown[1] = -1;
 	s_flChanged[0] = s_flChanged[1] = -10.0f;
+	s_flMatch = 0.0f;
+	s_iKills = 0;
+	ZVital_Reset();
+
+	// again on every map: they go away with the game library of the server
+	s_pFFA        = gEngfuncs.pfnGetCvarPointer( "mp_freeforall" );
+	s_pInfinite   = gEngfuncs.pfnGetCvarPointer( "mp_round_infinite" );
+	s_pTeamFrags  = gEngfuncs.pfnGetCvarPointer( "mp_gm_teamfrags" );
+	s_pFragLimit  = gEngfuncs.pfnGetCvarPointer( "mp_fraglimit" );
+	s_pTimeLimit  = gEngfuncs.pfnGetCvarPointer( "mp_timelimit" );
+	s_pTimeLeft   = gEngfuncs.pfnGetCvarPointer( "mp_timeleft" );
+	s_pKnives     = gEngfuncs.pfnGetCvarPointer( "bot_knives_only" );
+	s_pRandomGuns = gEngfuncs.pfnGetCvarPointer( "mp_default_weapons_random" );
+}
+
+static float ZScore_Cvar( const cvar_t *cvar )
+{
+	return cvar ? cvar->value : 0.0f;
 }
 
 // from timer.cpp, message RoundTime
@@ -99,13 +186,24 @@ static bool ZScore_Key( const char *key )
 	return value && value[0];
 }
 
+static int ZScore_Mode( void )
+{
+	// keys of the plugins: zp_sub_hud_lord, zp_sub_zombie_hero, zombie_plague40
+	if( ZScore_Key( "zwp" ) || ZScore_Key( "zhl" ) || ZScore_Key( "zcl" ))
+		return MODE_ZOMBIE;
+	if( ZScore_Cvar( s_pFFA ))
+		return MODE_SOLO;
+	if( ZScore_Cvar( s_pTeamFrags ) > 0.0f || ZScore_Cvar( s_pInfinite ))
+		return MODE_TEAM;
+	return MODE_ROUNDS;
+}
+
 // also for timer.cpp and cfl.cpp: they draw nothing then
 bool ZScoreHud_Active( void )
 {
 	if( !s_pOn || !s_pOn->value || !g_iXash )
 		return false;
-	// keys of the plugins: zp_sub_hud_lord, zp_sub_zombie_hero, zombie_plague40
-	return s_pOn->value >= 2.0f || ZScore_Key( "zwp" ) || ZScore_Key( "zhl" ) || ZScore_Key( "zcl" );
+	return s_pOn->value >= 2.0f || ZScore_Mode() != MODE_ROUNDS;
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -158,7 +256,7 @@ static void ZScore_Word( int art, float x, float y, float k, const zscolor_t &c 
 
 static int ZScore_Glyph( char c )
 {
-	return c == ':' ? ZS_DIGIT_COLON : ZS_DIGIT_0 + ( c - '0' );
+	return c == ':' ? ZS_DIGIT_COLON : c == '/' ? ZS_DIGIT_SLASH : ZS_DIGIT_0 + ( c - '0' );
 }
 
 static float ZScore_NumWidth( const char *s, float h )
@@ -218,8 +316,140 @@ static void ZScore_Side( int side, int number, float x, float now )
 	const float pop = age >= 0.0f && age < 0.3f ? 1.0f - age / 0.3f : 0.0f;
 	const float h = 104.0f * ( 1.0f + 0.25f * pop );
 	char text[8];
-	snprintf( text, sizeof( text ), "%d", max( 0, min( number, 999 )));
+	snprintf( text, sizeof( text ), "%d", max( 0, min( number, 9999 )));
 	ZScore_Num( text, x - ZScore_NumWidth( text, h ) * 0.5f, 274.0f + ( h - 104.0f ) * 0.5f, h, side ? s_orange : s_white );
+}
+
+static bool ZScore_Load( void )
+{
+	if( s_iTex )
+		return true;
+
+	bool missing = false;
+	for( int i = 0; i < ZS_FILES; i++ )
+	{
+		char name[64];
+		snprintf( name, sizeof( name ), "resource/hud/%s", s_file[i].name );
+		s_file[i].tex = gRenderAPI.GL_LoadTexture( name, NULL, 0, TF_CLAMP );
+		const float w = s_file[i].tex ? (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_WIDTH, s_file[i].tex ) : 0.0f;
+		const float h = s_file[i].tex ? (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_HEIGHT, s_file[i].tex ) : 0.0f;
+		s_file[i].aspect = w > 0.0f && h > 0.0f ? w / h : 1.0f;
+		if( !s_file[i].tex )
+			missing = true;
+	}
+	s_iTex = gRenderAPI.GL_LoadTexture( "resource/hud/font", NULL, 0, TF_CLAMP );
+	if( !s_iTex || missing ) // "#": the picture is in the memory
+		s_iBuiltIn = gRenderAPI.GL_LoadTexture( "#zscore_art.png", s_artPng, sizeof( s_artPng ), TF_CLAMP );
+	if( !s_iTex )
+		s_iTex = s_iBuiltIn;
+	return s_iTex != 0;
+}
+
+static void ZScore_Begin( void )
+{
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
+	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
+	gEngfuncs.pTriAPI->Brightness( 1 );
+	gRenderAPI.GL_SelectTexture( 0 );
+	gRenderAPI.GL_Bind( 0, s_iTex );
+}
+
+static void ZScore_End( void )
+{
+	gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
+	gEngfuncs.pTriAPI->Color4ub( 255, 255, 255, 255 );
+}
+
+static void ZScore_File( float x, float y, float w, float h )
+{
+	triangleapi_t *tri = gEngfuncs.pTriAPI;
+	x = s_flX + x * s_flK;
+	y = s_flY + y * s_flK;
+	w *= s_flK;
+	h *= s_flK;
+	tri->Begin( TRI_QUADS );
+	tri->TexCoord2f( 0, 0 ); tri->Vertex3f( x, y, 0 );
+	tri->TexCoord2f( 0, 1 ); tri->Vertex3f( x, y + h, 0 );
+	tri->TexCoord2f( 1, 1 ); tri->Vertex3f( x + w, y + h, 0 );
+	tri->TexCoord2f( 1, 0 ); tri->Vertex3f( x + w, y, 0 );
+	tri->End();
+}
+
+// a picture in the middle of a box, as large as it fits
+static void ZScore_Icon( int art, float cx, float cy, float boxW, float boxH, const zscolor_t &c )
+{
+	int tex = 0;
+	float aspect = s_art[art].w / s_art[art].h;
+	for( int i = 0; i < ZS_FILES; i++ )
+	{
+		if( s_file[i].art == art && s_file[i].tex )
+		{
+			tex = s_file[i].tex;
+			aspect = s_file[i].aspect;
+		}
+	}
+
+	const float h = min( boxH, boxW / aspect ), w = h * aspect;
+	const float x = cx - w * 0.5f, y = cy - h * 0.5f;
+	gRenderAPI.GL_Bind( 0, tex ? tex : s_iBuiltIn );
+	if( tex )
+	{
+		ZScore_Color( s_black, 0.55f );
+		ZScore_File( x + 3.0f, y + 3.0f, w, h );
+		ZScore_Color( c, 1.0f );
+		ZScore_File( x, y, w, h );
+	}
+	else
+		ZScore_Art( art, x, y, w, h, c );
+	gRenderAPI.GL_Bind( 0, s_iTex );
+}
+
+// kills: [0] CT or the own ones, [1] T or the best other player
+static void ZScore_Kills( bool solo, int *number, int *rank, int *players )
+{
+	const cl_entity_t *local = gEngfuncs.GetLocalPlayer();
+	const int me = local ? local->index : 0;
+	int all = 0;
+
+	number[0] = number[1] = 0;
+	*players = 0;
+	*rank = 1;
+	const int mine = me >= 1 && me <= MAX_PLAYERS ? g_PlayerExtraInfo[me].frags : 0;
+	for( int i = 1; i <= MAX_PLAYERS; i++ )
+	{
+		const int team = g_PlayerExtraInfo[i].teamnumber, kills = g_PlayerExtraInfo[i].frags;
+		if( !g_PlayerInfoList[i].name || !g_PlayerInfoList[i].name[0] || ( team != TEAM_CT && team != TEAM_TERRORIST ))
+			continue;
+		all += max( 0, kills );
+		( *players )++;
+		if( !solo )
+			number[team == TEAM_CT ? 0 : 1] += kills;
+		else if( i != me )
+		{
+			number[1] = max( number[1], kills );
+			if( kills > mine )
+				( *rank )++;
+		}
+	}
+	if( solo )
+		number[0] = mine;
+	else if( ZScore_Cvar( s_pTeamFrags ) > 0.0f ) // the server counts them, also those of players that left
+	{
+		number[0] = gHUD.m_CFL.m_iWinsCT;
+		number[1] = gHUD.m_CFL.m_iWinsT;
+	}
+	// a player that leaves takes some kills away, a new game all of them
+	if( s_iKills > 0 && all == 0 )
+		s_flMatch = gHUD.m_flTime;
+	s_iKills = all;
+}
+
+// "12:34"
+static float ZScore_TimeLeft( void )
+{
+	const char *text = s_pTimeLeft ? s_pTimeLeft->string : NULL;
+	const char *colon = text ? strchr( text, ':' ) : NULL;
+	return colon ? atoi( text ) * 60.0f + atoi( colon + 1 ) : 0.0f;
 }
 
 // called twice in a frame: zdmg_hud.cpp (over = false, under the rest of the HUD) and zhero_hud.cpp (over = true).
@@ -227,6 +457,7 @@ static void ZScore_Side( int side, int number, float x, float now )
 void ZScoreHud_Draw( bool over )
 {
 	const float now = gHUD.m_flTime;
+	const int mode = ZScore_Mode();
 	const bool table = gHUD.m_Scoreboard.m_bForceDraw || gHUD.m_Scoreboard.m_bShowscoresHeld;
 
 	if( over != ( g_iUser1 != 0 && !table ))
@@ -239,9 +470,7 @@ void ZScoreHud_Draw( bool over )
 	if( s_flAlpha <= 0.0f )
 		return;
 
-	if( !s_iTex ) // "#": the picture is in the memory
-		s_iTex = gRenderAPI.GL_LoadTexture( "#zscore_art.png", s_artPng, sizeof( s_artPng ), TF_CLAMP );
-	if( !s_iTex )
+	if( !ZScore_Load( ))
 		return;
 
 	if( now >= s_flNextCount || s_flNextCount > now + 1.0f )
@@ -260,7 +489,7 @@ void ZScoreHud_Draw( bool over )
 		s_iFull = max( s_iFull, s_iClock );
 	}
 
-	const bool countdown = ZScore_Countdown();
+	const bool countdown = mode == MODE_ZOMBIE && ZScore_Countdown();
 	if( winsCT + winsT < s_iWinsSeen ) // new game
 		s_iRound = 0;
 	s_iWinsSeen = winsCT + winsT;
@@ -273,15 +502,37 @@ void ZScoreHud_Draw( bool over )
 		s_bLooked = true;
 	}
 
-	const float left = s_iClock > 0 ? max( 0.0f, s_iClock + s_flClock - now ) : 0.0f;
+	float left = s_iClock > 0 ? max( 0.0f, s_iClock + s_flClock - now ) : 0.0f;
 
-	int number[2];
+	int number[2], rank = 1, players = 0, limit = 0;
+	bool red = left <= 20.0f && s_iClock > 0 && !countdown;
+	float part = s_iFull > 0 ? min( left / s_iFull, 1.0f ) : 0.0f;
 	ZScore_Count( countdown, number );
 	const bool humansGone = !countdown && number[0] == 0 && number[1] > 0;
-	if( s_pCount->value )
+	if( mode == MODE_ROUNDS || ( mode == MODE_ZOMBIE && s_pCount->value ))
 	{
 		number[0] = winsCT;
 		number[1] = winsT;
+	}
+	else if( mode != MODE_ZOMBIE )
+	{
+		ZScore_Kills( mode == MODE_SOLO, number, &rank, &players );
+		limit = (int)ZScore_Cvar( mode == MODE_SOLO ? s_pFragLimit : s_pTeamFrags );
+		if( ZScore_Cvar( s_pTimeLimit ) > 0.0f )
+		{
+			left = ZScore_TimeLeft();
+			part = min( left / ( s_pTimeLimit->value * 60.0f ), 1.0f );
+			red = left <= 20.0f;
+		}
+		else
+		{
+			// no end: time since the start, the bar is the way to the kill limit
+			if( s_flMatch > now )
+				s_flMatch = 0.0f;
+			left = now - s_flMatch;
+			part = limit > 0 ? max( 0.0f, min( (float)max( number[0], number[1] ) / limit, 1.0f )) : 0.0f;
+			red = false;
+		}
 	}
 
 	// 38% of the width, less on narrow screens
@@ -292,28 +543,36 @@ void ZScoreHud_Draw( bool over )
 	s_flX = max( half, min( TrueWidth * s_pX->value, TrueWidth - half ));
 	s_flY = max( 0.0f, min( TrueHeight * s_pY->value, TrueHeight - ZS_H * s_flK )) - ZS_TOP * s_flK;
 
-	triangleapi_t *tri = gEngfuncs.pTriAPI;
-	tri->RenderMode( kRenderTransAlpha );
-	tri->CullFace( TRI_NONE );
-	tri->Brightness( 1 );
-	gRenderAPI.GL_SelectTexture( 0 );
-	gRenderAPI.GL_Bind( 0, s_iTex );
+	ZScore_Begin();
 
 	if( s_pBack->value > 0.0f )
 	{
 		ZScore_Color( s_black, 0.62f * min( s_pBack->value, 1.0f ));
 		ZScore_Quad( ZS_BACK, -900.0f, ZS_TOP, 1800.0f, 320.0f, 0.0f );
+		if( s_flY + ZS_TOP * s_flK > 1.0f ) // moved down: soft above too
+			ZScore_Quad( ZS_BACK, -900.0f, ZS_TOP, 1800.0f, -90.0f, 0.0f );
 	}
 
 	// icons
-	const float ih = 168.0f, mw = ih * s_art[ZS_MASK].w / s_art[ZS_MASK].h, bw = ih * s_art[ZS_BIO].w / s_art[ZS_BIO].h;
-	ZScore_Art( ZS_MASK, -664.0f - mw * 0.5f, 98.0f, mw, ih, s_white );
-	ZScore_Art( ZS_BIO, 664.0f - bw * 0.5f, 98.0f, bw, ih, s_white );
+	static const struct { int icon[2], name[2]; } s_side[] = // MODE_*
+	{
+		{ { ZS_MASK, ZS_BIO }, { ZS_HUMANS, ZS_ZOMBIES } },
+		{ { ZS_CTICON, ZS_TICON }, { ZS_CTTEAM, ZS_TTEAM } },
+		{ { ZS_YOUICON, ZS_CROWN }, { ZS_YOU, ZS_LEADER } },
+		{ { ZS_CTICON, ZS_TICON }, { ZS_CTTEAM, ZS_TTEAM } },
+	};
+	const float ih = 168.0f;
+	for( int i = 0; i < 2; i++ )
+	{
+		const int icon = s_side[mode].icon[i];
+		ZScore_Icon( icon, i ? 664.0f : -664.0f, 98.0f + ih * 0.5f, 190.0f, icon == ZS_CROWN ? 132.0f : ih, s_white );
+	}
 
 	// names and numbers
 	const float word = 1.28f;
-	ZScore_Word( ZS_HUMANS, -416.0f - s_art[ZS_HUMANS].w * word * 0.5f, 124.0f, word, s_light );
-	ZScore_Word( ZS_ZOMBIES, 416.0f - s_art[ZS_ZOMBIES].w * word * 0.5f, 124.0f, word, s_gray );
+	const int nameL = s_side[mode].name[0], nameR = mode == MODE_SOLO && number[0] > number[1] ? ZS_SECOND : s_side[mode].name[1];
+	ZScore_Word( nameL, -416.0f - s_art[nameL].w * word * 0.5f, 124.0f, word, s_light );
+	ZScore_Word( nameR, 416.0f - s_art[nameR].w * word * 0.5f, 124.0f, word, s_gray );
 	ZScore_Side( 0, number[0], -416.0f, now );
 	ZScore_Side( 1, number[1], 416.0f, now );
 
@@ -325,7 +584,7 @@ void ZScoreHud_Draw( bool over )
 	// clock, every digit in a place of the same width: it does not shake
 	char text[16];
 	const int seconds = (int)left;
-	const zscolor_t &clock = seconds <= 20 && s_iClock > 0 && !countdown ? s_red : s_white;
+	const zscolor_t &clock = red ? s_red : s_white;
 	snprintf( text, sizeof( text ), "%d:%02d", min( seconds / 60, 99 ), seconds % 60 );
 	{
 		const float h = 118.0f, one = s_art[ZS_DIGIT_0].step * h / ZS_ART, colon = s_art[ZS_DIGIT_COLON].step * h / ZS_ART;
@@ -340,7 +599,6 @@ void ZScoreHud_Draw( bool over )
 	}
 
 	// time left
-	const float part = s_iFull > 0 ? min( left / s_iFull, 1.0f ) : 0.0f;
 	ZScore_Color( s_black, 0.35f );
 	ZScore_Quad( ZS_WHITE, -230.0f, 256.0f, 460.0f, 9.0f, 0.0f );
 	ZScore_Color( s_white, 0.22f );
@@ -351,12 +609,28 @@ void ZScoreHud_Draw( bool over )
 		ZScore_Quad( ZS_WHITE, -228.0f, 257.0f, 456.0f * part, 7.0f, 0.0f );
 	}
 
-	// ROUND 8 . Survive
+	// ROUND 8 . Survive   TDM . First to 50   RANK 2/12 . First to 30
+	int head = ZS_ROUND;
+	char tail[8] = "";
 	const char *hero = gEngfuncs.PhysInfo_ValueForKey( "zhl" ); // 3 and 4 = zombie
 	int state = ZS_SURVIVE;
 	const char *phase = gEngfuncs.PhysInfo_ValueForKey( "zwp" ); // 1 countdown, 0 game, 2 humans, 3 zombies, 4 nobody won
 	const char end = phase ? phase[0] : 0;
-	if( end == '2' )                      state = ZS_HWIN;
+	if( mode == MODE_TEAM || mode == MODE_SOLO )
+	{
+		head = ZScore_Cvar( s_pKnives ) ? ZS_KNIFE : ZScore_Cvar( s_pRandomGuns ) ? ZS_GUNRANDOM : ZS_TDM;
+		if( mode == MODE_SOLO )
+			head = ZS_RANK;
+		state = mode == MODE_SOLO ? ZS_DM : number[0] > number[1] ? ZS_CTLEAD : number[0] < number[1] ? ZS_TLEAD : ZS_TIED;
+		if( limit > 0 )
+		{
+			state = ZS_FIRSTTO;
+			snprintf( tail, sizeof( tail ), "%d", min( limit, 9999 ));
+		}
+	}
+	else if( mode == MODE_ROUNDS )
+		state = number[0] > number[1] ? ZS_CTLEAD : number[0] < number[1] ? ZS_TLEAD : ZS_TIED;
+	else if( end == '2' )                 state = ZS_HWIN;
 	else if( end == '3' || humansGone )   state = ZS_ZWIN;
 	else if( end == '4' )                 state = ZS_DRAW;
 	else if( countdown )                  state = ZS_READY;
@@ -364,17 +638,265 @@ void ZScoreHud_Draw( bool over )
 	else if( hero && ( hero[0] == '3' || hero[0] == '4' ) && !g_iUser1 ) state = ZS_INFECT;
 
 	snprintf( text, sizeof( text ), "%d", min( s_iRound ? s_iRound : s_iBaseCT + s_iBaseT + 1, 999 ));
+	if( mode == MODE_TEAM )
+		text[0] = 0;
+	else if( mode == MODE_SOLO )
+		snprintf( text, sizeof( text ), "%d/%d", rank, max( rank, players ));
 	const float dh = 34.0f, gap = 11.0f, dot = 11.0f, space = 26.0f, small = 1.25f;
-	const float w0 = s_art[ZS_ROUND].w * small, w1 = ZScore_NumWidth( text, dh ), w2 = s_art[state].w * small;
-	float x = -( w0 + gap + w1 + space + dot + space + w2 ) * 0.5f;
-	ZScore_Word( ZS_ROUND, x, 336.0f, small, s_gray );
-	x += w0 + gap;
-	ZScore_Num( text, x, 336.0f, dh, s_gray );
+	const float w0 = s_art[head].w * small, w1 = text[0] ? gap + ZScore_NumWidth( text, dh ) : 0.0f;
+	const float w2 = s_art[state].w * small, w3 = tail[0] ? gap + ZScore_NumWidth( tail, dh ) : 0.0f;
+	float x = -( w0 + w1 + space + dot + space + w2 + w3 ) * 0.5f;
+	ZScore_Word( head, x, 336.0f, small, s_gray );
+	x += w0;
+	ZScore_Num( text, x + gap, 336.0f, dh, s_gray );
 	x += w1 + space;
 	ZScore_Art( ZS_DOT, x, 314.0f, dot, dot, s_light );
 	x += dot + space;
 	ZScore_Word( state, x, 336.0f, small, s_light );
+	ZScore_Num( tail, x + w2 + gap, 336.0f, dh, s_light );
 
-	tri->RenderMode( kRenderNormal );
-	tri->Color4ub( 255, 255, 255, 255 );
+	ZScore_End();
+}
+
+/* ---------------------------------------------------------------- health, armor, ammo */
+
+typedef struct
+{
+	int   shown;
+	float changed;
+	bool  down;
+} zvnum_t;
+
+static zvnum_t s_hp, s_armor, s_clip;
+static int     s_iMaxHp, s_iArmor;
+static float   s_flHpTop;
+static char    s_cRole;
+static char    s_szGun[32];
+static int     s_iMaxClip;
+
+#define ZV_H      166.0f // height of a part
+#define ZV_BASE   140.0f // base line of the numbers
+
+static void ZVital_Reset( void )
+{
+	s_hp.shown = s_armor.shown = s_clip.shown = -1;
+	s_hp.changed = s_armor.changed = s_clip.changed = -10.0f;
+	s_hp.down = s_armor.down = s_clip.down = false;
+	s_flHpTop = 99999.0f; // not drawn yet
+	s_iMaxHp = 100;
+	s_iMaxClip = 0;
+	s_cRole = 0;
+	s_szGun[0] = 0;
+}
+
+// for health.cpp, battery.cpp, ammo.cpp and cfl.cpp: they do not draw their own numbers then
+bool ZVital_Active( void )
+{
+	return s_pVital && s_pVital->value && g_iXash && ZScore_Load();
+}
+
+// for statusbar.cpp and saytext.cpp: the name of the player under the crosshair and the chat stand above the
+// health, in units of the HUD
+int ZVital_StatusY( int y, int textHeight )
+{
+	if( !ZVital_Active() || g_iUser1 || s_pHpX->value > 0.3f || s_pHpY->value < 0.8f || s_pHpAlpha->value <= 0.0f )
+		return y;
+	return min( y, (int)( s_flHpTop / gHUD.m_flScale ) - textHeight );
+}
+
+static float ZVital_Pop( zvnum_t *n, int value )
+{
+	if( value != n->shown )
+	{
+		if( n->shown >= 0 )
+		{
+			n->changed = gHUD.m_flTime;
+			n->down = value < n->shown;
+		}
+		n->shown = value;
+	}
+	const float age = gHUD.m_flTime - n->changed;
+	return age >= 0.0f && age < 0.3f ? 1.0f - age / 0.3f : 0.0f;
+}
+
+// width of the whole drawing; the corner is a fraction of the screen
+static void ZVital_Place( const cvar_t *x, const cvar_t *y, const cvar_t *alpha, float width, bool right )
+{
+	s_flAlpha = max( 0.0f, min( alpha->value, 1.0f ));
+	s_flK = min( TrueWidth * 0.38f, TrueHeight * 0.83f ) / ZS_W * max( 0.3f, min( s_pVitalScale->value, 3.0f ));
+	width *= s_flK;
+	s_flX = TrueWidth * x->value - ( right ? width : 0.0f );
+	s_flX = max( 0.0f, min( s_flX, TrueWidth - width ));
+	s_flY = max( 0.0f, min( TrueHeight * y->value, (float)TrueHeight ) - ZV_H * s_flK );
+}
+
+static void ZVital_Bar( float x, float w, float part, const zscolor_t &c )
+{
+	ZScore_Color( s_black, 0.35f );
+	ZScore_Quad( ZS_WHITE, x - 2.0f, 153.0f, w + 4.0f, 11.0f, 0.0f );
+	ZScore_Color( s_white, 0.22f );
+	ZScore_Quad( ZS_WHITE, x, 154.0f, w, 9.0f, 0.0f );
+	part = max( 0.0f, min( part, 1.0f ));
+	if( part > 0.0f )
+	{
+		ZScore_Color( c, 0.95f );
+		ZScore_Quad( ZS_WHITE, x, 154.0f, w * part, 9.0f, 0.0f );
+	}
+}
+
+static void ZVital_Slash( float x )
+{
+	ZScore_Color( s_gray, 0.65f );
+	ZScore_Quad( ZS_WHITE, x, 34.0f, 4.0f, 112.0f, 28.0f );
+}
+
+// the shade of the board: its picture goes from solid (above) to nothing (below)
+static void ZVital_Back( float w )
+{
+	if( s_pBack->value <= 0.0f )
+		return;
+	ZScore_Color( s_black, 0.55f * min( s_pBack->value, 1.0f ));
+	if( s_flY + ( ZV_H + 50.0f ) * s_flK >= TrueHeight )
+		ZScore_Quad( ZS_BACK, -w * 0.38f, ZV_H + 50.0f, w * 1.76f, -( ZV_H + 160.0f ), 0.0f );
+	else // moved up: soft below too
+	{
+		ZScore_Quad( ZS_BACK, -w * 0.38f, ZV_H * 0.55f, w * 1.76f, -190.0f, 0.0f );
+		ZScore_Quad( ZS_BACK, -w * 0.38f, ZV_H * 0.55f, w * 1.76f, 140.0f, 0.0f );
+	}
+}
+
+static bool ZVital_Hidden( void )
+{
+	return !( gHUD.m_iWeaponBits & ( 1 << WEAPON_SUIT )) || gEngfuncs.IsSpectateOnly() || g_iUser1;
+}
+
+// icon, name, number, bar
+static void ZVital_Part( int icon, int name, zvnum_t *num, int value, int full, bool low, float x, float w )
+{
+	char text[16];
+	const float pop = ZVital_Pop( num, value ), h = 84.0f * ( 1.0f + 0.2f * pop );
+	const zscolor_t &c = low || ( pop > 0.0f && num->down ) ? s_red : s_white;
+
+	ZScore_Icon( icon, x + 48.0f, 90.0f, 100.0f, 100.0f, low ? s_red : s_white );
+	ZScore_Word( name, x + 116.0f, 40.0f, 1.12f, s_light );
+	snprintf( text, sizeof( text ), "%d", value );
+	ZScore_Num( text, x + 114.0f, ZV_BASE + ( h - 84.0f ) * 0.5f, h, c );
+	ZVital_Bar( x, w, (float)value / max( full, 1 ), low ? s_red : s_white );
+}
+
+static float ZVital_PartWidth( int value )
+{
+	char text[16];
+	snprintf( text, sizeof( text ), "%d", value );
+	return 114.0f + max( 160.0f, ZScore_NumWidth( text, 84.0f )) + 8.0f;
+}
+
+// battery.cpp
+void ZVital_Armor( int armor )
+{
+	s_iArmor = armor;
+}
+
+// health.cpp
+void ZVital_DrawHealth( void )
+{
+	const cl_entity_t *local = gEngfuncs.GetLocalPlayer();
+	const char *role = gEngfuncs.PhysInfo_ValueForKey( "zhl" );
+	int hp = gHUD.m_Health.m_iHealth;
+
+	// more than 255 comes with the table of the players
+	if( local && local->index >= 1 && local->index <= MAX_PLAYERS && g_PlayerExtraInfo[local->index].sb_health > 255 )
+		hp = g_PlayerExtraInfo[local->index].sb_health;
+	hp = max( 0, min( hp, 999999 ));
+
+	// the highest health of this life is the full bar
+	const char now = role ? role[0] : 0;
+	if( hp <= 0 || now != s_cRole || g_iUser1 )
+		s_iMaxHp = 100;
+	s_cRole = now;
+	s_iMaxHp = max( s_iMaxHp, hp );
+
+	if( ZVital_Hidden() || !ZScore_Load( ))
+		return;
+
+	const int armor = max( 0, min( s_iArmor, 9999 ));
+	const float w0 = ZVital_PartWidth( hp ), w1 = ZVital_PartWidth( armor ), width = w0 + 64.0f + w1;
+	ZVital_Place( s_pHpX, s_pHpY, s_pHpAlpha, width, false );
+	// Zombie Plague writes class + ammo packs from 0.02 0.9 (two lines): stay above them
+	if( ZScore_Mode() == MODE_ZOMBIE && s_pHpX->value < 0.3f )
+		s_flY = min( s_flY, TrueHeight * 0.893f - ZV_H * s_flK );
+	s_flHpTop = s_flY;
+	if( s_flAlpha <= 0.0f )
+		return;
+
+	ZScore_Begin();
+	ZVital_Back( width );
+	ZVital_Part( ZS_CROSS, ZS_HEALTH, &s_hp, hp, s_iMaxHp, hp <= s_iMaxHp / 4, 0.0f, w0 );
+	ZVital_Slash( w0 + 16.0f );
+	ZVital_Part( ZS_SHIELD, ZS_ARMOR, &s_armor, armor, 100, false, w0 + 64.0f, w1 );
+	ZScore_End();
+}
+
+// ammo.cpp; clip < 0: the weapon has none (grenades)
+void ZVital_DrawAmmo( const char *weapon, int clip, int ammo )
+{
+	static const struct { const char *name; int clip; } s_size[] =
+	{
+		{ "weapon_p228", 13 }, { "weapon_scout", 10 }, { "weapon_xm1014", 7 }, { "weapon_mac10", 30 }, { "weapon_aug", 30 },
+		{ "weapon_elite", 30 }, { "weapon_fiveseven", 20 }, { "weapon_ump45", 25 }, { "weapon_sg550", 30 }, { "weapon_galil", 35 },
+		{ "weapon_famas", 25 }, { "weapon_usp", 12 }, { "weapon_glock18", 20 }, { "weapon_awp", 10 }, { "weapon_mp5navy", 30 },
+		{ "weapon_m249", 100 }, { "weapon_m3", 8 }, { "weapon_m4a1", 30 }, { "weapon_tmp", 30 }, { "weapon_g3sg1", 20 },
+		{ "weapon_deagle", 7 }, { "weapon_sg552", 30 }, { "weapon_ak47", 30 }, { "weapon_p90", 50 },
+	};
+
+	if( ZVital_Hidden() || !ZScore_Load( ))
+		return;
+
+	if( strncmp( s_szGun, weapon, sizeof( s_szGun ) - 1 ))
+	{
+		snprintf( s_szGun, sizeof( s_szGun ), "%s", weapon );
+		s_clip.shown = -1;
+		s_iMaxClip = 0;
+		for( size_t i = 0; i < sizeof( s_size ) / sizeof( s_size[0] ); i++ )
+		{
+			if( !strcmp( weapon, s_size[i].name ))
+				s_iMaxClip = s_size[i].clip;
+		}
+	}
+	s_iMaxClip = max( s_iMaxClip, clip ); // plugins make larger ones
+
+	int name = ZS_AMMO; // a gun of a plugin
+	for( size_t i = 0; i < sizeof( s_gun ) / sizeof( s_gun[0] ); i++ )
+	{
+		if( !strcmp( weapon, s_gun[i].name ))
+			name = s_gun[i].art;
+	}
+
+	char text[16], rest[16];
+	const int big = max( 0, min( clip >= 0 ? clip : ammo, 9999 ));
+	const float pop = clip >= 0 ? ZVital_Pop( &s_clip, clip ) * ( s_clip.down ? 0.35f : 1.0f ) : 0.0f;
+	snprintf( text, sizeof( text ), "%d", big );
+	snprintf( rest, sizeof( rest ), "%d", max( 0, min( ammo, 9999 )));
+
+	const float numW = max( ZScore_NumWidth( text, 96.0f ), ZScore_NumWidth( "00", 96.0f )), restW = clip >= 0 ? max( ZScore_NumWidth( rest, 58.0f ), ZScore_NumWidth( "00", 58.0f )) : 0.0f;
+	const float textX = 116.0f, width = max( textX + numW + ( clip >= 0 ? 62.0f + restW : 0.0f ), textX + s_art[name].w * 1.12f ) + 6.0f;
+	ZVital_Place( s_pAmmoX, s_pAmmoY, s_pAmmoAlpha, width, true );
+	if( s_flAlpha <= 0.0f )
+		return;
+
+	const bool low = clip >= 0 && clip * 5 <= s_iMaxClip;
+	const float h = 96.0f * ( 1.0f + 0.2f * pop );
+	ZScore_Begin();
+	ZVital_Back( width );
+	ZScore_Icon( ZS_BULLETS, 48.0f, 90.0f, 100.0f, 100.0f, low ? s_red : s_white );
+	ZScore_Word( name, textX, 32.0f, 1.12f, s_light );
+	ZScore_Num( text, textX + numW - ZScore_NumWidth( text, h ), ZV_BASE + ( h - 96.0f ) * 0.5f, h, low ? s_red : s_white );
+	if( clip >= 0 )
+	{
+		ZScore_Color( s_gray, 0.65f );
+		ZScore_Quad( ZS_WHITE, textX + numW + 14.0f, 52.0f, 4.0f, 88.0f, 22.0f );
+		ZScore_Num( rest, textX + numW + 48.0f, ZV_BASE, 58.0f, s_gray );
+	}
+	ZVital_Bar( 0.0f, width - 6.0f, clip >= 0 ? (float)clip / max( s_iMaxClip, 1 ) : 1.0f, low ? s_red : s_white );
+	ZScore_End();
 }
