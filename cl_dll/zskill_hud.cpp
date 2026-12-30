@@ -268,6 +268,11 @@ static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 		}
 		return 1;
 	}
+	if( op == 2 ) // PORTAL: the skill of the source code itself, the same as the +portal button
+	{
+		gEngfuncs.pfnClientCmd( reader.ReadByte() ? "+portal\n" : "-portal\n" );
+		return 1;
+	}
 	if( op != 1 )
 		return 1;
 
