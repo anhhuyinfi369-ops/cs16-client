@@ -42,6 +42,7 @@
 #include "com_weapons.h"
 #include "draw_util.h"
 #include "ragdoll.h"
+#include "tracer.h" // [tracer]
 
 extern float g_flRoundTime;
 
@@ -589,6 +590,8 @@ void EV_HLDM_FireBullets(int idx,
 		Vector vecShotSrc = vecSrc;
 		int iShotPenetration = iPenetration;
 		Vector vecDir, vecEnd;
+		Vector vecTracerEnd = vecSrc; // [tracer] where the bullet stopped
+		bool bTracer = false;
 
 		if ( iBulletType == BULLET_PLAYER_BUCKSHOT )
 		{
@@ -641,6 +644,9 @@ void EV_HLDM_FireBullets(int idx,
 			{
 				break;
 			}
+
+			vecTracerEnd = tr.endpos; // [tracer]
+			bTracer = true;
 
 			if ( flCurrentDistance > flPenetrationDistance )
 				iShotPenetration = 0;
@@ -702,6 +708,9 @@ void EV_HLDM_FireBullets(int idx,
 			}
 		}
 		gEngfuncs.pEventAPI->EV_PopPMStates();
+
+		if( bTracer )
+			Tracer_Add( idx, vecSrc, vecTracerEnd, iBulletType == BULLET_PLAYER_BUCKSHOT ); // [tracer]
 	}
 
 }
