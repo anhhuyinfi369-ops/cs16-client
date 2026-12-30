@@ -13,5 +13,6 @@ void ZSkill_Set( int cls, int slot, int skill );
 const char *ZSkill_Name( int skill );
 const char *ZSkill_Text( int skill );
 void ZSkill_Icon( int skill, float cx, float cy, float size, int r, int g, int b, float alpha ); // units of the HUD
+void ZSkill_Picked( int slot ); // this box just got a new skill: it is the chosen one
 bool ZSkill_Touch( int type, int id, float x, float y );
 void ZSkillHud_World( void );

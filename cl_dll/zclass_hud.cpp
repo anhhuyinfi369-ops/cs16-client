@@ -93,10 +93,11 @@ static zrect_t s_rChip, s_rWeapons, s_rPanel, s_rClose, s_rSelect, s_rPage, s_rP
 static int   s_iSkillSlot = -1;        // the list of the skills is open for this box
 static bool  s_bSkillOnly;             // opened from a box next to the health: OK closes the panel
 static bool  s_bChips, s_bPickedInstant;
-static float s_flDrawn = -100.0f;
+static double s_flDrawn = -100.0;
 
 struct zfinger_t { bool down, ours; int hit; float y; };
 static zfinger_t s_finger[ZC_FINGERS];
+static bool  s_bTouchRatio;          // it is known, no need to guess it from the movement of a finger
 static float s_flTouchScale = 1.0f;  // the engine gives y / aspect ratio of the touch profile
 
 // 3D preview
@@ -289,6 +290,13 @@ void ZClassHud_VidInit( void )
 	s_iEntClass = -1;
 	s_iBlackTex = 0;
 	ZClass_ReadTouchScale();
+}
+
+// from zskill_hud.cpp: the layout as the engine has it now
+void ZClassHud_TouchRatio( float ratio )
+{
+	s_flTouchScale = ratio * ScreenWidth / ScreenHeight;
+	s_bTouchRatio = true;
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -871,7 +879,12 @@ static void ZClass_Choice( int i )
 	if( i == ZSKILL_COUNT )
 		ZClass_SkillDone();
 	else if( s_iSkillSlot >= 0 )
+	{
+		// one tap is enough: he has it, and the panel is out of the way again
+		ZSkill_Picked( s_iSkillSlot );
 		ZSkill_Set( ZClass_SkillClass(), s_iSkillSlot, ( i + 1 ) % ZSKILL_COUNT );
+		ZClass_SkillDone();
+	}
 	gEngfuncs.pfnPlaySoundByName( "common/wpn_moveselect.wav", 0.7f );
 }
 
@@ -926,7 +939,7 @@ bool ZClassHud_Touch( int type, int id, float x, float y, float dx, float dy )
 	zfinger_t &f = s_finger[id];
 
 	// dy is a part of the screen, y is divided by the aspect ratio of the touch profile
-	if( type == 2 && f.down )
+	if( type == 2 && f.down && !s_bTouchRatio )
 	{
 		const float moved = y - f.y;
 		if( fabs( dy ) > 0.004f && fabs( moved ) > 0.004f )
@@ -954,7 +967,7 @@ bool ZClassHud_Touch( int type, int id, float x, float y, float dx, float dy )
 		f.hit = HIT_NONE;
 		// nothing on the screen (loading, scoreboard at the end of the map...)
 		const double age = gEngfuncs.GetAbsoluteTime() - s_flDrawn;
-		if( age < 0.0 || age > 0.5 )
+		if( age < -1.0 || age > 0.5 )
 			return false;
 		f.hit = ZClass_Hit( px, py );
 		f.ours = f.hit != HIT_NONE;

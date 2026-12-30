@@ -1,9 +1,11 @@
 /*
 zskill_hud.cpp -- zombie skills (plugin zp_sub_zombie_skills) + YOU WIN / YOU LOSE
 
-Two boxes beside the health show the skills of the zombie: a tap chooses the one that is used
-next, holding a finger on a box opens the class panel to change it, "+" is an empty box.
-The round button uses the chosen skill. The skills of every class are chosen in the class
+Two boxes beside the health show the skills of the zombie: one tap chooses the one that is used
+next, a tap on the box that is chosen already (or on "+", an empty box) shows all the skills, one
+tap there and the zombie has it. The round button uses the chosen skill. It is a real touch
+button of the engine, "_zskill_use" (and "_zskill_next" = the other box), so it can be moved and
+resized in the touch button editor like all the others; only a zombie sees it. The skills of every class are chosen in the class
 panel (zclass_hud.cpp) and kept in cl_zskill.
 
 From the plugin:
@@ -12,16 +14,20 @@ From the plugin:
 To the plugin:
   cl_zskill            userinfo: "1", then the own choice in the same order as "zsk", - = usual one
   zp_skill_use <1|2>, zp_skill_sel <1|2>
+  zp_skill_set <text>  the same text as cl_zskill, at once and also when the userinfo is full
 
-Pictures: cstrike/resource/hud/skill_*.png, result_win.png, result_lose.png, result_draw.png (or
+Pictures: cstrike/resource/hud/skill_*.png (skill_btn*.png: the touch buttons), result_win.png, result_lose.png, result_draw.png (or
 .tga, .bmp), any size, white ones are coloured here. A missing file is replaced by zskill_art.h.
 
 Console:
   zskill_use           use the chosen skill (for a key or a touch button)
   zskill_1, zskill_2   choose a box
   zskill_next          the other box
+  zskill_menu [1|2]    all the skills for this box
   zskill_reload        read the picture files again
   hud_zskill 1         0 = no boxes, no button
+  hud_zskill_button 0  1 = the round button is drawn by the HUD, no touch button (always so
+                       when the touch screen is off)
   hud_zskill_x 0.745   middle of the button, fraction of the screen width (zhud_move skill ...)
   hud_zskill_y 0.545   the same for the height
   hud_zskill_scale 1   size of the button
@@ -65,6 +71,7 @@ bool ZMove_Preview( void );                                // zcoin_hud.cpp
 bool ZVital_Corner( float *x, float *y, float *k );        // zscore_hud.cpp
 bool ZScoreHud_ZombieMode( void );
 void ZClassHud_OpenSkills( int slot );                     // zclass_hud.cpp
+void ZClassHud_TouchRatio( float ratio );
 bool ZClassHud_IsOpen( void );
 
 extern vec3_t v_origin, v_angles;
@@ -87,13 +94,13 @@ static const struct { const char *name, *text; } s_skill[ZSKILL_COUNT] =
 	{ "DRAG",        "A ray pulls a human to you" },
 };
 
-static cvar_t *s_pChoice, *s_pOn, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY;
+static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY;
 
 // state from the plugin
 static struct { int skill; float wait, waitAll, active, activeAll; } s_slot[2];
-static float s_flState;   // when it came
-static int   s_iSel;
-static bool  s_bState;
+static float s_flState, s_flPicked;   // when it came
+static int   s_iSel, s_iPicked; // s_iPicked: box + 1 that just got a new skill
+static bool  s_bState, s_bIsZombie, s_bSent;
 static float s_flUsed = -10.0f, s_flReady[2];
 
 // what the players do: end of the skill, second player of a ray, place
@@ -117,7 +124,7 @@ static int   s_iBound;
 // places of the last frame, for the fingers
 static struct { float x, y, w, h; } s_rBox[2], s_rUse;
 static bool  s_bBoxes, s_bUse;
-static float s_flDrawn = -100.0f;
+static double s_flDrawn = -100.0;
 static int   s_iHeld[10]; // finger -> 1, 2 box, 3 button
 static float s_flHeld[10];
 
@@ -162,6 +169,15 @@ int ZSkill_Get( int cls, int slot )
 	return skill[slot & 1];
 }
 
+// the userinfo has a limit of 256 letters, this has none
+static void ZSkill_Send( void )
+{
+	char text[96];
+	snprintf( text, sizeof( text ), "zp_skill_set %s", s_pChoice->string );
+	ServerCmd( text );
+	s_bSent = true;
+}
+
 void ZSkill_Set( int cls, int slot, int skill )
 {
 	if( cls < -1 || cls > 30 || skill < 0 || skill >= ZSKILL_COUNT )
@@ -184,12 +200,35 @@ void ZSkill_Set( int cls, int slot, int skill )
 	text[pos + 1] = '0' + pair[1];
 	text[n] = 0;
 	gEngfuncs.Cvar_Set( "cl_zskill", text );
+	ZSkill_Send();
 }
 
 const char *ZSkill_Name( int skill ) { return s_skill[skill >= 0 && skill < ZSKILL_COUNT ? skill : 0].name; }
 const char *ZSkill_Text( int skill ) { return s_skill[skill >= 0 && skill < ZSKILL_COUNT ? skill : 0].text; }
 
 /* ---------------------------------------------------------------- messages, commands */
+
+static bool ZSkill_Usable( int slot )
+{
+	return s_slot[slot].skill != ZSKILL_NONE && s_slot[slot].skill != ZSKILL_JUMP;
+}
+
+static void ZSkill_Select( int slot )
+{
+	if( !ZSkill_Usable( slot ))
+		return;
+	if( slot != s_iSel )
+		gEngfuncs.pfnPlaySoundByName( "common/wpn_moveselect.wav", 0.7f );
+	s_iSel = slot;
+	ServerCmd( slot ? "zp_skill_sel 2" : "zp_skill_sel 1" );
+}
+
+// from the class panel: the next press uses the new skill
+void ZSkill_Picked( int slot )
+{
+	s_iPicked = ( slot & 1 ) + 1;
+	s_flPicked = gEngfuncs.GetClientTime();
+}
 
 static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 {
@@ -199,7 +238,7 @@ static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 
 	if( op == 0 )
 	{
-		reader.ReadByte(); // the plugin only repeats our own choice
+		s_bIsZombie = ( reader.ReadByte() & 16 ) != 0; // the rest only repeats our own choice
 		for( int i = 0; i < 2; i++ )
 		{
 			const int skill = reader.ReadByte();
@@ -213,6 +252,14 @@ static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 		}
 		s_flState = now;
 		s_bState = true;
+		if( s_iPicked )
+		{
+			const bool come = ZSkill_Usable( s_iPicked - 1 );
+			if( come && s_iPicked - 1 != s_iSel )
+				ZSkill_Select( s_iPicked - 1 );
+			if( come || now > s_flPicked + 3.0f )
+				s_iPicked = 0;
+		}
 		return 1;
 	}
 	if( op != 1 )
@@ -243,34 +290,39 @@ static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 	return 1;
 }
 
-static bool ZSkill_Usable( int slot )
-{
-	return s_slot[slot].skill != ZSKILL_NONE && s_slot[slot].skill != ZSKILL_JUMP;
-}
-
-static void ZSkill_Select( int slot )
-{
-	if( !ZSkill_Usable( slot ))
-		return;
-	if( slot != s_iSel )
-		gEngfuncs.pfnPlaySoundByName( "common/wpn_moveselect.wav", 0.7f );
-	s_iSel = slot;
-	ServerCmd( slot ? "zp_skill_sel 2" : "zp_skill_sel 1" );
-}
-
 static float ZSkill_Left( float v )
 {
 	return max( 0.0f, v - max( 0.0f, gEngfuncs.GetClientTime() - s_flState ));
 }
 
+static void ZSkill_Say( const char *text )
+{
+	gEngfuncs.pfnPlaySoundByName( "common/wpn_denyselect.wav", 0.7f );
+	gEngfuncs.pfnCenterPrint( text );
+}
+
+// a press never does nothing: when the skill does not start, a text tells why (here or in the plugin)
 static void ZSkill_Use_f( void )
 {
-	if( !s_bState || !ZSkill_Usable( s_iSel ))
-		return;
+	char text[96];
 	s_flUsed = gEngfuncs.GetClientTime();
-	if( ZSkill_Left( s_slot[s_iSel].wait ) > 0.15f )
+	if( !s_bState )
 	{
-		gEngfuncs.pfnPlaySoundByName( "common/wpn_denyselect.wav", 0.7f );
+		ZSkill_Say( "Skills: no answer from the server (plugin zp_sub_zombie_skills)" );
+		return;
+	}
+	if( !ZSkill_Usable( s_iSel ) && ZSkill_Usable( 1 - s_iSel ))
+		ZSkill_Select( 1 - s_iSel );
+	if( !ZSkill_Usable( s_iSel ))
+	{
+		ZSkill_Say( !s_bIsZombie ? "Skills: only for zombies" : s_slot[0].skill == ZSKILL_JUMP || s_slot[1].skill == ZSKILL_JUMP ? "DOUBLE JUMP is always on: jump again in the air" : "No skill: tap + to choose one" );
+		return;
+	}
+	const float wait = ZSkill_Left( s_slot[s_iSel].wait );
+	if( wait > 0.3f )
+	{
+		snprintf( text, sizeof( text ), "%s: ready in %d s", s_skill[s_slot[s_iSel].skill].name, (int)ceilf( wait ));
+		ZSkill_Say( text );
 		return;
 	}
 	ServerCmd( s_iSel ? "zp_skill_use 2" : "zp_skill_use 1" );
@@ -279,6 +331,7 @@ static void ZSkill_Use_f( void )
 static void ZSkill_1_f( void ) { ZSkill_Select( 0 ); }
 static void ZSkill_2_f( void ) { ZSkill_Select( 1 ); }
 static void ZSkill_Next_f( void ) { ZSkill_Select( 1 - s_iSel ); }
+static void ZSkill_Menu_f( void ) { ZClassHud_OpenSkills( gEngfuncs.Cmd_Argc() > 1 ? atoi( gEngfuncs.Cmd_Argv( 1 )) - 1 : s_iSel ); }
 
 static void ZSkill_Reload_f( void )
 {
@@ -295,11 +348,179 @@ static void ZSkill_Reload_f( void )
 	s_iTex = 0;
 }
 
+/* ---------------------------------------------------------------- touch buttons of the engine
+
+The engine cannot be asked which buttons there are, but touch_exportconfig writes them into a
+file: the buttons are added once to a layout that does not have them, afterwards their place
+belongs to the player (touch button editor). The file also has the shape of the layout. */
+
+#define ZB_FILE "zskill_touch.cfg"
+
+enum { ZB_ASK = 0, ZB_READ, ZB_OK, ZB_NONE };
+static int   s_iBtn, s_iBtnTry;
+static float s_flBtn, s_flBtnRatio, s_flBtnSave; // time of the next step, height / width of the layout
+static float s_flBtnX, s_flBtnY, s_flBtnScale;   // cvars when the button was placed
+static bool  s_bWantUse, s_bBtnZombie;
+static char  s_szBtn[2][160];                    // the last commands for each button
+static float s_flBtnSent;
+static int   s_iBtnPic[ZSKILL_COUNT + 2];        // 1 there is a picture file, 2 there is none
+
+static bool ZSkillBtn_Works( void ) { return s_iBtn != ZB_NONE && !s_pButton->value; }
+
+static void ZSkillBtn_VidInit( void )
+{
+	s_iBtn = ZB_ASK;
+	s_iBtnTry = 0;
+	s_flBtn = s_flBtnSent = s_flBtnSave = 0.0f;
+	s_bWantUse = s_bBtnZombie = false;
+	memset( s_szBtn, 0, sizeof( s_szBtn ));
+	memset( s_iBtnPic, 0, sizeof( s_iBtnPic ));
+	if( g_iXash )
+		gEngfuncs.pfnClientCmd( "touch_hide _zskill_*\n" );
+}
+
+// picture of a button, or a word when the file is not there
+static const char *ZSkillBtn_Picture( int pic )
+{
+	static const char *const file[ZSKILL_COUNT + 1] = { "", "_sprint", "_stealth", "_jump", "_smoke", "_whip", "_shield", "_heal", "_drag", "_next" };
+	static char name[64];
+	if( pic < 0 || pic > ZSKILL_COUNT )
+		pic = 0;
+	if( !s_iBtnPic[pic] )
+	{
+		s_iBtnPic[pic] = 2;
+		static const char *const ext[2] = { "png", "tga" };
+		for( int i = 0; i < 2; i++ )
+		{
+			snprintf( name, sizeof( name ), "resource/hud/skill_btn%s.%s", file[pic], ext[i] );
+			void *data = gEngfuncs.COM_LoadFile( name, 5, NULL );
+			if( !data )
+				continue;
+			gEngfuncs.COM_FreeFile( data );
+			s_iBtnPic[pic] = 1;
+			break;
+		}
+	}
+	if( s_iBtnPic[pic] == 1 )
+		snprintf( name, sizeof( name ), "resource/hud/skill_btn%s", file[pic] );
+	else
+		snprintf( name, sizeof( name ), "#%s", pic == ZSKILL_COUNT ? "NEXT" : pic ? s_skill[pic].name : "SKILL" );
+	return name;
+}
+
+// x, y: middle, part of the screen; r: half of the size, part of the height
+static void ZSkillBtn_Add( const char *name, int pic, const char *cmd, float x, float y, float r )
+{
+	char text[256];
+	const float shape = (float)TrueHeight / TrueWidth, up = shape / s_flBtnRatio;
+	r = min( r, 0.25f );
+	x = ZK_Clamp( x, r * shape, 1.0f - r * shape );
+	y = ZK_Clamp( y, r, 1.0f - r );
+	// 1 hidden now, 32 shown in the saved layout: the editor shows it, for the game it is hidden below
+	snprintf( text, sizeof( text ), "touch_addbutton \"%s\" \"%s\" \"%s\" %f %f %f %f 255 255 255 255 33\n", name, ZSkillBtn_Picture( pic ), cmd,
+		x - r * shape, ( y - r ) * up, x + r * shape, ( y + r ) * up );
+	gEngfuncs.pfnClientCmd( text );
+}
+
+static void ZSkillBtn_Place( bool use, bool next )
+{
+	const float k = ZK_Clamp( s_pScale->value, 0.4f, 3.0f );
+	s_flBtnX = s_pX->value;
+	s_flBtnY = s_pY->value;
+	s_flBtnScale = s_pScale->value;
+	if( use )
+		ZSkillBtn_Add( "_zskill_use", 0, "zskill_use", s_flBtnX, s_flBtnY, 0.080f * k );
+	if( next )
+		ZSkillBtn_Add( "_zskill_next", ZSKILL_COUNT, "zskill_next", s_flBtnX - 0.075f * k, s_flBtnY + 0.085f * k, 0.055f * k );
+	s_szBtn[0][0] = s_szBtn[1][0] = 0;
+}
+
+static void ZSkillBtn_Read( void )
+{
+	int len = 0;
+	char *text = (char *)gEngfuncs.COM_LoadFile( (char *)ZB_FILE, 5, &len );
+	if( !text )
+	{
+		s_iBtn = ++s_iBtnTry < 3 ? ZB_ASK : ZB_NONE; // no touch screen
+		s_flBtn += 2.0f;
+		return;
+	}
+	const char *p = strstr( text, "touch_aspectratio " );
+	s_flBtnRatio = p ? (float)atof( p + 18 ) : 0.0f;
+	if( s_flBtnRatio < 0.25f || s_flBtnRatio > 2.0f )
+		s_flBtnRatio = (float)TrueHeight / TrueWidth;
+	else
+		ZClassHud_TouchRatio( s_flBtnRatio );
+	ZSkillBtn_Place( !strstr( text, "\"_zskill_use\"" ), !strstr( text, "\"_zskill_next\"" ));
+	gEngfuncs.COM_FreeFile( text );
+	s_iBtn = ZB_OK;
+}
+
+static void ZSkillBtn_Show( int i, const char *name, bool show, int pic, float bright, bool green )
+{
+	char text[160];
+	if( show )
+		snprintf( text, sizeof( text ), "touch_settexture %s \"%s\"\ntouch_setcolor %s %d 255 %d %d\ntouch_show %s\n", name, ZSkillBtn_Picture( pic ),
+			name, green ? 110 : 255, green ? 100 : 255, (int)( 255.0f * bright * ZK_Clamp( s_pAlpha->value, 0.0f, 1.0f )), name );
+	else
+		snprintf( text, sizeof( text ), "touch_hide %s\n", name );
+	if( !s_flBtnSent || strcmp( text, s_szBtn[i] ))
+		gEngfuncs.pfnClientCmd( text );
+	strncpy( s_szBtn[i], text, sizeof( s_szBtn[i] ) - 1 );
+}
+
+static void ZSkillBtn_Update( void )
+{
+	if( !g_iXash || !s_pOn )
+		return;
+	const float now = gEngfuncs.GetClientTime();
+
+	// another layout may have been loaded since the last life as a zombie
+	if( s_bWantUse && !s_bBtnZombie && s_iBtn == ZB_OK && now > s_flBtn + 20.0f )
+		s_iBtn = ZB_ASK;
+	s_bBtnZombie = s_bWantUse;
+
+	if( s_iBtn == ZB_ASK && now >= s_flBtn )
+	{
+		if( !ZSkill_Ready( )) // not on servers without the plugin
+			return;
+		gEngfuncs.pfnClientCmd( "touch_exportconfig " ZB_FILE "\n" );
+		s_iBtn = ZB_READ;
+		s_flBtn = now + 0.3f;
+	}
+	else if( s_iBtn == ZB_READ && now >= s_flBtn )
+		ZSkillBtn_Read();
+	if( s_iBtn == ZB_NONE || s_flBtnRatio <= 0.0f )
+		return;
+
+	// zhud_move skill: goes with the cvars at once, saved when it stops
+	if( s_iBtn == ZB_OK && ( s_pX->value != s_flBtnX || s_pY->value != s_flBtnY || s_pScale->value != s_flBtnScale ))
+	{
+		ZSkillBtn_Place( true, true );
+		s_flBtnSave = now + 1.5f;
+	}
+	if( s_flBtnSave && now > s_flBtnSave )
+	{
+		s_flBtnSave = 0.0f;
+		gEngfuncs.pfnClientCmd( "touch_enableedit\ntouch_disableedit\n" ); // the only way to have it saved
+	}
+
+	if( fabs( now - s_flBtnSent ) > 1.0f ) // again and again: the editor or a cfg may have changed it
+		s_flBtnSent = 0.0f;
+	const bool use = s_bWantUse && !s_pButton->value;
+	const float wait = ZSkill_Left( s_slot[s_iSel].wait ), active = ZSkill_Left( s_slot[s_iSel].active );
+	ZSkillBtn_Show( 0, "_zskill_use", use, s_slot[s_iSel].skill, wait > 0.0f && active <= 0.0f ? 0.35f : 0.9f, active > 0.0f );
+	ZSkillBtn_Show( 1, "_zskill_next", use && ZSkill_Usable( 0 ) && ZSkill_Usable( 1 ), ZSKILL_COUNT, 0.8f, false );
+	if( !s_flBtnSent )
+		s_flBtnSent = max( now, 0.001f );
+}
+
 // from zdmg_hud.cpp: the server must know cl_zskill from the connect on
 void ZSkillHud_Init( void )
 {
 	s_pChoice  = CVAR_CREATE( "cl_zskill", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	s_pOn      = CVAR_CREATE( "hud_zskill", "1", FCVAR_ARCHIVE );
+	s_pButton  = CVAR_CREATE( "hud_zskill_button", "0", FCVAR_ARCHIVE );
 	s_pX       = CVAR_CREATE( "hud_zskill_x", "0.745", FCVAR_ARCHIVE );
 	s_pY       = CVAR_CREATE( "hud_zskill_y", "0.545", FCVAR_ARCHIVE );
 	s_pScale   = CVAR_CREATE( "hud_zskill_scale", "1", FCVAR_ARCHIVE );
@@ -315,6 +536,7 @@ void ZSkillHud_Init( void )
 	gEngfuncs.pfnAddCommand( "zskill_1", ZSkill_1_f );
 	gEngfuncs.pfnAddCommand( "zskill_2", ZSkill_2_f );
 	gEngfuncs.pfnAddCommand( "zskill_next", ZSkill_Next_f );
+	gEngfuncs.pfnAddCommand( "zskill_menu", ZSkill_Menu_f );
 	gEngfuncs.pfnAddCommand( "zskill_reload", ZSkill_Reload_f );
 	gEngfuncs.pfnHookUserMsg( "ZSkill", ZSkill_Msg );
 }
@@ -395,11 +617,12 @@ void ZSkillHud_VidInit( void )
 	for( int i = 0; i <= MAX_PLAYERS; i++ )
 		for( int k = 0; k < ZSKILL_COUNT; k++ )
 			s_fx[i][k].start = s_fx[i][k].end = -100.0f;
-	s_bState = s_bBoxes = s_bUse = s_bSide = false;
-	s_iSel = 0;
+	s_bState = s_bBoxes = s_bUse = s_bSide = s_bIsZombie = s_bSent = false;
+	ZSkillBtn_VidInit();
+	s_iSel = s_iPicked = 0;
 	s_flRun = s_flStealth = s_flLast = s_flState = 0.0f;
 	s_flUsed = s_flReady[0] = s_flReady[1] = s_flResult = -10.0f;
-	s_flDrawn = -100.0f;
+	s_flDrawn = -100.0;
 	s_cRound = 0;
 	ZSkill_Speed( false );
 	if( s_bAlpha )
@@ -668,9 +891,9 @@ static void ZSkill_DrawUse( void )
 static void ZSkill_DrawBoxes( void )
 {
 	const bool preview = ZMove_Preview();
-	const bool show = s_bState && ( s_slot[0].skill || s_slot[1].skill );
+	const bool show = s_bState && ( s_bIsZombie || s_slot[0].skill || s_slot[1].skill );
 
-	s_bBoxes = s_bUse = false;
+	s_bBoxes = s_bUse = s_bWantUse = false;
 	if( !s_pOn->value || g_iUser1 || gEngfuncs.IsSpectateOnly() || ( !show && !preview ) || !gHUD.m_Health.m_iHealth )
 		return;
 	if( !ZSkill_Usable( s_iSel ) && ZSkill_Usable( 1 - s_iSel ))
@@ -695,12 +918,13 @@ static void ZSkill_DrawBoxes( void )
 		ZSkill_DrawBox( 1, x + s + gap, y, s );
 		s_bBoxes = true;
 	}
-	if(( ZSkill_Usable( s_iSel ) || preview ) && s_pAlpha->value > 0.0f )
+	s_bWantUse = ( ZSkill_Usable( s_iSel ) || preview ) && s_pAlpha->value > 0.0f;
+	if( s_bWantUse && !ZSkillBtn_Works( ))
 		ZSkill_DrawUse();
 	if( !show )
 		s_bUse = false;
 	ZK_End();
-	s_flDrawn = (float)gEngfuncs.GetAbsoluteTime();
+	s_flDrawn = gEngfuncs.GetAbsoluteTime();
 }
 
 /* ---------------------------------------------------------------- fingers */
@@ -742,7 +966,7 @@ bool ZSkill_Touch( int type, int id, float x, float y )
 			continue;
 		s_iHeld[id] = i + 1;
 		s_flHeld[id] = gEngfuncs.GetClientTime();
-		if( !s_slot[i].skill ) // empty: choose one
+		if( !ZSkill_Usable( i ) || i == s_iSel ) // empty, or chosen already: change it
 		{
 			s_iHeld[id] = 3;
 			ZClassHud_OpenSkills( i );
@@ -1053,9 +1277,12 @@ void ZSkillHud_DrawUnder( void )
 void ZSkillHud_Draw( void )
 {
 	ZResult_Zombie();
+	if( !s_bSent && ZSkill_Ready( )) // this server has the plugin
+		ZSkill_Send();
 	if( !ZSkill_Load( ))
 		return;
 	ZSkill_DrawBoxes();
+	ZSkillBtn_Update();
 	ZResult_Draw();
 	ZSkill_Hold(); // opens the class panel
 }
