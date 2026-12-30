@@ -43,6 +43,9 @@ version.
 // Taken from MAX_MONEY_THRESHOLD in ReGameDLL's regamedll/dlls/gamerules.h
 constexpr int MAX_HUD_MONEY = 999999;
 
+// [zvital] zscore_hud.cpp: under the minimap, in the look of the health and the ammo. false = the old one
+bool ZMoney_Draw( int money, int delta, float fade, bool red );
+
 int CHudMoney::Init( )
 {
 	HOOK_MESSAGE( gHUD.m_Money, Money );
@@ -81,6 +84,20 @@ int CHudMoney::Draw(float flTime)
 		m_iDelta = 0;
 	}
 	float interpolate = ( 5 - m_fFade ) / 5;
+
+	if( ZMoney_Draw( m_iMoneyCount, m_iDelta, m_fFade / 5.0f, m_iBlinkAmt && m_fBlinkTime > 0.5f ))
+	{
+		if( m_iBlinkAmt ) // not enough money
+		{
+			m_fBlinkTime += gHUD.m_flTimeDelta;
+			if( m_fBlinkTime > 1.0f )
+			{
+				m_fBlinkTime = 0.0f;
+				--m_iBlinkAmt;
+			}
+		}
+		return 1;
+	}
 
 	int iDollarWidth = m_hDollar.rect.Width();
 
