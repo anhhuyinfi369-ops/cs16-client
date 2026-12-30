@@ -86,6 +86,8 @@ static float   s_flAlpha = 1.0f; // of the part that is drawn now
 static float   s_flPreview; // zhud_move: show the parts until then
 
 // also for zhero_hud.cpp
+float ZMoney_Y( void ); // zscore_hud.cpp
+
 bool ZMove_Preview( void )
 {
 	const float left = s_flPreview - gEngfuncs.GetClientTime();
@@ -106,6 +108,7 @@ static const zmove_t s_move[] =
 	{ "score", "hud_zscore_x",     "hud_zscore_y",      "hud_zscore_alpha",      "SCORE BOARD", 0.5f,   0.0f,  0.19f, 0.81f, 0.0f,  0.80f },
 	{ "hp",   "hud_zvital_hp_x",   "hud_zvital_hp_y",   "hud_zvital_hp_alpha",   "HEALTH",      0.01f,  0.985f, 0.0f, 0.80f, 0.11f, 1.0f },
 	{ "ammo", "hud_zvital_ammo_x", "hud_zvital_ammo_y", "hud_zvital_ammo_alpha", "AMMO",        0.99f,  0.985f, 0.12f, 1.0f, 0.11f, 1.0f },
+	{ "money", "hud_zmoney_x",     "hud_zmoney_y",      "hud_zmoney_alpha",      "MONEY",       0.01f, -1.0f, 0.0f, 0.86f, 0.0f, 0.90f }, // y -1: under the minimap
 	{ "skill", "hud_zskill_x",     "hud_zskill_y",      "hud_zskill_alpha",      "SKILL button", 0.745f, 0.545f, 0.04f, 0.96f, 0.08f, 0.92f },
 	{ "coin", "hud_zcoin_x",       "hud_zcoin_y",       "hud_zcoin_alpha",       "DAMAGE list", 0.955f, 0.35f, 0.03f, 0.97f, 0.05f, 0.90f },
 };
@@ -113,7 +116,7 @@ static const zmove_t s_move[] =
 static void ZMove_Set( const zmove_t *m, float x, float y )
 {
 	gEngfuncs.Cvar_SetValue( m->cvarX, max( m->minX, min( x, m->maxX )));
-	gEngfuncs.Cvar_SetValue( m->cvarY, max( m->minY, min( y, m->maxY )));
+	gEngfuncs.Cvar_SetValue( m->cvarY, y < 0.0f && y == m->y ? y : max( m->minY, min( y, m->maxY )));
 }
 
 /*
@@ -169,6 +172,8 @@ static void ZMove_f( void )
 	else if( m && arg[0] )
 	{
 		float x = gEngfuncs.pfnGetCvarFloat( m->cvarX ), y = gEngfuncs.pfnGetCvarFloat( m->cvarY );
+		if( y < 0.0f && m->y < 0.0f ) // has no fixed place yet
+			y = ZMoney_Y();
 		float step = arg2[0] ? (float)atof( arg2 ) : 0.02f;
 		if( !( step > 0.0f && step <= 1.0f ))
 			step = 0.02f;
@@ -186,12 +191,12 @@ static void ZMove_f( void )
 			ok = endX != arg && !*endX && endY != arg2 && !*endY && x == x && y == y;
 		}
 		if( ok )
-			ZMove_Set( m, x, y );
+			ZMove_Set( m, x, max( y, 0.0f ));
 	}
 
 	if( !ok )
-		gEngfuncs.Con_Printf( "zhud_move <lv|kill|coin|score|hp|ammo|skill> <left|right|up|down> [0.02]\n"
-			"zhud_move <lv|kill|coin|score|hp|ammo|skill> <x 0-1> <y 0-1>\nzhud_move <lv|kill|coin|score|hp|ammo|skill> alpha <0-1>\nzhud_move <lv|kill|coin|score|hp|ammo|skill> reset\nzhud_move reset\n" );
+		gEngfuncs.Con_Printf( "zhud_move <lv|kill|coin|score|hp|ammo|money|skill> <left|right|up|down> [0.02]\n"
+			"zhud_move <lv|kill|coin|score|hp|ammo|money|skill> <x 0-1> <y 0-1>\nzhud_move <lv|kill|coin|score|hp|ammo|money|skill> alpha <0-1>\nzhud_move <lv|kill|coin|score|hp|ammo|money|skill> reset\nzhud_move reset\n" );
 	for( int i = 0; i < count; i++ )
 		gEngfuncs.Con_Printf( "  %-5s %.3f %.3f  alpha %.2f   %s\n", s_move[i].name, gEngfuncs.pfnGetCvarFloat( s_move[i].cvarX ),
 			gEngfuncs.pfnGetCvarFloat( s_move[i].cvarY ), gEngfuncs.pfnGetCvarFloat( s_move[i].cvarAlpha ), s_move[i].text );

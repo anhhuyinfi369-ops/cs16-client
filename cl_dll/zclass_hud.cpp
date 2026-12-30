@@ -28,6 +28,7 @@ Console:
   hud_zclass_x 0.5     middle of the small buttons, fraction of the screen width
   hud_zclass_y 0.725   top of the small buttons, fraction of the screen height
   hud_zclass_scale 1   size of the small buttons
+  hud_zclass_time 5    the CLASS button goes away after these seconds without a tap, 0 = it stays
   hud_zclass_button 1  0: no small buttons, only the command
 
 This program is free software; you can redistribute it and/or modify it
@@ -74,7 +75,7 @@ struct zrect_t { int x, y, w, h; };
 
 enum { HIT_NONE = 0, HIT_CHIP, HIT_WEAPONS, HIT_CLOSE, HIT_SELECT, HIT_PAGE, HIT_PREVIEW, HIT_PANEL, HIT_CARD, HIT_SKILL = 100, HIT_CHOICE = 110 };
 
-static cvar_t *s_pOn, *s_pX, *s_pY, *s_pScale, *s_pButton;
+static cvar_t *s_pOn, *s_pX, *s_pY, *s_pScale, *s_pButton, *s_pTime;
 
 static zclass_t s_class[ZC_MAX];
 static int   s_iCount;             // 0 = the list did not come yet
@@ -82,7 +83,8 @@ static float s_flAsked;            // time of the last zp_class_list
 
 static bool  s_bState;             // the plugin sends the key "zcl"
 static int   s_iNext, s_iNow, s_iWeapons, s_iChosen;
-static float s_flBecame = -100.0f; // became a zombie: the button blinks for a moment
+static float s_flBecame = -100.0f; // became a zombie (or respawned as one): the button blinks and its time starts
+static bool  s_bDead;
 
 static bool  s_bOpen, s_bClientOnly;
 static int   s_iShown, s_iPage;    // class in the preview, page of the list
@@ -272,6 +274,7 @@ void ZClassHud_Init( void )
 	s_pY      = CVAR_CREATE( "hud_zclass_y", "0.725", FCVAR_ARCHIVE );
 	s_pScale  = CVAR_CREATE( "hud_zclass_scale", "1", FCVAR_ARCHIVE );
 	s_pButton = CVAR_CREATE( "hud_zclass_button", "1", FCVAR_ARCHIVE );
+	s_pTime   = CVAR_CREATE( "hud_zclass_time", "5", FCVAR_ARCHIVE );
 	gEngfuncs.pfnAddCommand( "zp_class_panel", ZClass_Panel_f );
 	gEngfuncs.pfnHookUserMsg( "ZClass", ZClass_Msg );
 }
@@ -426,8 +429,11 @@ static bool ZClass_ReadState( float flTime )
 	if( !data || !data[0] || sscanf( data, "%d %d %d %d", &next, &now, &weapons, &chosen ) < 3 )
 		return s_bState = false;
 
-	if( s_bState && now >= 0 && s_iNow < 0 )
+	// a new life as a zombie; the class number stays the same when a zombie dies and respawns
+	const bool dead = g_iUser1 || gHUD.m_Health.m_iHealth <= 0;
+	if( now >= 0 && !dead && ( !s_bState || s_iNow < 0 || s_bDead || ( chosen == 0 && s_iChosen == 1 )))
 		s_flBecame = flTime;
+	s_bDead = dead;
 	s_bState = true;
 	s_iNext = next;
 	s_iNow = now;
@@ -475,7 +481,9 @@ static void ZClass_DrawChips( float flTime )
 
 	const int team = g_PlayerExtraInfo[gHUD.m_Scoreboard.m_iPlayerNum].teamnumber;
 	s_bChips = s_pButton->value != 0.0f && ( team == 1 || team == 2 ) && !gHUD.m_Menu.m_fMenuDisplayed;
-	const bool showClass = s_iNow >= 0 && s_iChosen <= 0; // only for zombies who did not choose yet
+	// only for zombies who did not choose yet, and only for some seconds
+	const float since = flTime - s_flBecame, time = s_pTime->value;
+	const bool showClass = s_iNow >= 0 && s_iChosen <= 0 && ( time <= 0.0f || ( since >= 0.0f && since < time ));
 	const bool showWeapons = s_iWeapons && ZClass_Countdown();
 	if( !showClass && !showWeapons )
 		s_bChips = false;
@@ -498,12 +506,13 @@ static void ZClass_DrawChips( float flTime )
 	s_rWeapons = weapons;
 
 	// blinks after the infection: the class can be changed on the spot
-	const float since = flTime - s_flBecame;
 	const float flash = ( s_iNext < 0 || ZClass_Instant( )) && since >= 0.0f && since < 6.0f ? 0.5f + 0.5f * sin( since * 6.0f ) : 0.0f;
 	const bool named = s_iNext >= 0 && s_iNext < s_iCount && s_class[s_iNext].have;
 
 	if( w1 )
 		ZClass_DrawChip( s_rChip, u, "CLASS", named ? s_class[s_iNext].name : "TAP TO CHOOSE", amber, flash );
+	if( w1 && time > 0.0f ) // the time that is left
+		FillRGBABlend( x, y + h - max( 2, (int)( u * 0.6f )), (int)( w1 * ( 1.0f - since / time )), max( 2, (int)( u * 0.6f )), 255, 176, 48, 255 );
 	if( w2 )
 		ZClass_DrawChip( s_rWeapons, u, "", "WEAPONS", amber, 0.0f );
 }
@@ -618,7 +627,7 @@ static void ZClass_DrawSkillList( int x, int y, int w, int h, float u )
 	const int ty = top + 6 * step + (int)( u * 0.6f );
 	ZC_Text( x, ty, ZSkill_Text( now ), 235, 215, 175, u * 2.7f, w );
 	if( ZSkill_ChangeUsed( ))
-		ZC_Text( x, ty + (int)( u * 3.6f ), "Changed once already: counts after you respawn", 255, 150, 60, u * 2.3f, w );
+		ZC_Text( x, ty + (int)( u * 3.6f ), "No change left in this life: counts after you respawn", 255, 150, 60, u * 2.3f, w );
 	else if( other )
 	{
 		snprintf( text, sizeof( text ), "Dark one: already in box %d", 2 - s_iSkillSlot );

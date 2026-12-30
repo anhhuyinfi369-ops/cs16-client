@@ -31,6 +31,9 @@ Console:
   hud_zvital_scale 1   their size
   hud_zvital_hp_x 0.01, _hp_y 0.985      lower left corner of health + armor
   hud_zvital_ammo_x 0.99, _ammo_y 0.985  lower right corner of the ammo
+  hud_zmoney 1          money under the minimap in the same look, 0 = the old one
+  hud_zmoney_x 0.01, hud_zmoney_y -1  upper left corner, y -1 = right under the minimap
+  hud_zmoney_scale 1, hud_zmoney_alpha 1   (picture: resource/hud/money.png)
   hud_zvital_hp_alpha 1, hud_zvital_ammo_alpha 1
   zhud_move score|hp|ammo ...  moves them (zcoin_hud.cpp)
 
@@ -49,6 +52,7 @@ your option) any later version.
 #include "cl_util.h"
 #include "triangleapi.h"
 #include "zscore_art.h"
+#include "zmoney_art.h"
 
 #if !defined( ZSCORE_ART_VERSION ) || ZSCORE_ART_VERSION != 2
 #error zscore_art.h is an old copy: take the one that came in the same zip as this file
@@ -64,6 +68,9 @@ bool ZMove_Preview( void ); // zcoin_hud.cpp
 
 enum { MODE_ZOMBIE, MODE_TEAM, MODE_SOLO, MODE_ROUNDS };
 
+static cvar_t *s_pMoney, *s_pMoneyX, *s_pMoneyY, *s_pMoneyScale, *s_pMoneyAlpha;
+static int     s_iMoneyTex, s_iMoneyIcon;
+static float   s_flMoneyAspect = 1.0f;
 static cvar_t *s_pVital, *s_pVitalScale, *s_pHpX, *s_pHpY, *s_pHpAlpha, *s_pAmmoX, *s_pAmmoY, *s_pAmmoAlpha;
 // of the server, NULL when it runs on another device
 static cvar_t *s_pFFA, *s_pInfinite, *s_pTeamFrags, *s_pFragLimit, *s_pTimeLimit, *s_pTimeLeft, *s_pKnives, *s_pRandomGuns;
@@ -103,7 +110,7 @@ static void ZVital_Reset( void );
 
 static void ZScore_Forget( void )
 {
-	s_iTex = s_iBuiltIn = 0;
+	s_iTex = s_iBuiltIn = s_iMoneyTex = s_iMoneyIcon = 0;
 	for( int i = 0; i < ZS_FILES; i++ )
 		s_file[i].tex = 0;
 }
@@ -116,6 +123,10 @@ static void ZScore_Reload_f( void )
 		gRenderAPI.GL_FreeTexture( s_iTex );
 	if( s_iBuiltIn && s_iBuiltIn != s_iTex )
 		gRenderAPI.GL_FreeTexture( s_iBuiltIn );
+	if( s_iMoneyTex )
+		gRenderAPI.GL_FreeTexture( s_iMoneyTex );
+	if( s_iMoneyIcon )
+		gRenderAPI.GL_FreeTexture( s_iMoneyIcon );
 	for( int i = 0; i < ZS_FILES; i++ )
 	{
 		if( s_file[i].tex )
@@ -144,6 +155,11 @@ void ZScoreHud_Init( void )
 	s_pAmmoX      = CVAR_CREATE( "hud_zvital_ammo_x", "0.99", FCVAR_ARCHIVE );
 	s_pAmmoY      = CVAR_CREATE( "hud_zvital_ammo_y", "0.985", FCVAR_ARCHIVE );
 	s_pAmmoAlpha  = CVAR_CREATE( "hud_zvital_ammo_alpha", "1", FCVAR_ARCHIVE );
+	s_pMoney      = CVAR_CREATE( "hud_zmoney", "1", FCVAR_ARCHIVE );
+	s_pMoneyX     = CVAR_CREATE( "hud_zmoney_x", "0.01", FCVAR_ARCHIVE );
+	s_pMoneyY     = CVAR_CREATE( "hud_zmoney_y", "-1", FCVAR_ARCHIVE );
+	s_pMoneyScale = CVAR_CREATE( "hud_zmoney_scale", "1", FCVAR_ARCHIVE );
+	s_pMoneyAlpha = CVAR_CREATE( "hud_zmoney_alpha", "1", FCVAR_ARCHIVE );
 }
 
 void ZScoreHud_VidInit( void )
@@ -671,7 +687,7 @@ typedef struct
 	bool  down;
 } zvnum_t;
 
-static zvnum_t s_hp, s_armor, s_clip;
+static zvnum_t s_hp, s_armor, s_clip, s_money;
 static int     s_iMaxHp, s_iArmor;
 static float   s_flHpTop;
 static float   s_flHpRight, s_flHpDown, s_flHpK; // corner of the health + armor, for the skill boxes (zskill_hud.cpp)
@@ -686,9 +702,9 @@ static int     s_iMaxClip;
 
 static void ZVital_Reset( void )
 {
-	s_hp.shown = s_armor.shown = s_clip.shown = -1;
-	s_hp.changed = s_armor.changed = s_clip.changed = -10.0f;
-	s_hp.down = s_armor.down = s_clip.down = false;
+	s_hp.shown = s_armor.shown = s_clip.shown = s_money.shown = -1;
+	s_hp.changed = s_armor.changed = s_clip.changed = s_money.changed = -10.0f;
+	s_hp.down = s_armor.down = s_clip.down = s_money.down = false;
 	s_flHpTop = 99999.0f; // not drawn yet
 	s_iNotice = 0;
 	s_iMaxHp = 100;
@@ -936,4 +952,124 @@ void ZVital_DrawAmmo( const char *weapon, int clip, int ammo )
 	}
 	ZVital_Bar( 0.0f, width - 6.0f, clip >= 0 ? (float)clip / max( s_iMaxClip, 1 ) : 1.0f, low ? s_red : s_white );
 	ZScore_End();
+}
+
+/* ---------------------------------------------------------------- money */
+
+#define ZV_MONEY  16000.0f // full bar
+
+// upper edge, fraction of the screen height; also for zcoin_hud.cpp (zhud_move money)
+float ZMoney_Y( void )
+{
+	if( s_pMoneyY->value >= 0.0f )
+		return min( s_pMoneyY->value, 1.0f );
+	// under the minimap or the old radar and the name of the place there
+	const int size = gHUD.m_Radar.GetWidth(); // as high as wide
+	return (( size > 0 ? size : 128 ) + 12.0f + gHUD.GetCharHeight( )) * gHUD.m_flScale / TrueHeight;
+}
+
+static void ZMoney_Quad( int art, float x, float y, float w, float h )
+{
+	triangleapi_t *tri = gEngfuncs.pTriAPI;
+	const float u0 = s_moneyArt[art].x / ZMONEY_ART_W, u1 = u0 + s_moneyArt[art].w / ZMONEY_ART_W;
+	const float v0 = s_moneyArt[art].y / ZMONEY_ART_H, v1 = v0 + s_moneyArt[art].h / ZMONEY_ART_H;
+
+	x = s_flX + x * s_flK;
+	y = s_flY + y * s_flK;
+	w *= s_flK;
+	h *= s_flK;
+	tri->Begin( TRI_QUADS );
+	tri->TexCoord2f( u0, v0 ); tri->Vertex3f( x, y, 0 );
+	tri->TexCoord2f( u0, v1 ); tri->Vertex3f( x, y + h, 0 );
+	tri->TexCoord2f( u1, v1 ); tri->Vertex3f( x + w, y + h, 0 );
+	tri->TexCoord2f( u1, v0 ); tri->Vertex3f( x + w, y, 0 );
+	tri->End();
+}
+
+// x = left edge, y = base line, k = size of the picture
+static void ZMoney_Art( int art, float x, float y, float k, const zscolor_t &c, float alpha )
+{
+	const float w = s_moneyArt[art].w * k, h = s_moneyArt[art].h * k;
+	x += s_moneyArt[art].ox * k;
+	y += s_moneyArt[art].oy * k;
+	gRenderAPI.GL_Bind( 0, s_iMoneyTex );
+	ZScore_Color( s_black, 0.55f * alpha );
+	ZMoney_Quad( art, x + 3.0f, y + 3.0f, w, h );
+	ZScore_Color( c, alpha );
+	ZMoney_Quad( art, x, y, w, h );
+	gRenderAPI.GL_Bind( 0, s_iTex );
+}
+
+static bool ZMoney_Load( void )
+{
+	if( s_iMoneyTex )
+		return true;
+	s_iMoneyTex = gRenderAPI.GL_LoadTexture( "#zmoney_art.png", s_moneyPng, sizeof( s_moneyPng ), TF_CLAMP );
+	s_iMoneyIcon = gRenderAPI.GL_LoadTexture( "resource/hud/money", NULL, 0, TF_CLAMP );
+	if( s_iMoneyIcon )
+	{
+		const float w = (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_WIDTH, s_iMoneyIcon ), h = (float)gRenderAPI.RenderGetParm( PARM_TEX_SRC_HEIGHT, s_iMoneyIcon );
+		s_flMoneyAspect = w > 0.0f && h > 0.0f ? w / h : 1.0f;
+	}
+	return s_iMoneyTex != 0;
+}
+
+// hud/money.cpp. delta: last change, fade: 1 just now, 0 long ago; red: not enough for the thing he wanted
+bool ZMoney_Draw( int money, int delta, float fade, bool red )
+{
+	static const zscolor_t green = { 120, 226, 96 };
+
+	if( !s_pMoney || !s_pMoney->value || !ZVital_Active() || !ZMoney_Load( ))
+		return false;
+	if( ZVital_Hidden( ))
+		return true;
+
+	char text[16], more[16];
+	const float pop = ZVital_Pop( &s_money, money ), h = 84.0f * ( 1.0f + 0.15f * pop ), k = h / ZS_ART;
+	snprintf( text, sizeof( text ), "%d", money );
+	snprintf( more, sizeof( more ), "%d", abs( delta ));
+
+	const float wide = 114.0f + max( 236.0f, ( s_moneyArt[ZM_DOLLAR].step + 2.0f ) * 84.0f / ZS_ART + ZScore_NumWidth( text, 84.0f )) + 8.0f;
+	s_flAlpha = max( 0.0f, min( s_pMoneyAlpha->value, 1.0f ));
+	if( s_flAlpha <= 0.0f )
+		return true;
+	s_flK = min( TrueWidth * 0.38f, TrueHeight * 0.83f ) / ZS_W * 0.85f * max( 0.3f, min( s_pMoneyScale->value, 3.0f ));
+	s_flX = max( 0.0f, min( TrueWidth * s_pMoneyX->value, TrueWidth - wide * s_flK ));
+	s_flY = max( 0.0f, min( TrueHeight * ZMoney_Y(), TrueHeight - ZV_H * s_flK ));
+
+	const zscolor_t &c = red ? s_red : s_white;
+	ZScore_Begin();
+	ZVital_Back( wide );
+	if( s_iMoneyIcon )
+	{
+		const float ih = min( 88.0f, 104.0f / s_flMoneyAspect ), iw = ih * s_flMoneyAspect;
+		gRenderAPI.GL_Bind( 0, s_iMoneyIcon );
+		ZScore_Color( s_black, 0.55f );
+		ZScore_File( 51.0f - iw * 0.5f, 93.0f - ih * 0.5f, iw, ih );
+		ZScore_Color( c, 1.0f );
+		ZScore_File( 48.0f - iw * 0.5f, 90.0f - ih * 0.5f, iw, ih );
+		gRenderAPI.GL_Bind( 0, s_iTex );
+	}
+	else
+	{
+		const float size = min( 88.0f / s_moneyArt[ZM_ICON].h, 104.0f / s_moneyArt[ZM_ICON].w );
+		ZMoney_Art( ZM_ICON, 48.0f - s_moneyArt[ZM_ICON].w * size * 0.5f, 90.0f - s_moneyArt[ZM_ICON].h * size * 0.5f, size, c, 1.0f );
+	}
+	ZMoney_Art( ZM_WORD, 116.0f, 40.0f, 1.12f, s_light, 1.0f );
+	const float base = ZV_BASE + ( h - 84.0f ) * 0.5f, dollar = ( s_moneyArt[ZM_DOLLAR].step + 2.0f ) * k;
+	ZMoney_Art( ZM_DOLLAR, 114.0f, base, k, c, 1.0f );
+	ZScore_Num( text, 114.0f + dollar, base, h, c );
+	ZVital_Bar( 0.0f, wide - 8.0f, money / ZV_MONEY, c );
+
+	if( delta && fade > 0.0f ) // + 300 or - 2700 beside it, goes away
+	{
+		const float dh = 56.0f, dk = dh / ZS_ART, x = wide + 40.0f, full = s_flAlpha;
+		const int sign = delta > 0 ? ZM_PLUS : ZM_MINUS;
+		s_flAlpha *= min( fade * 2.0f, 1.0f );
+		ZMoney_Art( sign, x, ZV_BASE, dk, delta > 0 ? green : s_red, 1.0f );
+		ZScore_Num( more, x + ( s_moneyArt[sign].step + 3.0f ) * dk, ZV_BASE, dh, delta > 0 ? green : s_red );
+		s_flAlpha = full;
+	}
+	ZScore_End();
+	return true;
 }

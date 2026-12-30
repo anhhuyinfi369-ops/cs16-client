@@ -37,6 +37,7 @@ Console:
   hud_zskill_smoke 0.6 how thick the black smoke is for the zombies, 0-1 (for humans always 1)
   hud_zskill_vm 150    the claws while invisible, 0-255
   hud_zresult 1        YOU WIN / YOU LOSE at the end of a round, 0 = off
+  hud_zresult_scale 1  its size, 0.3 to 2
   hud_zresult_y 0.31   its middle, fraction of the screen height
 
 This program is free software; you can redistribute it and/or modify it
@@ -96,7 +97,7 @@ static const struct { const char *name, *text; } s_skill[ZSKILL_COUNT] =
 	{ "PORTAL",      "Unseen and fast. Press again: out" },
 };
 
-static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pSmoke, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY;
+static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pSmoke, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY, *s_pResultScale;
 
 // state from the plugin
 static struct { int skill; float wait, waitAll, active, activeAll; } s_slot[2];
@@ -317,7 +318,7 @@ bool ZSkill_ChangeUsed( void ) { return s_bState && s_bUsedUp; }
 static void ZSkill_OpenList( int slot )
 {
 	if( ZSkill_ChangeUsed( ))
-		ZSkill_Say( "One change per life: again after you respawn" );
+		ZSkill_Say( "No skill change left in this life: again after you respawn" );
 	else
 		ZClassHud_OpenSkills( slot );
 }
@@ -553,6 +554,7 @@ void ZSkillHud_Init( void )
 	s_pVm      = CVAR_CREATE( "hud_zskill_vm", "150", FCVAR_ARCHIVE );
 	s_pResult  = CVAR_CREATE( "hud_zresult", "1", FCVAR_ARCHIVE );
 	s_pResultY = CVAR_CREATE( "hud_zresult_y", "0.31", FCVAR_ARCHIVE );
+	s_pResultScale = CVAR_CREATE( "hud_zresult_scale", "1", FCVAR_ARCHIVE );
 	if( s_pChoice->string[0] != '1' ) // the first letter tells the plugin that we have this HUD
 		gEngfuncs.Cvar_Set( "cl_zskill", "1" );
 	gEngfuncs.pfnAddCommand( "zskill_use", ZSkill_Use_f );
@@ -1097,7 +1099,7 @@ static void ZResult_Draw( void )
 	const float in = ZK_Clamp( age / 0.28f, 0.0f, 1.0f ), out = ZK_Clamp(( ZK_SHOW - age ) / 0.4f, 0.0f, 1.0f );
 	const float ease = 1.0f - ( 1.0f - in ) * ( 1.0f - in ) * ( 1.0f - in );
 	const float cx = TrueWidth * 0.5f, cy = TrueHeight * ZK_Clamp( s_pResultY->value, 0.1f, 0.9f );
-	const float u = min( TrueHeight * 0.01f, TrueWidth * 0.0055f );
+	const float u = min( TrueHeight * 0.01f, TrueWidth * 0.0055f ) * ZK_Clamp( s_pResultScale->value, 0.3f, 2.0f );
 	const zkcolor_t &c = s_iResult == 1 ? s_amber : s_iResult == 2 ? s_red : s_white;
 	const int big = s_iResult == 1 ? ZK_YOUWIN : s_iResult == 2 ? ZK_YOULOSE : ZK_DRAWN;
 	const bool only = s_iResult == 4; // a spectator
