@@ -56,6 +56,116 @@ char pm_grgszTextureName[MAX_TEXTURES][MAX_TEXTURENAME_LENGHT];
 char pm_grgchTextureType[MAX_TEXTURES];
 
 playermove_t *pmove = nullptr;
+
+// [teampass] ---- walk through team mates + bunny hop ------------------------------------------
+// physinfo "tp" = hex mask of the players to walk through, "bhp" = "<flags> <cap %> <turn deg/s>".
+// The server has the same code (regamedll_patch/patch_teampass.py): keep both the same.
+int PM_ProneLow();
+extern int g_iPronePM;
+
+static unsigned int g_uiPassMask = 0;
+static int g_iHopFlags = 0;			// 1 = hold to jump again, 2 = jumps keep the speed
+static float g_flHopCap = 0.0f, g_flHopTurn = 0.0f;
+
+// start of PM_Move
+static void PM_PassReadKeys()
+{
+	const char *v = pmove->PM_Info_ValueForKey(pmove->physinfo, "tp");
+	g_uiPassMask = (v && v[0]) ? (unsigned int)strtoul(v, nullptr, 16) : 0;
+
+	int flags = 0, cap = 0, turn = 0;
+	v = pmove->PM_Info_ValueForKey(pmove->physinfo, "bhp");
+
+	if (v && v[0])
+		sscanf(v, "%d %d %d", &flags, &cap, &turn);
+
+	g_iHopFlags = flags;
+	g_flHopCap = (cap > 0) ? (cap < 100 ? 1.0f : cap * 0.01f) : 0.0f;
+	g_flHopTurn = (turn > 0) ? (float)turn : 0.0f;
+}
+
+static int PM_PassIgnore(physent_t *pe)
+{
+	return (pe->player >= 1 && pe->player <= 32 && (g_uiPassMask & (1u << (pe->player - 1)))) ? 1 : 0;
+}
+
+static pmtrace_t PM_PassTrace(float *start, float *end, int flags, int ignore)
+{
+	if (!g_uiPassMask || !pmove->PM_PlayerTraceEx)
+		return pmove->PM_PlayerTrace(start, end, flags, ignore);
+
+	return pmove->PM_PlayerTraceEx(start, end, flags, PM_PassIgnore);
+}
+
+static int PM_PassTest(float *pos, pmtrace_t *ptrace)
+{
+	if (!g_uiPassMask || !pmove->PM_TestPlayerPositionEx)
+		return pmove->PM_TestPlayerPosition(pos, ptrace);
+
+	return pmove->PM_TestPlayerPositionEx(pos, ptrace, PM_PassIgnore);
+}
+
+// jump key held = jump again right after landing (not out of the lying pose)
+static bool PM_HopAuto()
+{
+	return (g_iHopFlags & 1) && !g_iPronePM && !PM_ProneLow();
+}
+
+static bool PM_HopKeepSpeed()
+{
+	return (g_iHopFlags & 2) != 0;
+}
+
+// instead of PM_PreventMegaBunnyJumping, which cuts to 96% of the run speed: only down to the cap
+static void PM_HopCap()
+{
+	const float speed = sqrt(float(pmove->velocity[0] * pmove->velocity[0] + pmove->velocity[1] * pmove->velocity[1]));
+	const float top = float(pmove->maxspeed) * g_flHopCap;
+
+	if (top <= 0.0f || speed <= top)
+		return;
+
+	pmove->velocity[0] *= top / speed;
+	pmove->velocity[1] *= top / speed;
+}
+
+// in the air: the flight turns to where the player runs and keeps its speed. Only with the
+// forward key, so the usual strafe jumps (left / right without forward) work as always.
+static void PM_HopTurn()
+{
+	const float fmove = pmove->cmd.forwardmove, smove = pmove->cmd.sidemove;
+
+	if (g_flHopTurn <= 0.0f || fmove <= 0.0f || fabs(smove) > fmove || pmove->dead || pmove->waterlevel >= 2)
+		return;
+
+	const float speed = sqrt(float(pmove->velocity[0] * pmove->velocity[0] + pmove->velocity[1] * pmove->velocity[1]));
+
+	if (speed < 50.0f)
+		return;
+
+	// forward and right are flat and normalized here
+	const float wx = pmove->forward[0] * fmove + pmove->right[0] * smove;
+	const float wy = pmove->forward[1] * fmove + pmove->right[1] * smove;
+	const float now = atan2(float(pmove->velocity[1]), float(pmove->velocity[0]));
+	const float pi = 3.14159265f;
+	float d = atan2(wy, wx) - now;
+
+	while (d > pi) d -= 2.0f * pi;
+	while (d < -pi) d += 2.0f * pi;
+
+	// looking back while flying: no turn around
+	if (fabs(d) > 1.75f)
+		return;
+
+	const float step = g_flHopTurn * (pi / 180.0f) * pmove->frametime;
+
+	if (d > step) d = step;
+	if (d < -step) d = -step;
+
+	pmove->velocity[0] = cos(now + d) * speed;
+	pmove->velocity[1] = sin(now + d) * speed;
+}
+// [teampass] ------------------------------------------------------------------------------------
 int g_onladder = FALSE;
 
 void PM_SwapTextures(int i, int j)
@@ -735,7 +845,7 @@ int PM_FlyMove()
 		}
 
 		// See if we can make it from origin to end point.
-		trace = pmove->PM_PlayerTrace(pmove->origin, end, PM_NORMAL, -1);
+		trace = PM_PassTrace(pmove->origin, end, PM_NORMAL, -1);
 
 		allFraction += trace.fraction;
 
@@ -1004,7 +1114,7 @@ void PM_WalkMove()
 	// first try moving directly to the next spot
 	// VectorCopy(dest, start);
 
-	trace = pmove->PM_PlayerTrace(pmove->origin, dest, PM_NORMAL, -1);
+	trace = PM_PassTrace(pmove->origin, dest, PM_NORMAL, -1);
 
 	// If we made it all the way, then copy trace end
 	// as new player position.
@@ -1049,7 +1159,7 @@ void PM_WalkMove()
 
 	dest[2] += pmove->movevars->stepsize;
 
-	trace = pmove->PM_PlayerTrace(pmove->origin, dest, PM_NORMAL, -1);
+	trace = PM_PassTrace(pmove->origin, dest, PM_NORMAL, -1);
 
 	// If we started okay and made it part of the way at least,
 	// copy the results to the movement start position and then
@@ -1067,7 +1177,7 @@ void PM_WalkMove()
 	VectorCopy(pmove->origin, dest);
 	dest[2] -= pmove->movevars->stepsize;
 
-	trace = pmove->PM_PlayerTrace(pmove->origin, dest, PM_NORMAL, -1);
+	trace = PM_PassTrace(pmove->origin, dest, PM_NORMAL, -1);
 
 	// If we are not on the ground any more then
 	// use the original movement attempt
@@ -1268,7 +1378,7 @@ static float PM_ProneSpeed()
 }
 
 // the eye is lower than when crouching: lying, going down or getting up
-static int PM_ProneLow()
+int PM_ProneLow()
 {
 	return ((pmove->flags & FL_DUCKING) && !pmove->dead && pmove->view_ofs[2] < PM_VEC_DUCK_VIEW - 0.2f) ? 1 : 0;
 }
@@ -1378,7 +1488,7 @@ void PM_Friction()
 		start[2] = pmove->origin[2] + pmove->player_mins[pmove->usehull][2];
 		stop[2] = start[2] - 34;
 
-		trace = pmove->PM_PlayerTrace(start, stop, PM_NORMAL, -1);
+		trace = PM_PassTrace(start, stop, PM_NORMAL, -1);
 
 		if (trace.fraction == 1.0f)
 			friction = pmove->movevars->friction * pmove->movevars->edgefriction;
@@ -1565,7 +1675,7 @@ void PM_WaterMove()
 	VectorCopy(dest, start);
 
 	start[2] += pmove->movevars->stepsize + 1;
-	trace = pmove->PM_PlayerTrace(start, dest, PM_NORMAL, -1);
+	trace = PM_PassTrace(start, dest, PM_NORMAL, -1);
 
 	// FIXME: check steep slope?
 	if (!trace.startsolid && !trace.allsolid)
@@ -1620,6 +1730,7 @@ void PM_AirMove()
 	}
 
 	PM_AirAccelerate(wishdir, wishspeed, pmove->movevars->airaccelerate);
+	PM_HopTurn(); // [teampass]
 
 	// Add in any base velocity to the current velocity.
 	VectorAdd(pmove->velocity, pmove->basevelocity, pmove->velocity);
@@ -1738,7 +1849,7 @@ void PM_CategorizePosition()
 	}
 
 	// Try and move down.
-	tr = pmove->PM_PlayerTrace(pmove->origin, point, PM_NORMAL, -1);
+	tr = PM_PassTrace(pmove->origin, point, PM_NORMAL, -1);
 
 	// If we hit a steep plane, we are not on ground
 	if (tr.plane.normal[2] < 0.7f)
@@ -1809,7 +1920,7 @@ qboolean PM_CheckStuck()
 	static float rgStuckCheckTime[MAX_CLIENTS][2];
 
 	// If position is okay, exit
-	hitent = pmove->PM_TestPlayerPosition(pmove->origin, &traceresult);
+	hitent = PM_PassTest(pmove->origin, &traceresult);
 	if (hitent == -1)
 	{
 		PM_ResetStuckOffsets(pmove->player_index, pmove->server);
@@ -1831,7 +1942,7 @@ qboolean PM_CheckStuck()
 				i = PM_GetRandomStuckOffsets(pmove->player_index, pmove->server, offset);
 
 				VectorAdd(base, offset, test);
-				if (pmove->PM_TestPlayerPosition(test, &traceresult) == -1)
+				if (PM_PassTest(test, &traceresult) == -1)
 				{
 					PM_ResetStuckOffsets(pmove->player_index, pmove->server);
 					VectorCopy(test, pmove->origin);
@@ -1865,7 +1976,7 @@ qboolean PM_CheckStuck()
 	i = PM_GetRandomStuckOffsets(pmove->player_index, pmove->server, offset);
 
 	VectorAdd(base, offset, test);
-	if ((hitent = pmove->PM_TestPlayerPosition(test, nullptr)) == -1)
+	if ((hitent = PM_PassTest(test, nullptr)) == -1)
 	{
 		PM_ResetStuckOffsets(pmove->player_index, pmove->server);
 
@@ -1899,7 +2010,7 @@ qboolean PM_CheckStuck()
 					test[1] += y;
 					test[2] += z;
 
-					if (pmove->PM_TestPlayerPosition(test, nullptr) == -1)
+					if (PM_PassTest(test, nullptr) == -1)
 					{
 						VectorCopy(test, pmove->origin);
 						return FALSE;
@@ -2070,7 +2181,7 @@ void PM_FixPlayerCrouchStuck(int direction)
 	int i;
 	vec3_t test;
 
-	hitent = pmove->PM_TestPlayerPosition (pmove->origin, nullptr);
+	hitent = PM_PassTest(pmove->origin, nullptr);
 
 	if (hitent == -1)
 	{
@@ -2082,7 +2193,7 @@ void PM_FixPlayerCrouchStuck(int direction)
 	for (i = 0; i < HalfHumanHeight; i++)
 	{
 		pmove->origin[2] += direction;
-		hitent = pmove->PM_TestPlayerPosition(pmove->origin, nullptr);
+		hitent = PM_PassTest(pmove->origin, nullptr);
 
 		if (hitent == -1)
 		{
@@ -2112,13 +2223,13 @@ void PM_UnDuck()
 #endif
 	}
 
-	trace = pmove->PM_PlayerTrace(newOrigin, newOrigin, PM_NORMAL, -1);
+	trace = PM_PassTrace(newOrigin, newOrigin, PM_NORMAL, -1);
 	if (!trace.startsolid)
 	{
 		pmove->usehull = 0;
 
 		// Oh, no, changing hulls stuck us into something, try unsticking downward first.
-		trace = pmove->PM_PlayerTrace(newOrigin, newOrigin, PM_NORMAL, -1);
+		trace = PM_PassTrace(newOrigin, newOrigin, PM_NORMAL, -1);
 
 		if (trace.startsolid)
 		{
@@ -2459,7 +2570,7 @@ pmtrace_t PM_PushEntity(vec_t *push)
 
 	VectorAdd(pmove->origin, push, end);
 
-	trace = pmove->PM_PlayerTrace(pmove->origin, end, PM_NORMAL, -1);
+	trace = PM_PassTrace(pmove->origin, end, PM_NORMAL, -1);
 
 	VectorCopy(trace.endpos, pmove->origin);
 
@@ -2705,7 +2816,7 @@ void PM_Jump()
 	}
 
 	// don't pogo stick
-	if (pmove->oldbuttons & IN_JUMP)
+	if (pmove->oldbuttons & IN_JUMP && !PM_HopAuto() /* [teampass] */)
 	{
 		return;
 	}
@@ -2720,7 +2831,11 @@ void PM_Jump()
 	// In the air now.
 	pmove->onground = -1;
 
-	PM_PreventMegaBunnyJumping();
+	if (PM_HopKeepSpeed()) // [teampass]
+		PM_HopCap();
+
+	if (!PM_HopKeepSpeed()) // [teampass]
+		PM_PreventMegaBunnyJumping();
 
 	float fvel = Length(pmove->velocity);
 	float fvol = 1.0f;
@@ -2763,6 +2878,9 @@ void PM_Jump()
 		pmove->velocity[2] =  sqrt(2.0 * 800.0f * 45.0f);
 	}
 
+	if (PM_HopKeepSpeed()) // [teampass] no tired legs
+		pmove->fuser2 = 0.0f;
+
 	if (pmove->fuser2 > 0.0f)
 	{
 		// NOTE: don't do it in .f (float)
@@ -2770,7 +2888,7 @@ void PM_Jump()
 		pmove->velocity[2] *= flRatio;
 	}
 
-	pmove->fuser2 = 1315.789429;
+	pmove->fuser2 = PM_HopKeepSpeed() /* [teampass] */ ? 0.0f : 1315.789429;
 
 	// Decay it for simulation
 	PM_FixupGravityVelocity();
@@ -2829,7 +2947,7 @@ void PM_CheckWaterJump()
 	savehull = pmove->usehull;
 	pmove->usehull = 2;
 
-	tr = pmove->PM_PlayerTrace(vecStart, vecEnd, PM_NORMAL, -1);
+	tr = PM_PassTrace(vecStart, vecEnd, PM_NORMAL, -1);
 
 	// Facing a near vertical wall?
 	if (tr.fraction < 1.0f && fabs(float(tr.plane.normal[2])) < 0.1f)
@@ -2839,7 +2957,7 @@ void PM_CheckWaterJump()
 		VectorMA(vecStart, 24, flatforward, vecEnd);
 		VectorMA(vec3_origin, -50, tr.plane.normal, pmove->movedir);
 
-		tr = pmove->PM_PlayerTrace(vecStart, vecEnd, PM_NORMAL, -1);
+		tr = PM_PassTrace(vecStart, vecEnd, PM_NORMAL, -1);
 
 		if (tr.fraction == 1.0f)
 		{
@@ -3478,6 +3596,7 @@ void PM_Move(playermove_t *ppmove, int server)
 	assert(pm_shared_initialized);
 #endif
 	pmove = ppmove;
+	PM_PassReadKeys(); // [teampass]
 
 	PM_PlayerMove((server != 0) ? TRUE : FALSE);
 
