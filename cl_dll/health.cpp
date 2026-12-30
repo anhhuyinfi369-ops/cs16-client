@@ -481,6 +481,8 @@ void CHudHealth::UpdateTiles(float flTime, long bitsDamage)
 }
 
 
+int ZAnim_CorpseSequence( int player, const char *modelname, int seq ); // [zanim]
+
 int CHudHealth :: MsgFunc_ClCorpse(const char *pszName, int iSize, void *pbuf)
 {
 	BufferReader reader(pbuf, iSize);
@@ -528,6 +530,10 @@ int CHudHealth :: MsgFunc_ClCorpse(const char *pszName, int iSize, void *pbuf)
 
 		strlcpy( szModel, sPlayerModelFiles[modelidx], sizeof( szModel ) );
 	}
+
+	// [zanim] zombie models: the same death animation by name (GameStudioModelRenderer.cpp)
+	seq = ZAnim_CorpseSequence( playerID, szModel, seq );
+
 	CreateCorpse( origin, angles, szModel, delay, seq, classID );
 	return 0;
 }

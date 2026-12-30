@@ -126,6 +126,7 @@ enum { G_PELVIS = 0, G_SPINE, G_HEAD, G_THIGH, G_CALF, G_UPPERARM, G_FOREARM, G_
 static int BoneGroup(const char *name)
 {
 	if (NameHas(name, "footsteps"))	return -1;
+	if (NameHas(name, "twist"))		return -1;	// helper of a limb, see TwistLimb
 	if (NameHas(name, "pelvis"))	return G_PELVIS;
 	if (NameHas(name, "spine"))		return G_SPINE;
 	if (NameHas(name, "neck"))		return G_HEAD;
@@ -135,6 +136,40 @@ static int BoneGroup(const char *name)
 	if (NameHas(name, "forearm"))	return G_FOREARM;
 	if (NameHas(name, "upperarm"))	return G_UPPERARM;
 	return -1;
+}
+
+// "Bip01 LThighTwist" and the like: some zombies hang these on the trunk or on the bone before,
+// but the skin of the limb is on them, so they must move with the limb. Returns the bone of the
+// limb, or -1
+static int TwistLimb(const char *name, int numbones, char names[][32])
+{
+	if (!NameHas(name, "twist"))
+		return -1;
+
+	const char *limb = NameHas(name, "thigh") ? " thigh" : NameHas(name, "calf") ? " calf" :
+		NameHas(name, "fore") ? " forearm" : (NameHas(name, "uparm") || NameHas(name, "upperarm")) ? " upperarm" : NULL;
+	const char *side = NameHas(name, " l") ? " l" : NameHas(name, " r") ? " r" : NULL;
+
+	if (!limb || !side)
+		return -1;
+
+	char want[24];
+	snprintf(want, sizeof(want), "%s%s", side, limb);
+
+	for (int i = 0; i < numbones; i++)
+		if (NameHas(names[i], want) && !NameHas(names[i], "twist"))
+			return i;
+
+	return -1;
+}
+
+// a part of the human skeleton (not a tail, a spike, cloth ...)
+static bool IsMainBone(const char *name)
+{
+	if (NameHas(name, "bug_") || NameHas(name, "tail"))
+		return false;
+
+	return BoneGroup(name) >= 0 || NameHas(name, "foot") || NameHas(name, "toe") || NameHas(name, "hand") || NameHas(name, "clavicle");
 }
 
 static const float g_Mass[G_COUNT]  = { 6.0f, 9.0f, 4.0f, 7.0f, 4.5f, 2.5f, 2.5f };
@@ -184,6 +219,7 @@ public:
 	void PushAll(const Vector &dir, float speed, float limit);
 	float pushed;	// total speed given by PushAll (a burst or a shotgun must not launch the body)
 
+	bool topple;		// zombies: never stay sitting or kneeling, see Step
 	bool asleep;
 	int quiet;
 	float timer;		// seconds since the last push; the body is frozen after a few seconds
@@ -256,6 +292,14 @@ void CRagdoll::Init(int numbones, const int *parent, char names[][32], float (*b
 		body[b].nbones = 1;
 	}
 
+	for (int i = 0; i < numbones; i++)
+	{
+		const int limb = TwistLimb(names[i], numbones, names);
+
+		if (limb >= 0)
+			boneBody[i] = boneBody[limb];
+	}
+
 	// center, mass and inertia of every body
 	for (int b = 0; b < nbodies; b++)
 	{
@@ -291,9 +335,16 @@ void CRagdoll::Init(int numbones, const int *parent, char names[][32], float (*b
 		rb.qp = rb.q;
 	}
 
-	// points that touch the map
-	for (int i = 0; i < numbones && npoints < POINTS_MAX; i++)
+	// points that touch the map. The limbs, trunk and head come first: a zombie with a tail or
+	// spikes has more bones than there are points, and its legs (last in the list) got none and
+	// sank into the floor
+	for (int n = 0; n < numbones * 2 && npoints < POINTS_MAX; n++)
 	{
+		const int i = n % numbones;
+
+		if (IsMainBone(names[i]) != (n < numbones))
+			continue;
+
 		if (NameHas(names[i], "finger") || NameHas(names[i], "nub") || NameHas(names[i], "footsteps") ||
 			boneBody[i] >= nbodies)
 			continue;
@@ -520,6 +571,45 @@ void CRagdoll::Step(float h, float gravity, float fric)
 	static Contact contacts[POINTS_MAX * 2];
 	int ncontacts = 0;
 
+	// The wide bodies of the zombies can stay in balance sitting or kneeling: pull the upper body
+	// to one side until it lies down (not for ever: it may lean on a wall)
+	bool upright = false;
+
+	if (topple && timer < 6.0f)
+	{
+		int pelvis = -1, head = -1;
+
+		for (int b = 0; b < nbodies; b++)
+		{
+			if (pelvis < 0 && body[b].group == G_PELVIS) pelvis = b;
+			if (head < 0 && body[b].group == G_HEAD) head = b;
+		}
+
+		if (pelvis >= 0 && head >= 0)
+		{
+			const Vector d = body[head].x - body[pelvis].x;
+
+			if (d.z > 0.4f * d.Length())
+			{
+				// sideways (seen from the pelvis): forwards and backwards the legs and arms hold it up
+				Vector side = QRot(body[pelvis].q, left);
+
+				side.z = 0.0f;
+				side = side.Length() > 0.3f ? side.Normalize() : left;
+
+				if (DotProduct(side, d) < 0.0f)
+					side = side * -1.0f;
+
+				upright = true;
+
+				if (timer > 0.4f)
+					for (int b = 0; b < nbodies; b++)
+						if (body[b].group == G_HEAD || body[b].group == G_SPINE || body[b].group == G_UPPERARM)
+							body[b].v = body[b].v + side * (1500.0f * h);
+			}
+		}
+	}
+
 	// predict
 	for (int b = 0; b < nbodies; b++)
 	{
@@ -544,6 +634,11 @@ void CRagdoll::Step(float h, float gravity, float fric)
 	{
 		const CPoint &c = pt[i];
 		const RBody &rb = body[c.body];
+
+		// long heavy arms must not hold the trunk up like the legs of a table
+		if (upright && timer > 1.0f && (rb.group == G_FOREARM || rb.group == G_UPPERARM))
+			continue;
+
 		const Vector cur = rb.x + QRot(rb.q, c.loc);
 		const Vector move = cur - c.prev;
 		const float ml = move.Length();
@@ -835,7 +930,7 @@ void CRagdoll::Step(float h, float gravity, float fric)
 	}
 
 	// at rest: the points hardly move any more
-	if (npoints && moved / npoints < 0.1f)
+	if (npoints && moved / npoints < 0.1f && !upright)
 	{
 		if (++quiet > 25)
 			asleep = true;
@@ -872,6 +967,8 @@ struct RagEntry
 	Vector startOrigin;
 	int lastFrame;
 	Vector origin;
+	const studiohdr_t *hdr;	// model whose skeleton the ragdoll was built from
+	int numbones;
 };
 
 static RagEvent g_Events[EVENTS_MAX];
@@ -1122,13 +1219,29 @@ void Ragdoll_Release(cl_entity_t *ent)
 			g_Entries[i].used = false;
 }
 
+// true when "death1" of the model is only a short pose
+static bool NoDeathAnimation(const studiohdr_t *hdr)
+{
+	const mstudioseqdesc_t *seq = (const mstudioseqdesc_t *)((const byte *)hdr + hdr->seqindex);
+
+	for (int i = 0; i < hdr->numseq; i++)
+		if (!strcmp(seq[i].label, "death1"))
+			return seq[i].numframes <= 15; // boomer 13, all other models 29 or more
+
+	return false;
+}
+
 bool Ragdoll_Process(cl_entity_t *ent, bool isPlayer, studiohdr_t *hdr,
 					 float (*bones)[MAXSTUDIOBONES][3][4], float (*light)[MAXSTUDIOBONES][3][4],
 					 double now, int frame)
 {
 	EnsureCvars();
 
-	if (g_pOn->value <= 0.0f || !ent || !hdr)
+	if (!ent || !hdr)
+		return false;
+
+	// The boomer has no death animation (a short pose upside down in the air), so its body always falls with the physics
+	if (g_pOn->value <= 0.0f && !NoDeathAnimation(hdr))
 		return false;
 
 	const int numbones = hdr->numbones;
@@ -1143,7 +1256,12 @@ bool Ragdoll_Process(cl_entity_t *ent, bool isPlayer, studiohdr_t *hdr,
 	{
 		RagEntry &e = g_Entries[i];
 
-		if (e.used && e.ent == ent && e.key == key && (!isPlayer || now - e.lastSeen < 1.0))
+		// the entity got another model (a new round, another character): drop the old ragdoll
+		if (e.used && e.ent == ent && e.key == key && (e.hdr != hdr || e.numbones != numbones))
+			e.used = false;
+
+		if (e.used && e.ent == ent && e.key == key && e.hdr == hdr && e.numbones == numbones &&
+			(!isPlayer || now - e.lastSeen < 1.0))
 		{
 			r = &e;
 			break;
@@ -1163,6 +1281,12 @@ bool Ragdoll_Process(cl_entity_t *ent, bool isPlayer, studiohdr_t *hdr,
 			RagEntry &e = g_Entries[i];
 
 			if (!e.used || !e.isPlayer || now - e.lastSeen > 3.0)
+				continue;
+
+			// only a ragdoll of the same model: bone i of another skeleton is a different bone
+			// (taking over the ragdoll of another player who died nearby, e.g. a female model
+			// with hair bones, tore the head off and scattered its pieces around the body)
+			if (e.hdr != hdr || e.numbones != numbones)
 				continue;
 
 			const float d = (e.origin - Vector(ent->origin)).Length();
@@ -1208,6 +1332,9 @@ bool Ragdoll_Process(cl_entity_t *ent, bool isPlayer, studiohdr_t *hdr,
 		r->startOrigin = ent->origin;
 		r->lastFrame = -1;
 		r->acc = 0.0;
+		r->hdr = hdr;
+		r->numbones = numbones;
+		r->rd.topple = hdr->numseq > 111; // the CS models have 111 sequences, the zombies more
 		r->rd.Init(numbones, parent, names, *bones, Vector(cosf(yaw), sinf(yaw), 0.0f), g_pSpin->value);
 
 		// bullets and explosions that happened a moment ago (the one that killed him)
@@ -1250,6 +1377,9 @@ bool Ragdoll_Process(cl_entity_t *ent, bool isPlayer, studiohdr_t *hdr,
 		if (r->rd.asleep)
 			r->acc = 0.0;
 	}
+
+	if (r->rd.nbones != numbones)
+		return false;
 
 	for (int i = 0; i < numbones; i++)
 	{

@@ -106,6 +106,9 @@ mstudioanim_t *CGameStudioModelRenderer::LookupAnimation(mstudioseqdesc_t *pseqd
 float Emote_KickLegWeight(int player, bool *pCrouch);
 static bool Emote_NameEq(const char *a, const char *b);
 
+// [zanim] the model whose sequence numbers the server uses (defined before _StudioDrawPlayer)
+static studiohdr_t *ZAnim_ServerHeader(cl_entity_t *ent);
+
 // PRONE: the body lies where the player looks (defined in the PRONE block)
 static float Prone_Yaw(int player, float look, float legs);
 
@@ -332,7 +335,13 @@ void CGameStudioModelRenderer::StudioSetupBones(void)
 
 	pbones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
 
-	if (m_pPlayerInfo && (m_pCurrentEntity->curstate.sequence < ANIM_FIRST_DEATH_SEQUENCE || m_pCurrentEntity->curstate.sequence > ANIM_LAST_DEATH_SEQUENCE) && (m_pCurrentEntity->curstate.sequence < ANIM_FIRST_EMOTION_SEQUENCE || m_pCurrentEntity->curstate.sequence > ANIM_LAST_EMOTION_SEQUENCE) && m_pCurrentEntity->curstate.sequence != ANIM_SWIM_1 && m_pCurrentEntity->curstate.sequence != ANIM_SWIM_2)
+	// [zanim] a model with its own order: ask by name, the fixed numbers below are for CS models
+	studiohdr_t *zanimFrom = ZAnim_ServerHeader(m_pCurrentEntity);
+	const bool zanimOther = zanimFrom && zanimFrom != m_pStudioHeader && zanimFrom->numseq != m_pStudioHeader->numseq;
+	const bool deathSeq = zanimOther ? StudioIsDeathSequence(m_pCurrentEntity->curstate.sequence) :
+		(m_pCurrentEntity->curstate.sequence >= ANIM_FIRST_DEATH_SEQUENCE && m_pCurrentEntity->curstate.sequence <= ANIM_LAST_DEATH_SEQUENCE);
+
+	if (m_pPlayerInfo && !deathSeq && (m_pCurrentEntity->curstate.sequence < ANIM_FIRST_EMOTION_SEQUENCE || m_pCurrentEntity->curstate.sequence > ANIM_LAST_EMOTION_SEQUENCE) && m_pCurrentEntity->curstate.sequence != ANIM_SWIM_1 && m_pCurrentEntity->curstate.sequence != ANIM_SWIM_2)
 	{
 		int copy = 1;
 
@@ -896,6 +905,150 @@ bool WeaponHasAttachments(entity_state_t *pplayer)
 	return (modelheader->numattachments != 0);
 }
 
+// ============================================================================================
+// [zanim] SEQUENCE NUMBERS OF THE SERVER -> SEQUENCES OF THE DRAWN MODEL
+// Zombie Plague only changes the "model" key of the player, so the server still picks the
+// animation NUMBER from the CS model it knows (death1 = 101 ...). The zombie models have more
+// sequences in another order: number 101 is a standing shield pose there, so zombies died
+// standing and the ragdoll (which looks for a death sequence) never started.
+// The number is translated through the NAME of the sequence. Models with the same order as
+// the server's model are not changed.
+// ============================================================================================
+static mstudioseqdesc_t *ZAnim_Seq(studiohdr_t *hdr, int seq)
+{
+	if (!hdr || seq < 0 || seq >= hdr->numseq)
+		return NULL;
+
+	return (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex) + seq;
+}
+
+static bool ZAnim_SameName(const char *a, const char *b)
+{
+	for (int i = 0; i < 32; i++)
+	{
+		const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? a[i] + 32 : a[i];
+		const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? b[i] + 32 : b[i];
+
+		if (ca != cb)
+			return false;
+
+		if (!ca)
+			return true;
+	}
+
+	return true;
+}
+
+static int ZAnim_Find(studiohdr_t *hdr, const char *name)
+{
+	for (int i = 0; i < hdr->numseq; i++)
+		if (ZAnim_SameName(ZAnim_Seq(hdr, i)->label, name))
+			return i;
+
+	return -1;
+}
+
+static int ZAnim_Translate(studiohdr_t *from, studiohdr_t *to, int seq)
+{
+	mstudioseqdesc_t *src = ZAnim_Seq(from, seq);
+
+	if (!src || !to || from == to)
+		return seq;
+
+	mstudioseqdesc_t *dst = ZAnim_Seq(to, seq);
+
+	if (dst && ZAnim_SameName(src->label, dst->label))
+		return seq; // same place in both models
+
+	int found = ZAnim_Find(to, src->label);
+
+	// the model does not have it: the nearest one (a zombie only holds its claws)
+	if (found < 0 && !strncmp(src->label, "crouch_", 7))
+		found = ZAnim_Find(to, "crouch_aim_knife");
+
+	if (found < 0 && !strncmp(src->label, "ref_", 4))
+		found = ZAnim_Find(to, "ref_aim_knife");
+
+	return found >= 0 ? found : seq;
+}
+
+static studiohdr_t *ZAnim_Header(model_t *mod)
+{
+	if (!mod || mod->type != mod_studio)
+		return NULL;
+
+	return (studiohdr_t *)IEngineStudio.Mod_Extradata(mod);
+}
+
+// the model whose numbers the server uses for this player (its networked model index)
+static studiohdr_t *ZAnim_ServerHeader(cl_entity_t *ent)
+{
+	model_t *mod = ent ? ent->model : NULL;
+
+	if (mod && !strncmp(mod->name, "models/player/", 14))
+		return ZAnim_Header(mod);
+
+	// not known (any more): all CS player models have the same order
+	const int idx = gEngfuncs.pEventAPI->EV_FindModelIndex("models/player/urban/urban.mdl");
+
+	return idx > 0 ? ZAnim_Header(gEngfuncs.hudGetModelByIndex(idx)) : NULL;
+}
+
+// the body that is left on the ground (ClCorpse message, health.cpp)
+int ZAnim_CorpseSequence(int player, const char *modelname, int seq)
+{
+	const int idx = gEngfuncs.pEventAPI->EV_FindModelIndex(modelname);
+
+	if (idx <= 0)
+		return seq;
+
+	return ZAnim_Translate(ZAnim_ServerHeader(gEngfuncs.GetEntityByIndex(player)),
+		ZAnim_Header(gEngfuncs.hudGetModelByIndex(idx)), seq);
+}
+
+// The translated numbers are only used while the player is drawn. The numbers of the server
+// are put back afterwards, or they would be translated again in the next frame.
+struct ZAnimScope
+{
+	cl_entity_t *ent;
+	entity_state_t *pl;
+	bool on;
+	int seq, gait, prev, plseq, plgait;
+
+	ZAnimScope(cl_entity_t *e, entity_state_t *p, studiohdr_t *hdr) : ent(e), pl(p), on(false)
+	{
+		studiohdr_t *from = ZAnim_ServerHeader(e);
+
+		if (!e || !from || !hdr || from == hdr)
+			return;
+
+		on = true;
+		seq = e->curstate.sequence;
+		gait = e->curstate.gaitsequence;
+		prev = e->latched.prevsequence;
+		plseq = p->sequence;
+		plgait = p->gaitsequence;
+
+		e->curstate.sequence = ZAnim_Translate(from, hdr, seq);
+		e->curstate.gaitsequence = ZAnim_Translate(from, hdr, gait);
+		e->latched.prevsequence = ZAnim_Translate(from, hdr, prev);
+		p->sequence = ZAnim_Translate(from, hdr, plseq);
+		p->gaitsequence = ZAnim_Translate(from, hdr, plgait);
+	}
+
+	~ZAnimScope()
+	{
+		if (!on)
+			return;
+
+		ent->curstate.sequence = seq;
+		ent->curstate.gaitsequence = gait;
+		ent->latched.prevsequence = prev;
+		pl->sequence = plseq;
+		pl->gaitsequence = plgait;
+	}
+};
+
 int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplayer)
 {
 	m_pCurrentEntity = m_pForcedEntity ? m_pForcedEntity : IEngineStudio.GetCurrentEntity();
@@ -957,6 +1110,9 @@ int CGameStudioModelRenderer::_StudioDrawPlayer(int flags, entity_state_t *pplay
 
 	IEngineStudio.StudioSetHeader(m_pStudioHeader);
 	IEngineStudio.SetRenderModel(m_pRenderModel);
+
+	// [zanim] until the end of this function: numbers of the drawn model
+	ZAnimScope zanim(m_pCurrentEntity, pplayer, m_pStudioHeader);
 
 	if (m_pCurrentEntity->curstate.sequence >= m_pStudioHeader->numseq)
 		m_pCurrentEntity->curstate.sequence = 0;
