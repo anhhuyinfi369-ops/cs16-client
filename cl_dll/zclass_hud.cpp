@@ -599,25 +599,27 @@ static void ZClass_DrawSkills( int x, int y, int w, float u )
 static void ZClass_DrawSkillList( int x, int y, int w, int h, float u )
 {
 	const int gap = (int)( u * 1.2f ), bw = ( w - gap ) / 2, top = y + (int)( u * 5.4f );
-	const int step = ( h - (int)( u * 12.6f )) / 5, bh = step - gap;
+	const int step = ( h - (int)( u * 12.6f )) / 6, bh = step - gap;
 	const int now = ZSkill_Get( ZClass_SkillClass(), s_iSkillSlot ), other = ZSkill_Get( ZClass_SkillClass(), 1 - s_iSkillSlot );
 	char text[48];
 
 	snprintf( text, sizeof( text ), "SKILL %d", s_iSkillSlot + 1 );
 	ZC_Text( x, y, text, 255, 176, 48, u * 3.4f, w );
-	for( int i = 0; i <= ZSKILL_COUNT; i++ ) // 8 skills, NONE, OK
+	for( int i = 0; i <= ZSKILL_COUNT; i++ ) // 9 skills, NONE, OK over both columns
 	{
 		const int skill = ( i + 1 ) % ZSKILL_COUNT;
-		const zrect_t q = { x + ( i & 1 ) * ( bw + gap ), top + i / 2 * step, bw, bh };
+		const zrect_t q = { x + ( i & 1 ) * ( bw + gap ), top + i / 2 * step, i == ZSKILL_COUNT ? w : bw, bh };
 		s_rChoice[i] = q;
 		if( i == ZSKILL_COUNT )
 			ZC_SkillButton( q, u, -1, "OK", false, false );
 		else
 			ZC_SkillButton( q, u, skill ? skill : -1, skill ? ZSkill_Name( skill ) : "NONE", skill == now, skill && skill == other );
 	}
-	const int ty = top + 5 * step + (int)( u * 0.6f );
+	const int ty = top + 6 * step + (int)( u * 0.6f );
 	ZC_Text( x, ty, ZSkill_Text( now ), 235, 215, 175, u * 2.7f, w );
-	if( other )
+	if( ZSkill_ChangeUsed( ))
+		ZC_Text( x, ty + (int)( u * 3.6f ), "Changed once already: counts after you respawn", 255, 150, 60, u * 2.3f, w );
+	else if( other )
 	{
 		snprintf( text, sizeof( text ), "Dark one: already in box %d", 2 - s_iSkillSlot );
 		ZC_Text( x, ty + (int)( u * 3.6f ), text, 190, 160, 110, u * 2.3f, w );

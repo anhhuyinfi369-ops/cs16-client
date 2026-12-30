@@ -34,6 +34,7 @@ Console:
   hud_zskill_alpha 1   1 = solid, 0 = no button
   hud_zskill_box 1     size of the boxes
   hud_zskill_fov 25    wider view while sprinting, degrees
+  hud_zskill_smoke 0.6 how thick the black smoke is for the zombies, 0-1 (for humans always 1)
   hud_zskill_vm 150    the claws while invisible, 0-255
   hud_zresult 1        YOU WIN / YOU LOSE at the end of a round, 0 = off
   hud_zresult_y 0.31   its middle, fraction of the screen height
@@ -57,13 +58,13 @@ your option) any later version.
 #include "zskill_hud.h"
 #include "zskill_art.h"
 
-#if !defined( ZSKILL_ART_VERSION ) || ZSKILL_ART_VERSION != 1
+#if !defined( ZSKILL_ART_VERSION ) || ZSKILL_ART_VERSION != 2
 #error zskill_art.h is an old copy: take the one that came in the same zip as this file
 #endif
 
 #define ZK_PI      3.14159265f
 #define ZK_SMOKES  8
-#define ZK_PUFFS   44
+#define ZK_PUFFS   68
 #define ZK_HOLD    0.55f // seconds a finger stays on a box to open the panel
 #define ZK_SHOW    4.5f  // seconds of YOU WIN
 
@@ -88,19 +89,20 @@ static const struct { const char *name, *text; } s_skill[ZSKILL_COUNT] =
 	{ "STEALTH",     "Fade away until nobody sees you" },
 	{ "DOUBLE JUMP", "Jump again in the air. Always on" },
 	{ "SMOKE",       "Black smoke, humans cannot see" },
-	{ "TAIL WHIP",   "A ray knocks the weapon away" },
+	{ "DISARM RAY",  "The ray knocks the weapon away" },
 	{ "SHIELD",      "Blocks 99% of the damage" },
 	{ "HEAL",        "Health comes back quickly" },
 	{ "DRAG",        "A ray pulls a human to you" },
+	{ "PORTAL",      "Unseen and fast. Press again: out" },
 };
 
-static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY;
+static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pSmoke, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY;
 
 // state from the plugin
 static struct { int skill; float wait, waitAll, active, activeAll; } s_slot[2];
 static float s_flState, s_flPicked;   // when it came
 static int   s_iSel, s_iPicked; // s_iPicked: box + 1 that just got a new skill
-static bool  s_bState, s_bIsZombie, s_bSent;
+static bool  s_bState, s_bIsZombie, s_bSent, s_bUsedUp;
 static float s_flUsed = -10.0f, s_flReady[2];
 
 // what the players do: end of the skill, second player of a ray, place
@@ -115,7 +117,7 @@ static int   s_iTex;
 static struct { const char *name; int art, tex; float aspect; } s_file[] =
 {
 	{ "skill_sprint", ZK_I_SPRINT }, { "skill_stealth", ZK_I_STEALTH }, { "skill_jump", ZK_I_JUMP }, { "skill_smoke", ZK_I_SMOKE },
-	{ "skill_whip", ZK_I_WHIP }, { "skill_shield", ZK_I_SHIELD }, { "skill_heal", ZK_I_HEAL }, { "skill_drag", ZK_I_DRAG },
+	{ "skill_whip", ZK_I_WHIP }, { "skill_shield", ZK_I_SHIELD }, { "skill_heal", ZK_I_HEAL }, { "skill_drag", ZK_I_DRAG }, { "skill_portal", ZK_I_PORTAL },
 	{ "result_win", ZK_YOUWIN }, { "result_lose", ZK_YOULOSE }, { "result_draw", ZK_DRAWN }, { "skill_smoke_puff", ZK_PUFF },
 };
 #define ZK_FILES (int)( sizeof( s_file ) / sizeof( s_file[0] ))
@@ -226,6 +228,8 @@ static void ZSkill_Select( int slot )
 // from the class panel: the next press uses the new skill
 void ZSkill_Picked( int slot )
 {
+	if( s_bUsedUp )
+		return;
 	s_iPicked = ( slot & 1 ) + 1;
 	s_flPicked = gEngfuncs.GetClientTime();
 }
@@ -238,7 +242,9 @@ static int ZSkill_Msg( const char *pszName, int iSize, void *pbuf )
 
 	if( op == 0 )
 	{
-		s_bIsZombie = ( reader.ReadByte() & 16 ) != 0; // the rest only repeats our own choice
+		const int bits = reader.ReadByte(); // the low ones only repeat our own choice
+		s_bIsZombie = ( bits & 16 ) != 0;
+		s_bUsedUp = ( bits & 32 ) != 0;
 		for( int i = 0; i < 2; i++ )
 		{
 			const int skill = reader.ReadByte();
@@ -301,6 +307,16 @@ static void ZSkill_Say( const char *text )
 	gEngfuncs.pfnCenterPrint( text );
 }
 
+bool ZSkill_ChangeUsed( void ) { return s_bState && s_bUsedUp; }
+
+static void ZSkill_OpenList( int slot )
+{
+	if( ZSkill_ChangeUsed( ))
+		ZSkill_Say( "One change per life: again after you respawn" );
+	else
+		ZClassHud_OpenSkills( slot );
+}
+
 // a press never does nothing: when the skill does not start, a text tells why (here or in the plugin)
 static void ZSkill_Use_f( void )
 {
@@ -319,7 +335,8 @@ static void ZSkill_Use_f( void )
 		return;
 	}
 	const float wait = ZSkill_Left( s_slot[s_iSel].wait );
-	if( wait > 0.3f )
+	const bool out = s_slot[s_iSel].skill == ZSKILL_PORTAL && ZSkill_Left( s_slot[s_iSel].active ) > 0.0f; // the second press
+	if( wait > 0.3f && !out )
 	{
 		snprintf( text, sizeof( text ), "%s: ready in %d s", s_skill[s_slot[s_iSel].skill].name, (int)ceilf( wait ));
 		ZSkill_Say( text );
@@ -331,7 +348,7 @@ static void ZSkill_Use_f( void )
 static void ZSkill_1_f( void ) { ZSkill_Select( 0 ); }
 static void ZSkill_2_f( void ) { ZSkill_Select( 1 ); }
 static void ZSkill_Next_f( void ) { ZSkill_Select( 1 - s_iSel ); }
-static void ZSkill_Menu_f( void ) { ZClassHud_OpenSkills( gEngfuncs.Cmd_Argc() > 1 ? atoi( gEngfuncs.Cmd_Argv( 1 )) - 1 : s_iSel ); }
+static void ZSkill_Menu_f( void ) { ZSkill_OpenList( gEngfuncs.Cmd_Argc() > 1 ? atoi( gEngfuncs.Cmd_Argv( 1 )) - 1 : s_iSel ); }
 
 static void ZSkill_Reload_f( void )
 {
@@ -382,7 +399,7 @@ static void ZSkillBtn_VidInit( void )
 // picture of a button, or a word when the file is not there
 static const char *ZSkillBtn_Picture( int pic )
 {
-	static const char *const file[ZSKILL_COUNT + 1] = { "", "_sprint", "_stealth", "_jump", "_smoke", "_whip", "_shield", "_heal", "_drag", "_next" };
+	static const char *const file[ZSKILL_COUNT + 1] = { "", "_sprint", "_stealth", "_jump", "_smoke", "_whip", "_shield", "_heal", "_drag", "_portal", "_next" };
 	static char name[64];
 	if( pic < 0 || pic > ZSKILL_COUNT )
 		pic = 0;
@@ -520,6 +537,7 @@ void ZSkillHud_Init( void )
 {
 	s_pChoice  = CVAR_CREATE( "cl_zskill", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	s_pOn      = CVAR_CREATE( "hud_zskill", "1", FCVAR_ARCHIVE );
+	s_pSmoke   = CVAR_CREATE( "hud_zskill_smoke", "0.6", FCVAR_ARCHIVE );
 	s_pButton  = CVAR_CREATE( "hud_zskill_button", "0", FCVAR_ARCHIVE );
 	s_pX       = CVAR_CREATE( "hud_zskill_x", "0.745", FCVAR_ARCHIVE );
 	s_pY       = CVAR_CREATE( "hud_zskill_y", "0.545", FCVAR_ARCHIVE );
@@ -617,7 +635,7 @@ void ZSkillHud_VidInit( void )
 	for( int i = 0; i <= MAX_PLAYERS; i++ )
 		for( int k = 0; k < ZSKILL_COUNT; k++ )
 			s_fx[i][k].start = s_fx[i][k].end = -100.0f;
-	s_bState = s_bBoxes = s_bUse = s_bSide = s_bIsZombie = s_bSent = false;
+	s_bState = s_bBoxes = s_bUse = s_bSide = s_bIsZombie = s_bSent = s_bUsedUp = false;
 	ZSkillBtn_VidInit();
 	s_iSel = s_iPicked = 0;
 	s_flRun = s_flStealth = s_flLast = s_flState = 0.0f;
@@ -969,7 +987,7 @@ bool ZSkill_Touch( int type, int id, float x, float y )
 		if( !ZSkill_Usable( i ) || i == s_iSel ) // empty, or chosen already: change it
 		{
 			s_iHeld[id] = 3;
-			ZClassHud_OpenSkills( i );
+			ZSkill_OpenList( i );
 		}
 		else
 			ZSkill_Select( i );
@@ -987,7 +1005,7 @@ static void ZSkill_Hold( void )
 			continue;
 		const int slot = s_iHeld[i] - 1;
 		s_iHeld[i] = 3; // the finger stays ours until it goes up
-		ZClassHud_OpenSkills( slot );
+		ZSkill_OpenList( slot );
 		return;
 	}
 }
@@ -1157,6 +1175,8 @@ bool ZSkill_Hidden( int id )
 	if( id < 1 || id > MAX_PLAYERS || ZSkill_LocalZombie( ))
 		return false;
 	if( now > s_fx[id][ZSKILL_STEALTH].start + 0.8f && now < s_fx[id][ZSKILL_STEALTH].end )
+		return true;
+	if( now < s_fx[id][ZSKILL_PORTAL].end )
 		return true;
 
 	const cl_entity_t *ent = NULL;
@@ -1355,16 +1375,19 @@ static void ZSkill_DrawSmoke( float now )
 		if( part <= 0.0f )
 			continue;
 		const float age = now - s_smoke[i].start, R = s_smoke[i].radius, grow = 1.0f - expf( -age * 4.0f );
+		// for a zombie thick from outside, but he has to find his way in it
+		const float in = 1.0f - ZK_Clamp((( Vector( v_origin ) - s_smoke[i].pos ).Length() / R - 0.9f ) / 0.7f, 0.0f, 1.0f );
+		const float own = ZK_Clamp( s_pSmoke->value, 0.0f, 1.0f ) * ( 1.0f - 0.75f * in );
 		for( int k = 0; k < ZK_PUFFS; k++ )
 		{
 			const int n = i * 97 + k * 4;
 			// spread evenly over a flat ball that turns slowly
 			const float a = k * 2.399963f + age * ( 0.10f + 0.12f * ZK_Rand( n )), r = sqrtf(( k + 0.5f ) / ZK_PUFFS ) * R * 0.78f * grow;
 			zpuff_t *p = &puff[count++];
-			p->pos = s_smoke[i].pos + Vector( cosf( a ) * r, sinf( a ) * r, -20.0f + ( ZK_Rand( n + 1 ) * 0.62f * R + 6.0f * sinf( age * 0.9f + k )) * grow );
-			p->size = R * ( 0.34f + 0.16f * ZK_Rand( n + 2 )) * ( 0.35f + 0.65f * grow );
+			p->pos = s_smoke[i].pos + Vector( cosf( a ) * r, sinf( a ) * r, -20.0f + ( ZK_Rand( n + 1 ) * 0.70f * R + 6.0f * sinf( age * 0.9f + k )) * grow );
+			p->size = R * ( 0.38f + 0.18f * ZK_Rand( n + 2 )) * ( 0.35f + 0.65f * grow );
 			p->turn = ZK_Rand( n + 3 ) * 6.28f + age * 0.25f * ( k & 1 ? 1.0f : -1.0f );
-			p->alpha = part * ( zombie ? 0.16f : 0.94f );
+			p->alpha = part * ( zombie ? own : 1.0f );
 			p->dist = ( p->pos - Vector( v_origin )).Length();
 		}
 	}
@@ -1489,17 +1512,17 @@ void ZSkillHud_World( void )
 			const float fade = min( 1.0f, left / 0.25f ), out = min( 1.0f, age / 0.08f );
 			b = a + ( b - a ) * out;
 			ZK_Begin( kRenderTransAdd );
-			// a line that trembles: 12 pieces
+			// the ray that disarms is a straight beam, the one that drags trembles: 12 pieces
 			const Vector way = b - a;
 			const float len = way.Length();
 			Vector side = CrossProduct( way, Vector( 0.0f, 0.0f, 1.0f )), last = a;
 			side = side.Length() > 0.01f ? side.Normalize() : Vector( 1.0f, 0.0f, 0.0f );
 			for( int k = 1; k <= 12; k++ )
 			{
-				const float f = k / 12.0f, amp = min( 9.0f, len * 0.03f ) * sinf( f * ZK_PI ) * sinf( now * ( whip ? 60.0f : 18.0f ) + k * 1.7f );
+				const float f = k / 12.0f, amp = whip ? 0.0f : min( 9.0f, len * 0.03f ) * sinf( f * ZK_PI ) * sinf( now * 18.0f + k * 1.7f );
 				const Vector p = a + way * f + side * amp + Vector( 0.0f, 0.0f, amp * 0.6f );
-				ZK_Beam( last, p, whip ? 11.0f : 9.0f, outer, 0.85f * fade );
-				ZK_Beam( last, p, 3.2f, inner, fade );
+				ZK_Beam( last, p, whip ? 15.0f : 9.0f, outer, 0.85f * fade );
+				ZK_Beam( last, p, whip ? 5.0f : 3.2f, inner, fade );
 				last = p;
 			}
 			ZK_Color( outer, 0.9f * fade );
