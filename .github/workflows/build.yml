@@ -1,7 +1,7 @@
 # Builds for Android arm64-v8a (64-bit) and armeabi-v7a (32-bit), with the patches:
 #   libmenu_android_{arm64,armv7l}.so   (menu, mainui_patch)
 #   libclient_android_{arm64,armv7l}.so (client)
-#   libcs_android_{arm64,armv7l}.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, buy guns of both teams, AMXX crash fix)
+#   libcs_android_{arm64,armv7l}.so     (server, ReGameDLL + regamedll_patch: female characters *_w, giant mode, name tags, slide, kick, portal, portal2, game modes, weapon physics + grab, buy guns of both teams, walk through team mates, AMXX crash fix)
 # Each ABI is a separate job and a separate artifact.
 # Start it by hand: Actions tab -> "Build libmenu + libclient + libcs (arm64 + armv7)" -> Run workflow.
 name: Build libmenu + libclient + libcs (arm64 + armv7)
@@ -163,6 +163,14 @@ jobs:
             python3 regamedll_patch/patch_prone.py 3rdparty/ReGameDLL_CS
           else
             echo "No regamedll_patch/patch_prone.py, server without lying down"
+          fi
+
+      - name: Apply ReGameDLL patches (walk through team mates + bunny hop)
+        run: |
+          if [ -f regamedll_patch/patch_teampass.py ]; then
+            python3 regamedll_patch/patch_teampass.py 3rdparty/ReGameDLL_CS
+          else
+            echo "No regamedll_patch/patch_teampass.py, team mates block each other"
           fi
 
       - name: Configure (client + menu + server)
