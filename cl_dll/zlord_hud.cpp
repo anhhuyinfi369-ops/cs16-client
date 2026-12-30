@@ -9,10 +9,11 @@ send the player himself (far away, not in the PVS).
 The mark is above the name tag (nametags.cpp) and the health bar (zhpbar_hud.cpp).
 
 The picture: cstrike/gfx/lord_icon.png (or .tga, .bmp) when there is one, otherwise the one
-in zlord_art.h. Any size, the shape is kept; transparent background.
+in zlord_art.h. With hud_zlord_icon 3 it is cstrike/gfx/lord_icon_3.png, and so on. Any size, the shape is kept; transparent background.
 
 Console:
   cl_zlord 1/0         on, off
+  hud_zlord_icon 0     0 = gfx/lord_icon, 1 and more = gfx/lord_icon_<number>
   zlord_reload         read the picture file again
   hud_zlord_scale 1    size
 
@@ -22,6 +23,7 @@ Free Software Foundation; either version 2 of the License, or (at
 your option) any later version.
 */
 
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 
@@ -48,9 +50,9 @@ typedef struct
 	vec3_t shown; // follows it smoothly
 } zlord_t;
 
-static cvar_t *s_pOn, *s_pScale;
+static cvar_t *s_pOn, *s_pScale, *s_pIcon;
 static zlord_t s_lord[MAX_PLAYERS + 1];
-static int     s_iTex;
+static int     s_iTex, s_iIcon; // texture, the hud_zlord_icon it was loaded for
 static float   s_wide = 1.0f, s_high = 1.0f; // shape of the picture, the longer side is 1
 
 static int ZLord_Msg( const char *pszName, int iSize, void *pbuf )
@@ -75,7 +77,13 @@ static int ZLord_Msg( const char *pszName, int iSize, void *pbuf )
 static void ZLord_LoadPicture( void )
 {
 	// without the extension the engine tries all kinds of pictures; a broken file gives 0
-	s_iTex = gRenderAPI.GL_LoadTexture( ZL_FILE, NULL, 0, TF_CLAMP );
+	char name[64];
+	s_iIcon = (int)s_pIcon->value;
+	if( s_iIcon > 0 )
+		snprintf( name, sizeof( name ), ZL_FILE "_%i", s_iIcon );
+	else
+		snprintf( name, sizeof( name ), ZL_FILE );
+	s_iTex = gRenderAPI.GL_LoadTexture( name, NULL, 0, TF_CLAMP );
 	if( !s_iTex ) // "#": the picture is in the memory
 		s_iTex = gRenderAPI.GL_LoadTexture( "#zlord_art.png", s_lordPng, sizeof( s_lordPng ), TF_CLAMP );
 
@@ -103,6 +111,7 @@ void ZLordHud_Init( void )
 {
 	s_pOn    = CVAR_CREATE( "cl_zlord", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	s_pScale = CVAR_CREATE( "hud_zlord_scale", "1", FCVAR_ARCHIVE );
+	s_pIcon  = CVAR_CREATE( "hud_zlord_icon", "0", FCVAR_ARCHIVE );
 	gEngfuncs.pfnAddCommand( "zlord_reload", ZLord_Reload_f );
 	gEngfuncs.pfnHookUserMsg( "ZLord", ZLord_Msg );
 }
@@ -113,6 +122,8 @@ void ZLordHud_VidInit( void )
 	s_iTex = 0;
 }
 
+bool ZSkill_Hidden( int id ); // [zskill] zskill_hud.cpp
+
 void ZLordHud_Draw( void )
 {
 	const float now = gEngfuncs.GetClientTime();
@@ -121,6 +132,8 @@ void ZLordHud_Draw( void )
 	if( !s_pOn->value || !g_iXash || !local || gHUD.m_iIntermission )
 		return;
 
+	if( s_iTex && s_iIcon != (int)s_pIcon->value )
+		ZLord_Reload_f();
 	if( !s_iTex ) // at the start of the map, not in the middle of a fight
 		ZLord_LoadPicture();
 	if( !s_iTex )
@@ -137,6 +150,9 @@ void ZLordHud_Draw( void )
 			continue;
 		}
 		if( i == local->index || ( g_iUser1 == OBS_IN_EYE && i == g_iUser2 ))
+			continue;
+
+		if( ZSkill_Hidden( i )) // [zskill] invisible or behind black smoke
 			continue;
 
 		// the player himself moves more smoothly than the messages

@@ -67,6 +67,9 @@ void ZHeroHud_VidInit( void ); // zhero_hud.cpp
 void ZScoreHud_Init( void );   // zscore_hud.cpp
 void ZScoreHud_VidInit( void );
 void ZScoreHud_Draw( bool over );
+void ZSkillHud_Init( void );   // zskill_hud.cpp
+void ZSkillHud_VidInit( void );
+void ZSkillHud_DrawUnder( void );
 
 static cvar_t *s_pOn, *s_pScale, *s_pNumbers;
 static zdmg_t  s_num[ZD_MAX];
@@ -130,6 +133,7 @@ void ZDmgHud_Init( void )
 	ZHpBar_Init();
 	ZLordHud_Init();
 	ZScoreHud_Init();
+	ZSkillHud_Init();
 	gEngfuncs.pfnHookUserMsg( "ZDmg", ZDmg_Msg );
 }
 
@@ -145,6 +149,7 @@ void ZDmgHud_VidInit( void )
 	ZLordHud_VidInit();
 	ZHeroHud_VidInit();
 	ZScoreHud_VidInit();
+	ZSkillHud_VidInit();
 }
 
 static bool ZDmg_LoadTexture( void )
@@ -288,6 +293,7 @@ static void ZDmg_DrawMarker( float age, float life, float w, float h )
 // hud_redraw.cpp, under the HUD
 void ZDmgHud_Draw( float flTime )
 {
+	ZSkillHud_DrawUnder(); // smoke before the eyes
 	ZHpBar_Draw(); // under the coins
 	ZLordHud_Draw();
 	ZScoreHud_Draw( false );

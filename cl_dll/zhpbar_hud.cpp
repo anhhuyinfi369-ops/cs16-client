@@ -196,6 +196,8 @@ void ZHpBar_Hit( const vec3_t &origin )
 	}
 }
 
+bool ZSkill_Hidden( int id ); // [zskill] zskill_hud.cpp
+
 // can this player have the bar now?
 static bool ZHpBar_Usable( int i, cl_entity_t *local )
 {
@@ -203,6 +205,8 @@ static bool ZHpBar_Usable( int i, cl_entity_t *local )
 	if( s_bar[i].part <= 0.0f || i == local->index || !ent || !ent->model || !ent->player || g_PlayerExtraInfo[i].dead )
 		return false;
 	if( ent->curstate.messagenum < local->curstate.messagenum || ( ent->curstate.effects & EF_NODRAW ))
+		return false;
+	if( ZSkill_Hidden( i )) // [zskill] invisible or behind black smoke
 		return false;
 	return s_pWall->value || ZHpBar_Visible( ent->origin + Vector( 0.0f, 0.0f, ZHpBar_Height( i ) - 12.0f ));
 }

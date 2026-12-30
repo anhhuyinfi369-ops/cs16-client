@@ -122,6 +122,8 @@ bool CL_IsFreeForAll( void )
 	return s_pFFA && s_pFFA->value != 0.0f;
 }
 
+bool ZSkill_Hidden( int id ); // [zskill] zskill_hud.cpp
+
 void NameTags_Draw( void )
 {
 	NameTags_Cvars();
@@ -166,6 +168,8 @@ void NameTags_Draw( void )
 		if( ent->curstate.messagenum < local->curstate.messagenum )
 			continue;
 		if( ent->curstate.effects & EF_NODRAW )
+			continue;
+		if( ZSkill_Hidden( i )) // [zskill] invisible zombie or behind black smoke
 			continue;
 
 		extra_player_info_t &info = g_PlayerExtraInfo[i];

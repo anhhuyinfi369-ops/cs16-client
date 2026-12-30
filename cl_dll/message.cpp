@@ -254,8 +254,14 @@ void CHudMessage::MessageScanStart( void )
 }
 
 
+int ZVital_MessageY( float x, float y, int pos, int height ); // [zscore] zscore_hud.cpp: keeps the health free
+
+bool ZSkill_HideText( const char *text ); // [zskill] zskill_hud.cpp: no health text of an invisible zombie
 void CHudMessage::MessageDrawScan( client_textmessage_t *pMessage, float time )
 {
+	if( ZSkill_HideText( pMessage->pMessage )) // [zskill]
+		return;
+
 	int i, j, length, width;
 	const char *pText;
 	unsigned char line[512];
@@ -296,7 +302,7 @@ void CHudMessage::MessageDrawScan( client_textmessage_t *pMessage, float time )
 	m_parms.totalHeight = (m_parms.lines * gHUD.GetCharHeight());
 
 
-	m_parms.y = YPosition( pMessage->y, m_parms.totalHeight );
+	m_parms.y = ZVital_MessageY( pMessage->x, pMessage->y, YPosition( pMessage->y, m_parms.totalHeight ), m_parms.totalHeight ); // [zscore]
 	pText = pMessage->pMessage;
 
 	// background box around the whole message

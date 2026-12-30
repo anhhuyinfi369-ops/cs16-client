@@ -181,6 +181,8 @@ char* ConvertCRtoNL( char *str )
 // any string that starts with the character '#' is a message name, and is used to look up the real message in titles.txt
 // the next (optional) one to four strings are parameters for that string (which can also be message names if they begin with '#')
 #define MAX_TEXTMSG_STRING 512
+bool ZResult_Text( const char *msg ); // [zresult] zskill_hud.cpp: YOU WIN / YOU LOSE
+
 int CHudTextMessage::MsgFunc_TextMsg( const char *pszName, int iSize, void *pbuf )
 {
 	BufferReader reader( pszName, pbuf, iSize );
@@ -189,7 +191,10 @@ int CHudTextMessage::MsgFunc_TextMsg( const char *pszName, int iSize, void *pbuf
 	int clientIdx = -1;
 
 	static char szBuf[6][MAX_TEXTMSG_STRING];
-	char *msg_text = LookupString( reader.ReadString(), &msg_dest );
+	char *msg_name = reader.ReadString();
+	if( msg_dest == HUD_PRINTCENTER && ZResult_Text( msg_name ))
+		return 1; // [zresult] shown large
+	char *msg_text = LookupString( msg_name, &msg_dest );
 	msg_text = strncpy( szBuf[0], msg_text, MAX_TEXTMSG_STRING );
 	szBuf[0][MAX_TEXTMSG_STRING - 1] = 0;
 

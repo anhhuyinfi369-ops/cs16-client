@@ -13,6 +13,9 @@ From the plugin:
   message "ZClass"     byte 0: one class: byte number, byte count, long health, short speed,
                                short gravity, short knockback %, string name, info, model
                        byte 1: open the panel (zpmenu, option 3)
+The skills (plugin zp_sub_zombie_skills, zskill_hud.cpp): two boxes on every class, a tap on a box
+shows all the skills. The last line of the list is the Zombie Lord, who has his own two skills.
+
 To the plugin:
   zp_class_list        send all the classes
   zp_class_pick <n>    choose a class, from 0
@@ -49,6 +52,7 @@ your option) any later version.
 #include "keydefs.h"
 #include "studio.h"
 #include "r_studioint.h"
+#include "zskill_hud.h"
 
 extern engine_studio_api_t IEngineStudio;
 
@@ -68,7 +72,7 @@ struct zclass_t
 
 struct zrect_t { int x, y, w, h; };
 
-enum { HIT_NONE = 0, HIT_CHIP, HIT_WEAPONS, HIT_CLOSE, HIT_SELECT, HIT_PAGE, HIT_PREVIEW, HIT_PANEL, HIT_CARD };
+enum { HIT_NONE = 0, HIT_CHIP, HIT_WEAPONS, HIT_CLOSE, HIT_SELECT, HIT_PAGE, HIT_PREVIEW, HIT_PANEL, HIT_CARD, HIT_SKILL = 100, HIT_CHOICE = 110 };
 
 static cvar_t *s_pOn, *s_pX, *s_pY, *s_pScale, *s_pButton;
 
@@ -85,7 +89,9 @@ static int   s_iShown, s_iPage;    // class in the preview, page of the list
 static float s_flOpened, s_flPicked;
 
 // layout of the last frame, for the fingers
-static zrect_t s_rChip, s_rWeapons, s_rPanel, s_rClose, s_rSelect, s_rPage, s_rPreview, s_rCard[ZC_PAGE];
+static zrect_t s_rChip, s_rWeapons, s_rPanel, s_rClose, s_rSelect, s_rPage, s_rPreview, s_rCard[ZC_PAGE], s_rSkill[2], s_rChoice[ZSKILL_COUNT + 1];
+static int   s_iSkillSlot = -1;        // the list of the skills is open for this box
+static bool  s_bSkillOnly;             // opened from a box next to the health: OK closes the panel
 static bool  s_bChips, s_bPickedInstant;
 static float s_flDrawn = -100.0f;
 
@@ -155,9 +161,28 @@ static bool ZClass_ListComplete( void )
 	return true;
 }
 
+// lines of the list: the classes, then the Zombie Lord (only for his skills)
+static int ZClass_Lines( void )
+{
+	return s_iCount + ( s_iCount && ZSkill_Ready() ? 1 : 0 );
+}
+
+static bool ZClass_IsLord( int i )
+{
+	return s_iCount > 0 && i == s_iCount;
+}
+
+// class in the picture
+static int ZClass_ModelOf( int i )
+{
+	return !ZClass_IsLord( i ) ? i : s_iNow >= 0 && s_iNow < s_iCount ? s_iNow : 0;
+}
+
 static void ZClass_Show( int i )
 {
-	s_iShown = max( 0, min( i, s_iCount - 1 ));
+	s_iShown = max( 0, min( i, ZClass_Lines() - 1 ));
+	s_iSkillSlot = -1;
+	s_bSkillOnly = false;
 	s_iPage = s_iShown / ZC_PAGE;
 	s_iEntClass = -1; // new preview
 }
@@ -165,6 +190,7 @@ static void ZClass_Show( int i )
 static void ZClass_Close( void )
 {
 	s_bOpen = false;
+	s_iSkillSlot = -1;
 	s_bEnt = s_bBoard = false;
 	ZClass_ClientOnly( false );
 }
@@ -186,7 +212,7 @@ static bool ZClass_Instant( void );
 
 static void ZClass_Pick( void )
 {
-	if( !ZClass_ListComplete() || s_flPicked > 0.0f )
+	if( !ZClass_ListComplete() || s_flPicked > 0.0f || ZClass_IsLord( s_iShown ))
 		return;
 	char cmd[32];
 	snprintf( cmd, sizeof( cmd ), "zp_class_pick %d", s_iShown );
@@ -337,16 +363,17 @@ static void ZC_Stat( int x, int y, int w, float u, const char *label, const char
 // the class in 3D: the entity is made here, its place comes in ZClassHud_View
 static void ZClass_UpdateEntity( void )
 {
-	if( s_iEntClass == s_iShown )
+	const int shown = ZClass_ModelOf( s_iShown );
+	if( s_iEntClass == shown )
 		return;
 
-	s_iEntClass = s_iShown;
+	s_iEntClass = shown;
 	s_bEnt = false;
-	if( !s_class[s_iShown].model[0] || !g_iXash )
+	if( !s_class[shown].model[0] || !g_iXash )
 		return;
 
 	char path[128];
-	snprintf( path, sizeof( path ), "models/player/%s/%s.mdl", s_class[s_iShown].model, s_class[s_iShown].model );
+	snprintf( path, sizeof( path ), "models/player/%s/%s.mdl", s_class[shown].model, s_class[shown].model );
 	model_t *mod = gEngfuncs.CL_LoadModel( path, NULL );
 	if( !mod || mod->type != mod_studio )
 		return;
@@ -518,6 +545,77 @@ static void ZC_Window( const zrect_t &p, const zrect_t &hole, float u )
 	FillRGBABlend( p.x, hole.y + hole.h, p.w, bottom - hole.y - hole.h, R, G, B, A );
 }
 
+static bool ZClass_AmLord( void )
+{
+	const char *role = gEngfuncs.PhysInfo_ValueForKey( "zhl" );
+	return role && role[0] == '4';
+}
+
+// class of the skills that are shown, -1 = Zombie Lord
+static int ZClass_SkillClass( void )
+{
+	return ZClass_IsLord( s_iShown ) ? -1 : s_iShown;
+}
+
+static void ZC_SkillButton( const zrect_t &q, float u, int skill, const char *name, bool lit, bool dim )
+{
+	const int size = (int)( q.h * 0.86f );
+	ZC_Fill( q, lit ? 122 : 18, lit ? 80 : 14, lit ? 4 : 6, lit ? 245 : 235 );
+	ZC_Frame( q, max( 1, (int)( u * ( lit ? 0.25f : 0.18f ))), lit ? 255 : 122, lit ? 176 : 84, lit ? 48 : 24, 255 );
+	int x = q.x + (int)( u * 1.6f );
+	if( skill >= 0 )
+	{
+		ZSkill_Icon( skill, q.x + u * 0.6f + size * 0.5f, q.y + q.h * 0.5f, size, 255, lit ? 232 : 200, lit ? 180 : 110, dim ? 0.45f : 1.0f );
+		x = q.x + (int)( u * 1.5f ) + size;
+	}
+	const float th = u * 2.9f;
+	ZC_Text( x, q.y + (int)(( q.h - th ) * 0.5f ), name, dim ? 150 : 255, dim ? 110 : lit ? 226 : 176, dim ? 50 : lit ? 160 : 48, th, q.x + q.w - x - (int)( u * 0.8f ));
+}
+
+// the two boxes of the class
+static void ZClass_DrawSkills( int x, int y, int w, float u )
+{
+	const int gap = (int)( u * 1.4f ), bw = ( w - gap ) / 2, by = y + (int)( u * 4.0f );
+	ZC_Text( x, y, "SKILLS", 235, 180, 90, u * 2.7f );
+	ZC_Text( x + w, y, "tap a box to change", 190, 160, 110, u * 2.4f, w * 2 / 3, 2 );
+	for( int i = 0; i < 2; i++ )
+	{
+		const zrect_t q = { x + i * ( bw + gap ), by, bw, (int)( u * 10.0f ) };
+		const int skill = ZSkill_Get( ZClass_SkillClass(), i );
+		s_rSkill[i] = q;
+		ZC_SkillButton( q, u, skill, skill ? ZSkill_Name( skill ) : "ADD SKILL", false, false );
+	}
+}
+
+// all the skills, for the box s_iSkillSlot
+static void ZClass_DrawSkillList( int x, int y, int w, int h, float u )
+{
+	const int gap = (int)( u * 1.2f ), bw = ( w - gap ) / 2, top = y + (int)( u * 5.4f );
+	const int step = ( h - (int)( u * 12.6f )) / 5, bh = step - gap;
+	const int now = ZSkill_Get( ZClass_SkillClass(), s_iSkillSlot ), other = ZSkill_Get( ZClass_SkillClass(), 1 - s_iSkillSlot );
+	char text[48];
+
+	snprintf( text, sizeof( text ), "SKILL %d", s_iSkillSlot + 1 );
+	ZC_Text( x, y, text, 255, 176, 48, u * 3.4f, w );
+	for( int i = 0; i <= ZSKILL_COUNT; i++ ) // 8 skills, NONE, OK
+	{
+		const int skill = ( i + 1 ) % ZSKILL_COUNT;
+		const zrect_t q = { x + ( i & 1 ) * ( bw + gap ), top + i / 2 * step, bw, bh };
+		s_rChoice[i] = q;
+		if( i == ZSKILL_COUNT )
+			ZC_SkillButton( q, u, -1, "OK", false, false );
+		else
+			ZC_SkillButton( q, u, skill ? skill : -1, skill ? ZSkill_Name( skill ) : "NONE", skill == now, skill && skill == other );
+	}
+	const int ty = top + 5 * step + (int)( u * 0.6f );
+	ZC_Text( x, ty, ZSkill_Text( now ), 235, 215, 175, u * 2.7f, w );
+	if( other )
+	{
+		snprintf( text, sizeof( text ), "Dark one: already in box %d", 2 - s_iSkillSlot );
+		ZC_Text( x, ty + (int)( u * 3.6f ), text, 190, 160, 110, u * 2.3f, w );
+	}
+}
+
 // the same look as the classic team, character and buy menus: black window, amber text,
 // numbered buttons on the left, the picture and the numbers of the class on the right
 static void ZClass_DrawPanel( float flTime )
@@ -542,6 +640,8 @@ static void ZClass_DrawPanel( float flTime )
 
 	memset( &s_rPage, 0, sizeof( s_rPage ));
 	memset( s_rCard, 0, sizeof( s_rCard ));
+	memset( s_rSkill, 0, sizeof( s_rSkill ));
+	memset( s_rChoice, 0, sizeof( s_rChoice ));
 
 	const int listY = panel.y + head;
 	if( !ZClass_ListComplete( ))
@@ -554,7 +654,8 @@ static void ZClass_DrawPanel( float flTime )
 		ZC_Text( frame.x + frame.w / 2, frame.y + (int)( u * 1.8f ), "LOADING...", 255, 176, 48, u * 3.2f, 0, 1 );
 		return;
 	}
-	if( s_iShown >= s_iCount )
+	const int lines = ZClass_Lines();
+	if( s_iShown >= lines )
 		s_iShown = 0;
 
 	if( s_iNext >= 0 && s_iNext < s_iCount )
@@ -565,22 +666,25 @@ static void ZClass_DrawPanel( float flTime )
 	}
 
 	// numbered list, CANCEL always at the bottom
-	const int pages = ( s_iCount + ZC_PAGE - 1 ) / ZC_PAGE;
+	const int pages = ( lines + ZC_PAGE - 1 ) / ZC_PAGE;
 	s_iPage = max( 0, min( s_iPage, pages - 1 ));
-	const int rows = pages > 1 ? ZC_PAGE + 2 : max( s_iCount + 1, 8 );
+	const int rows = pages > 1 ? ZC_PAGE + 2 : max( lines + 1, 8 );
 	const int step = frame.h / rows, bh = min( step - (int)( u * 1.2f ), (int)( u * 7.6f ));
 
 	for( int k = 0; k < ZC_PAGE; k++ )
 	{
 		const int i = s_iPage * ZC_PAGE + k;
-		if( i >= s_iCount )
+		if( i >= lines )
 			break;
 		const zrect_t c = { panel.x + pad, listY + k * step, listW, bh };
 		s_rCard[k] = c;
 
 		char num[8];
 		snprintf( num, sizeof( num ), "%d", k + 1 );
-		ZC_Button( c, u, num, s_class[i].name, i == s_iNow ? "NOW" : i == s_iNext ? "NEXT" : "", i == s_iShown );
+		if( ZClass_IsLord( i ))
+			ZC_Button( c, u, num, "ZOMBIE LORD", ZClass_AmLord() ? "NOW" : "", i == s_iShown );
+		else
+			ZC_Button( c, u, num, s_class[i].name, i == s_iNow ? "NOW" : i == s_iNext ? "NEXT" : "", i == s_iShown );
 	}
 	if( pages > 1 )
 	{
@@ -595,13 +699,36 @@ static void ZClass_DrawPanel( float flTime )
 	ZC_Button( close, u, "0", "CANCEL", "", false );
 
 	// name, picture, numbers of the class
-	const zclass_t &c = s_class[s_iShown];
+	const bool lord = ZClass_IsLord( s_iShown ), skills = ZSkill_Ready();
+	const zclass_t &c = s_class[ZClass_ModelOf( s_iShown )];
 	const int sx = preview.x + preview.w + (int)( u * 3.0f ), sw = frame.x + frame.w - (int)( u * 2.4f ) - sx;
-	ZC_Text( preview.x, frame.y + (int)( u * 1.6f ), c.name, 255, 176, 48, u * 3.6f, preview.w );
+	ZC_Text( preview.x, frame.y + (int)( u * 1.6f ), lord ? "ZOMBIE LORD" : c.name, 255, 176, 48, u * 3.6f, preview.w );
+
+	ZClass_UpdateEntity();
+	if( !s_bEnt )
+		ZC_Text( preview.x + preview.w / 2, preview.y + preview.h / 2, "NO PREVIEW", 190, 160, 110, u * 3.0f, 0, 1 );
 
 	int y = preview.y;
-	ZC_Text( sx, y, c.info, 235, 215, 175, u * 3.0f, sw );
-	y += (int)( u * 7.0f );
+	if( skills && s_iSkillSlot >= 0 )
+	{
+		ZClass_DrawSkillList( sx, y, sw, preview.h, u );
+		memset( &s_rSelect, 0, sizeof( s_rSelect ));
+		return;
+	}
+	if( skills )
+		ZClass_DrawSkills( sx, y + (int)( u * ( lord ? 14.0f : 33.6f )), sw, u );
+	if( lord )
+	{
+		ZC_Text( sx, y, "The strongest zombie of the round", 235, 215, 175, u * 3.0f, sw );
+		ZC_Text( sx, y + (int)( u * 5.0f ), "The game chooses who it is", 190, 160, 110, u * 2.6f, sw );
+		memset( &s_rSelect, 0, sizeof( s_rSelect ));
+		return;
+	}
+	if( !skills ) // the words of the plugin tell the old skill
+	{
+		ZC_Text( sx, y, c.info, 235, 215, 175, u * 3.0f, sw );
+		y += (int)( u * 7.0f );
+	}
 
 	int maxHealth = 1, maxSpeed = 1, maxKnock = 1, minGravity = 10000;
 	for( int i = 0; i < s_iCount; i++ )
@@ -642,10 +769,6 @@ static void ZClass_DrawPanel( float flTime )
 	else
 		snprintf( hint, sizeof( hint ), "or tap number %d again", s_iShown % ZC_PAGE + 1 );
 	ZC_Text( select.x + (int)( u * 1.8f ), select.y + (int)( u * 6.4f ), hint, 225, 180, 95, u * 2.5f, sw - (int)( u * 3.6f ));
-
-	ZClass_UpdateEntity();
-	if( !s_bEnt )
-		ZC_Text( preview.x + preview.w / 2, preview.y + preview.h / 2, "NO PREVIEW", 190, 160, 110, u * 3.0f, 0, 1 );
 }
 
 // hud_redraw.cpp, after the HUD
@@ -701,6 +824,12 @@ static int ZClass_Hit( float x, float y )
 		return HIT_SELECT;
 	if( ZC_In( s_rPage, x, y ))
 		return HIT_PAGE;
+	for( int i = 0; i < 2; i++ )
+		if( ZC_In( s_rSkill[i], x, y ))
+			return HIT_SKILL + i;
+	for( int i = 0; i <= ZSKILL_COUNT; i++ )
+		if( ZC_In( s_rChoice[i], x, y ))
+			return HIT_CHOICE + i;
 	for( int i = 0; i < ZC_PAGE; i++ )
 		if( ZC_In( s_rCard[i], x, y ))
 			return HIT_CARD + i;
@@ -711,7 +840,7 @@ static int ZClass_Hit( float x, float y )
 
 static void ZClass_NextPage( void )
 {
-	const int pages = ( s_iCount + ZC_PAGE - 1 ) / ZC_PAGE;
+	const int pages = ( ZClass_Lines() + ZC_PAGE - 1 ) / ZC_PAGE;
 	if( pages > 1 )
 		s_iPage = ( s_iPage + 1 ) % pages;
 }
@@ -719,16 +848,61 @@ static void ZClass_NextPage( void )
 static void ZClass_Card( int k )
 {
 	const int i = s_iPage * ZC_PAGE + k;
-	if( !ZClass_ListComplete() || i >= s_iCount || s_flPicked > 0.0f )
+	if( !ZClass_ListComplete() || i >= ZClass_Lines() || s_flPicked > 0.0f )
 		return;
-	if( i == s_iShown )
+	if( i == s_iShown && s_iSkillSlot >= 0 )
+		s_iSkillSlot = -1; // back to the class
+	else if( i == s_iShown )
 		ZClass_Pick(); // a second tap on the same card
 	else
 		ZClass_Show( i );
 }
 
+static void ZClass_SkillDone( void )
+{
+	s_iSkillSlot = -1;
+	if( s_bSkillOnly )
+		ZClass_Close();
+}
+
+// a line of the list of the skills
+static void ZClass_Choice( int i )
+{
+	if( i == ZSKILL_COUNT )
+		ZClass_SkillDone();
+	else if( s_iSkillSlot >= 0 )
+		ZSkill_Set( ZClass_SkillClass(), s_iSkillSlot, ( i + 1 ) % ZSKILL_COUNT );
+	gEngfuncs.pfnPlaySoundByName( "common/wpn_moveselect.wav", 0.7f );
+}
+
+// from zskill_hud.cpp: change the skill of a box
+void ZClassHud_OpenSkills( int slot )
+{
+	const bool was = s_bOpen;
+	if( !was )
+		ZClass_Open();
+	if( !s_bOpen )
+		return;
+	if( ZClass_AmLord() && ZClass_Lines() > s_iCount )
+		ZClass_Show( s_iCount );
+	else if( s_iNow >= 0 )
+		ZClass_Show( s_iNow );
+	s_iSkillSlot = slot & 1;
+	s_bSkillOnly = !was;
+}
+
 static void ZClass_Tap( int hit )
 {
+	if( hit >= HIT_CHOICE )
+	{
+		ZClass_Choice( hit - HIT_CHOICE );
+		return;
+	}
+	if( hit >= HIT_SKILL )
+	{
+		s_iSkillSlot = hit - HIT_SKILL;
+		return;
+	}
 	switch( hit )
 	{
 	case HIT_CHIP:    ZClass_Open(); break;
@@ -766,6 +940,13 @@ bool ZClassHud_Touch( int type, int id, float x, float y, float dx, float dy )
 
 	const float px = x * ScreenWidth, py = y * s_flTouchScale * ScreenHeight;
 
+	if(( type != 0 || !s_bOpen ) && ZSkill_Touch( type, id, px, py )) // boxes and button of the skills
+	{
+		f.down = type != 1;
+		f.ours = false;
+		return true;
+	}
+
 	if( type == 0 )
 	{
 		f.down = true;
@@ -800,16 +981,20 @@ bool ZClassHud_Key( int key, int down )
 	if( !s_bOpen || !down )
 		return false;
 
-	if( key == K_ESCAPE || key == '0' )
+	if( s_iSkillSlot >= 0 && ( key == K_ESCAPE || key == '0' || key == K_ENTER ))
+		ZClass_SkillDone();
+	else if( s_iSkillSlot >= 0 && key >= '1' && key <= '9' )
+		ZClass_Choice( key - '1' );
+	else if( key == K_ESCAPE || key == '0' )
 		ZClass_Close();
 	else if( key >= '1' && key <= '9' )
 		ZClass_Card( key - '1' );
 	else if( key == K_ENTER )
 		ZClass_Pick();
 	else if(( key == K_LEFTARROW || key == K_UPARROW ) && s_iCount )
-		ZClass_Show(( s_iShown + s_iCount - 1 ) % s_iCount );
+		ZClass_Show(( s_iShown + ZClass_Lines() - 1 ) % ZClass_Lines( ));
 	else if(( key == K_RIGHTARROW || key == K_DOWNARROW ) && s_iCount )
-		ZClass_Show(( s_iShown + 1 ) % s_iCount );
+		ZClass_Show(( s_iShown + 1 ) % ZClass_Lines( ));
 	else
 		return false;
 	return true;
@@ -870,6 +1055,7 @@ void ZClassHud_View( struct ref_params_s *pp )
 // from HUD_DrawTransparentTriangles (tri.cpp): dark board behind the model, so it is seen well everywhere
 void ZClassHud_DrawBoard( void )
 {
+	ZSkillHud_World(); // smoke, rays and shields of the zombie skills
 	if( !s_bOpen || !s_bBoard || !g_iXash )
 		return;
 

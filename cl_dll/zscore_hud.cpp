@@ -674,6 +674,9 @@ typedef struct
 static zvnum_t s_hp, s_armor, s_clip;
 static int     s_iMaxHp, s_iArmor;
 static float   s_flHpTop;
+static float   s_flHpRight, s_flHpDown, s_flHpK; // corner of the health + armor, for the skill boxes (zskill_hud.cpp)
+static float   s_flHpSeen = -10.0f;
+static int     s_iNotice; // height of the text of Zombie Plague
 static char    s_cRole;
 static char    s_szGun[32];
 static int     s_iMaxClip;
@@ -687,6 +690,7 @@ static void ZVital_Reset( void )
 	s_hp.changed = s_armor.changed = s_clip.changed = -10.0f;
 	s_hp.down = s_armor.down = s_clip.down = false;
 	s_flHpTop = 99999.0f; // not drawn yet
+	s_iNotice = 0;
 	s_iMaxHp = 100;
 	s_iMaxClip = 0;
 	s_cRole = 0;
@@ -705,7 +709,35 @@ int ZVital_StatusY( int y, int textHeight )
 {
 	if( !ZVital_Active() || g_iUser1 || s_pHpX->value > 0.3f || s_pHpY->value < 0.8f || s_pHpAlpha->value <= 0.0f )
 		return y;
-	return min( y, (int)( s_flHpTop / gHUD.m_flScale ) - textHeight );
+	return min( y, (int)( s_flHpTop / gHUD.m_flScale ) - textHeight - ( ZScore_Mode() == MODE_ZOMBIE ? s_iNotice : 0 ));
+}
+
+// for zskill_hud.cpp: lower right corner of the health + armor in pixels, and their size. false = not drawn
+bool ZVital_Corner( float *x, float *y, float *k )
+{
+	if( fabs( gEngfuncs.GetAbsoluteTime() - s_flHpSeen ) > 0.5 )
+		return false;
+	*x = s_flHpRight;
+	*y = s_flHpDown;
+	*k = s_flHpK;
+	return true;
+}
+
+bool ZScoreHud_ZombieMode( void )
+{
+	return ZScore_Mode() == MODE_ZOMBIE;
+}
+
+// for message.cpp: Zombie Plague writes health, class and ammo packs to 0.02 0.9, on the health. It goes above it
+int ZVital_MessageY( float x, float y, int pos, int height )
+{
+	if( fabs( x - 0.02f ) > 0.004f || fabs( y - 0.9f ) > 0.004f || ZScore_Mode() != MODE_ZOMBIE )
+		return pos;
+	s_iNotice = 0;
+	const int top = ZVital_StatusY( pos, height + 6 );
+	if( top != pos )
+		s_iNotice = height + 12; // the chat stays above the text
+	return top;
 }
 
 static float ZVital_Pop( zvnum_t *n, int value )
@@ -826,10 +858,11 @@ void ZVital_DrawHealth( void )
 	const int armor = max( 0, min( s_iArmor, 9999 ));
 	const float w0 = ZVital_PartWidth( hp ), w1 = ZVital_PartWidth( armor ), width = w0 + 64.0f + w1;
 	ZVital_Place( s_pHpX, s_pHpY, s_pHpAlpha, width, false );
-	// Zombie Plague writes class + ammo packs from 0.02 0.9 (two lines): stay above them
-	if( ZScore_Mode() == MODE_ZOMBIE && s_pHpX->value < 0.3f )
-		s_flY = min( s_flY, TrueHeight * 0.893f - ZV_H * s_flK );
 	s_flHpTop = s_flY;
+	s_flHpRight = s_flX + width * s_flK;
+	s_flHpDown = s_flY + ZV_H * s_flK;
+	s_flHpK = s_flK;
+	s_flHpSeen = (float)gEngfuncs.GetAbsoluteTime();
 	if( s_flAlpha <= 0.0f )
 		return;
 

@@ -29,6 +29,8 @@ void CL_ResetButtonBits( int bits );
 extern float v_idlescale;
 extern void HUD_SetCmdBits( int bits );
 
+float ZSkill_Fov( float fov ); // [zskill] zskill_hud.cpp
+
 int CHud::UpdateClientData(client_data_t *cdata, float time)
 {
 	m_vecOrigin = cdata->origin;
@@ -39,7 +41,7 @@ int CHud::UpdateClientData(client_data_t *cdata, float time)
 
 	Think();
 
-	cdata->fov = m_iFOV;
+	cdata->fov = ZSkill_Fov( m_iFOV ); // [zskill] wider while a zombie sprints
 	// [ironsight] phong to + cham chuot + an tam khi ngam
 	float adsSens = IronSight_UpdateClientData( cdata );
 	if( adsSens != 1.0f )
