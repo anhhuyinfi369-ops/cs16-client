@@ -19,6 +19,7 @@
 #include "GameStudioModelRenderer.h"
 #include "ragdoll.h"
 #include "hl2flashlight.h"
+#include "tracer.h" // [tracer]
 
 extern int g_iWaterLevel;
 void Portal_DrawScreen(void); // PORTAL (portal_skill.cpp): screen effects of the teleport gate skill
@@ -112,6 +113,7 @@ void DLLEXPORT HUD_DrawTransparentTriangles( void )
 	}
 
 	HL2Flashlight_DrawTransparent();
+	Tracer_Draw(); // [tracer] tracer.cpp
 
 	Studio_DrawBlocks( true ); // [cs16-studio]
 

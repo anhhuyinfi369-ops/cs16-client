@@ -308,6 +308,8 @@ int __MsgFunc_ReceiveW(const char *pszName, int iSize, void *pbuf)
 // This is called every time the DLL is loaded
 void Grab_Init(void); // [grab]
 
+#include "tracer.h" // [tracer]
+
 void ZHeroHud_Init( void ); // [zhero] zhero_hud.cpp
 void ZClassHud_Init( void );    // [zclass] zclass_hud.cpp
 void ZClassHud_VidInit( void ); // [zclass]
@@ -341,6 +343,7 @@ void CHud :: Init( void )
 	// gEngfuncs.pfnHookUserMsg( "ReqState", __MsgFunc_ReqState );
 	gEngfuncs.pfnHookUserMsg( "ForceCam", __MsgFunc_ForceCam );
 	gEngfuncs.pfnHookUserMsg( "Spectator", __MsgFunc_Spectator );
+	Tracer_Init(); // [tracer] cl_tracer: tia dan
 	Grab_Init(); // [grab] +use pick up (grab_object.cpp)
 
 	HOOK_MESSAGE( gHUD, Fog );
@@ -610,6 +613,7 @@ void CHud :: VidInit( void )
 
 	ZClassHud_VidInit(); // [zclass]
 	ZDmgHud_VidInit(); // [zdmg]
+	Tracer_Reset(); // [tracer]
 
 #if 0
 	if( firstinit && gEngfuncs.CheckParm( "-firsttime", NULL ) )
