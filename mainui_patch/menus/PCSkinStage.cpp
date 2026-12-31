@@ -1,0 +1,629 @@
+/*
+PCSkinStage.cpp -- [cs16-gunskin] files and the live picture of the gun skin designer, see PCSkin.h
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+*/
+
+#include <algorithm>
+#include <chrono>
+#include <ctype.h>
+#include <map>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include "PCSkin.h"
+
+static double Now( void ) // seconds
+{
+	return std::chrono::duration<double>( std::chrono::steady_clock::now().time_since_epoch( )).count();
+}
+
+// ---------------------------------------------------------------------------
+// pictures
+// ---------------------------------------------------------------------------
+static std::map<std::string, HIMAGE> s_pics;
+
+HIMAGE Skin_Pic( const char *path )
+{
+	std::map<std::string, HIMAGE>::iterator it = s_pics.find( path );
+	if( it != s_pics.end( )) return it->second;
+	return s_pics[path] = EngFuncs::PIC_Load( path );
+}
+
+void Skin_FreePics( void )
+{
+	for( std::map<std::string, HIMAGE>::iterator it = s_pics.begin(); it != s_pics.end(); ++it )
+		if( it->second ) EngFuncs::PIC_Free( it->first.c_str( ));
+	s_pics.clear();
+}
+
+HIMAGE Skin_Upload( const char *name, const skByte *rgba, int w, int h )
+{
+	std::vector<skByte> tga;
+	Sk_WriteTGA( rgba, w, h, true, false, tga );
+	EngFuncs::PIC_Free( name );
+	return EngFuncs::PIC_Load( name, &tga[0], (int)tga.size( ));
+}
+
+// blue grey, lighter in the lower middle
+void Skin_Background( int x, int y, int w, int h )
+{
+	static const char *name = "#skin_back.tga";
+	HIMAGE &pic = s_pics[name];
+	if( !pic )
+	{
+		std::vector<skByte> px( 64 * 32 * 4 );
+		for( int i = 0; i < 64 * 32; i++ )
+		{
+			const float dx = ( i % 64 - 31.5f ) / 32, dy = ( i / 64 - 20 ) / 20.0f;
+			const float k = std::max( 0.0f, 1 - ( dx * dx * .8f + dy * dy ) * .75f );
+			px[i * 4] = (skByte)( 58 + 36 * k );
+			px[i * 4 + 1] = (skByte)( 62 + 39 * k );
+			px[i * 4 + 2] = (skByte)( 73 + 42 * k );
+			px[i * 4 + 3] = 255;
+		}
+		pic = Skin_Upload( name, &px[0], 64, 32 );
+	}
+	if( !pic ) { UI_FillRect( x, y, w, h, PackRGBA( 70, 74, 86, 255 )); return; }
+	EngFuncs::PIC_Set( pic, 255, 255, 255 );
+	EngFuncs::PIC_Draw( x, y, w, h );
+}
+
+static bool SavePicture( CSkinGun &gun, const char *path, bool card )
+{
+	const int w = card ? 320 : 1280, h = card ? 124 : 408;
+	std::vector<skByte> px, tga;
+	gun.Picture( skView_t(), w, h, 2, true, px );
+	Sk_WriteTGA( &px[0], w, h, true, true, tga );
+	EngFuncs::PIC_Free( path );
+	s_pics.erase( path );
+	return EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+}
+
+void Skin_PicName( const char *key, const char *model, const char *id, bool card, char *out, int size )
+{
+	if( id ) snprintf( out, size, DESIGN_DIR "%s_%s.tga", id, card ? "card" : "pic" );
+	else if( strcmp( model, "0" )) snprintf( out, size, SKINPIC_DIR "%s_%s.tga", model, card ? "card" : "pic" );
+	else snprintf( out, size, SKINPIC_DIR "gun_%s_%s.tga", key, card ? "card" : "pic" );
+}
+
+static bool Listed( const char *dir, const char *file )
+{
+	char mask[96];
+	int n = 0;
+	snprintf( mask, sizeof( mask ), "%s*", dir );
+	char **files = EngFuncs::GetFilesList( mask, &n, false );
+	for( int i = 0; files && i < n; i++ )
+	{
+		const char *s = strrchr( files[i], '/' );
+		if( !stricmp( s ? s + 1 : files[i], file )) return true;
+	}
+	return false;
+}
+
+bool Skin_ModelPics( const char *key, const char *model, bool make )
+{
+	char pic[128], card[128];
+	Skin_PicName( key, model, NULL, false, pic, sizeof( pic ));
+	Skin_PicName( key, model, NULL, true, card, sizeof( card ));
+	if( !make ) return Listed( SKINPIC_DIR, strrchr( card, '/' ) + 1 );
+	CSkinGun gun;
+	if( !Skin_LoadGun( gun, key, model, NULL, true )) return false;
+	return SavePicture( gun, pic, false ) && SavePicture( gun, card, true );
+}
+
+// ---------------------------------------------------------------------------
+// files
+// ---------------------------------------------------------------------------
+static bool ReadPicture( const char *path, skPic_t &out )
+{
+	int size = 0;
+	byte *file = EngFuncs::COM_LoadFile( path, &size );
+	if( !file ) return false;
+	const bool ok = Sk_Decode( file, size, out );
+	EngFuncs::COM_FreeFile( file );
+	return ok;
+}
+
+// a texture "#name" of a model is a picture in models/texture/, see the client library
+static std::string s_modelBase;
+
+static bool FindOutside( const char *name, skPic_t &out )
+{
+	std::string base( name );
+	const size_t dot = base.rfind( '.' );
+	if( dot != std::string::npos ) base.erase( dot );
+	static const char *exts[] = { ".bmp", ".tga", ".png" };
+	for( int shorter = 0; shorter < 2; shorter++ )
+	{
+		if( shorter )
+		{
+			if( base.size() < 8 || base[0] != '#' || !isdigit( (skByte)base[1] )) break;
+			base.erase( 0, 7 );
+		}
+		for( int i = 0; i < 6; i++ )
+		{
+			const std::string path = "models/texture/" + ( i < 3 ? s_modelBase + "/" : std::string( )) + base + exts[i % 3];
+			if( EngFuncs::FileExists( path.c_str( )) && ReadPicture( path.c_str(), out )) return true;
+		}
+	}
+	return false;
+}
+
+struct designFile_t
+{
+	skinInfo_t info;
+	skDesign_t design;
+	bool paintOver; // strokes were saved
+};
+
+static bool ReadDesign( const char *id, designFile_t &d )
+{
+	char path[128];
+	int size = 0;
+	memset( &d.info, 0, sizeof( d.info ));
+	d.design.Reset();
+	d.paintOver = false;
+	Q_strncpy( d.info.id, id, sizeof( d.info.id ));
+	Q_strncpy( d.info.model, "0", sizeof( d.info.model ));
+	snprintf( path, sizeof( path ), DESIGN_DIR "%s.txt", id );
+	byte *file = EngFuncs::COM_LoadFile( path, &size );
+	if( !file ) return false;
+	const std::string text( (const char *)file, size );
+	EngFuncs::COM_FreeFile( file );
+	for( size_t p = 0; p < text.size(); )
+	{
+		size_t e = text.find( '\n', p );
+		if( e == std::string::npos ) e = text.size();
+		std::string line = text.substr( p, e - p );
+		p = e + 1;
+		while( !line.empty() && ( line[line.size() - 1] == '\r' || line[line.size() - 1] == ' ' )) line.erase( line.size() - 1 );
+		const size_t sp = line.find( ' ' );
+		if( sp == std::string::npos ) continue;
+		const std::string word = line.substr( 0, sp ), rest = line.substr( sp + 1 );
+		const char *r = rest.c_str();
+		if( word == "name" ) Q_strncpy( d.info.name, r, sizeof( d.info.name ));
+		else if( word == "gun" ) Q_strncpy( d.info.gun, r, sizeof( d.info.gun ));
+		else if( word == "model" ) Q_strncpy( d.info.model, r, sizeof( d.info.model ));
+		else if( word == "pattern" )
+		{
+			d.design.pattern = 0;
+			for( int i = 0; i < SKP_COUNT; i++ ) if( rest == g_skPatternNames[i] ) d.design.pattern = i;
+		}
+		else if( word == "solid" ) d.design.solid = (unsigned int)strtoul( r, NULL, 16 ) | 0xFF000000u;
+		else if( word == "colors" )
+		{
+			float v[5];
+			if( sscanf( r, "%f %f %f %f %f", v, v + 1, v + 2, v + 3, v + 4 ) != 5 ) continue;
+			d.design.hue = v[0]; d.design.sat = v[1]; d.design.val = v[2]; d.design.scale = v[3]; d.design.keep = v[4];
+		}
+		else if( word == "sticker" && d.design.layers.size() < 64 )
+		{
+			skLayer_t l;
+			int flip, show, n = 0;
+			if( sscanf( r, "%f %f %f %f %f %d %d %n", &l.x, &l.z, &l.size, &l.rot, &l.alpha, &flip, &show, &n ) < 7 || !n ) continue;
+			l.flip = flip != 0;
+			l.show = show != 0;
+			l.src = rest.substr( n );
+			d.design.layers.push_back( l );
+		}
+		else if( word == "paint" )
+		{
+			skLayer_t l;
+			l.type = SKL_PAINT;
+			l.show = atoi( r ) != 0;
+			d.design.layers.push_back( l );
+			d.paintOver = true;
+		}
+	}
+	return d.info.gun[0] != 0;
+}
+
+void Skin_List( std::vector<skinInfo_t> &out )
+{
+	std::vector<std::pair<std::string, int> > ids;
+	int n = 0;
+	out.clear();
+	char **files = EngFuncs::GetFilesList( DESIGN_DIR "*", &n, false );
+	for( int i = 0; files && i < n; i++ )
+	{
+		const char *s = strrchr( files[i], '/' );
+		std::string f( s ? s + 1 : files[i] );
+		if( f.size() < 5 || f.size() > 30 || stricmp( f.c_str() + f.size() - 4, ".txt" )) continue;
+		f.erase( f.size() - 4 );
+		const size_t bar = f.rfind( '_' );
+		ids.push_back( std::make_pair( f, bar == std::string::npos ? 0 : atoi( f.c_str() + bar + 1 )));
+	}
+	std::sort( ids.begin(), ids.end( ));
+	ids.erase( std::unique( ids.begin(), ids.end( )), ids.end( ));
+	std::sort( ids.begin(), ids.end(), []( const std::pair<std::string, int> &a, const std::pair<std::string, int> &b ) { return a.second != b.second ? a.second < b.second : a.first < b.first; } );
+	for( size_t i = 0; i < ids.size(); i++ )
+	{
+		designFile_t d;
+		if( ReadDesign( ids[i].first.c_str(), d )) out.push_back( d.info );
+	}
+}
+
+void Skin_Delete( const char *id )
+{
+	int n = 0;
+	std::vector<std::string> gone;
+	char **files = EngFuncs::GetFilesList( DESIGN_DIR "*", &n, false );
+	const size_t len = strlen( id );
+	for( int i = 0; files && i < n; i++ )
+	{
+		const char *s = strrchr( files[i], '/' );
+		s = s ? s + 1 : files[i];
+		if( !strnicmp( s, id, len ) && ( s[len] == '_' || !stricmp( s + len, ".txt" ))) gone.push_back( s );
+	}
+	for( size_t i = 0; i < gone.size(); i++ )
+	{
+		const std::string path = DESIGN_DIR + gone[i];
+		if( s_pics.count( path )) { EngFuncs::PIC_Free( path.c_str( )); s_pics.erase( path ); }
+		EngFuncs::DeleteFile( path.c_str( ));
+	}
+}
+
+bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char *id, bool onlyLook )
+{
+	char path[128];
+	int size = 0;
+	designFile_t d;
+	const bool have = id && ReadDesign( id, d );
+	if( have ) model = d.info.model;
+	if( strcmp( model, "0" )) snprintf( path, sizeof( path ), SKIN_DIR "%s.mdl", model );
+	else snprintf( path, sizeof( path ), "models/v_%s.mdl", key );
+
+	byte *file = EngFuncs::COM_LoadFile( path, &size );
+	if( !file )
+	{
+		gun.Clear();
+		gun.szError = "The model of this gun was not found";
+		return false;
+	}
+	s_modelBase = strrchr( path, '/' ) + 1;
+	s_modelBase.erase( s_modelBase.size() - 4 );
+	const bool ok = gun.Load( file, size, FindOutside, onlyLook );
+	EngFuncs::COM_FreeFile( file );
+	if( !ok || !have ) return ok;
+
+	gun.design = d.design;
+	if( d.paintOver )
+	{
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.tga", id );
+		file = EngFuncs::COM_LoadFile( path, &size );
+		if( file )
+		{
+			gun.LoadPaint( file, size );
+			EngFuncs::COM_FreeFile( file );
+		}
+	}
+	for( size_t i = 0; i < gun.design.layers.size(); i++ )
+	{
+		skLayer_t &l = gun.design.layers[i];
+		if( l.type == SKL_STICKER ) l.pic = Skin_StickerPic( gun, l.src.c_str( ));
+	}
+	gun.Changed();
+	return true;
+}
+
+bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
+{
+	char path[128];
+	if( !info.id[0] )
+	{
+		// first number that is free
+		std::vector<int> used;
+		int n = 0;
+		char **files = EngFuncs::GetFilesList( DESIGN_DIR "*", &n, false );
+		const size_t len = strlen( info.gun );
+		for( int i = 0; files && i < n; i++ )
+		{
+			const char *s = strrchr( files[i], '/' );
+			s = s ? s + 1 : files[i];
+			if( !strnicmp( s, info.gun, len ) && s[len] == '_' ) used.push_back( atoi( s + len + 1 ));
+		}
+		int k = 1;
+		while( std::find( used.begin(), used.end(), k ) != used.end( )) k++;
+		snprintf( info.id, sizeof( info.id ), "%s_%d", info.gun, k );
+	}
+
+	std::string txt = "// gun skin made in the game, Inventory -> Guns\n";
+	char line[256];
+	const skDesign_t &d = gun.design;
+	const bool paint = gun.HasPaint();
+	txt += std::string( "name " ) + info.name + "\ngun " + info.gun + "\nmodel " + info.model + "\ntextures";
+	std::vector<skByte> tga;
+	bool ok = true;
+	for( size_t i = 0; i < gun.tex.size(); i++ )
+	{
+		snprintf( line, sizeof( line ), " %d", gun.tex[i].number );
+		txt += line;
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_t%d.tga", info.id, gun.tex[i].number );
+		gun.BakeTexture( (int)i, tga );
+		ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+	}
+	snprintf( line, sizeof( line ), "\npattern %s\nsolid %06X\ncolors %.1f %.3f %.3f %.3f %.3f\n", g_skPatternNames[d.pattern], d.solid & 0xFFFFFF, d.hue, d.sat, d.val, d.scale, d.keep );
+	txt += line;
+	for( size_t i = 0; i < d.layers.size(); i++ )
+	{
+		const skLayer_t &l = d.layers[i];
+		if( l.type == SKL_PAINT )
+		{
+			if( paint ) txt += l.show ? "paint 1\n" : "paint 0\n";
+			continue;
+		}
+		snprintf( line, sizeof( line ), "sticker %.4f %.4f %.4f %.1f %.3f %d %d ", l.x, l.z, l.size, l.rot, l.alpha, l.flip, l.show );
+		txt += line + l.src + "\n";
+	}
+	if( paint )
+	{
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.tga", info.id );
+		gun.SavePaint( tga );
+		ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+	}
+	for( int card = 0; card < 2; card++ )
+	{
+		Skin_PicName( info.gun, info.model, info.id, card != 0, path, sizeof( path ));
+		ok &= SavePicture( gun, path, card != 0 );
+	}
+	snprintf( path, sizeof( path ), DESIGN_DIR "%s.txt", info.id );
+	ok &= EngFuncs::COM_SaveFile( path, txt.c_str(), (int)txt.size( )) != 0;
+
+	// the client library reads the pictures again
+	EngFuncs::CvarSetValue( "_cl_skin_rev", EngFuncs::GetCvarFloat( "_cl_skin_rev" ) + 1 );
+	return ok;
+}
+
+bool Skin_Info( const char *id, skinInfo_t &info )
+{
+	designFile_t d;
+	if( !ReadDesign( id, d )) return false;
+	info = d.info;
+	return true;
+}
+
+int Skin_StickerPic( CSkinGun &gun, const char *src )
+{
+	int n = gun.FindPic( src );
+	if( n >= 0 ) return n;
+	skPic_t p;
+	bool ok;
+	if( !strncmp( src, "file:", 5 ))
+	{
+		ok = !strstr( src, ".." ) && ReadPicture(( std::string( STICKER_DIR ) + ( src + 5 )).c_str(), p );
+		if( ok ) Sk_Shrink( p, 512 );
+	}
+	else if( !strncmp( src, "text:", 5 )) ok = Skin_TextPic( src + 5, p );
+	else ok = Sk_Sticker( src, p );
+	if( !ok ) return -1;
+	p.src = src;
+	gun.pics.push_back( p );
+	return (int)gun.pics.size() - 1;
+}
+
+// ---------------------------------------------------------------------------
+// words as a sticker: "RRGGBB:words"
+// ---------------------------------------------------------------------------
+#include "FontManager.h"
+#include "BaseFontBackend.h"
+#include "FreeTypeFont.h"
+#include "StbFont.h"
+#include "BitmapFont.h"
+
+#define TEXT_TALL 96
+
+static CBaseFont *TextFont( void )
+{
+	static CBaseFont *font = NULL;
+	if( font ) return font;
+	const char *names[2] = { "Tahoma", "Trebuchet MS" };
+	for( int i = 0; i < 2 && !font; i++ )
+	{
+#if defined(MAINUI_USE_FREETYPE)
+		font = new CFreeTypeFont();
+#elif defined(MAINUI_USE_STB)
+		font = new CStbFont();
+#else
+		font = new CBitmapFont();
+#endif
+		if( font->Create( names[i], TEXT_TALL, 700, 0, 1.0f, 0, 0, 0, 0 )) break;
+		delete font;
+		font = NULL;
+	}
+	return font;
+}
+
+bool Skin_TextPic( const char *what, skPic_t &out )
+{
+	const unsigned int rgb = (unsigned int)strtoul( what, NULL, 16 );
+	const char *s = strchr( what, ':' );
+	CBaseFont *font = TextFont();
+	if( !s || !font ) return false;
+	std::vector<int> letters;
+	for( s++; *s && letters.size() < 24; )
+	{
+		const unsigned char c = *s++;
+		int ch = c, more = c >= 0xF0 ? 3 : ( c >= 0xE0 ? 2 : ( c >= 0xC0 ? 1 : 0 ));
+		if( more ) ch = c & ( 0x3F >> more );
+		while( more-- && ( *s & 0xC0 ) == 0x80 ) ch = ch << 6 | ( *s++ & 0x3F );
+		if( ch >= 32 ) letters.push_back( ch );
+	}
+	const int pad = 14, cell = TEXT_TALL * 2, h = font->GetHeight() + 2 * pad;
+	int w = 2 * pad;
+	for( size_t i = 0; i < letters.size(); i++ )
+	{
+		int a, b, c;
+		font->GetCharABCWidthsNoCache( letters[i], a, b, c );
+		w += std::max( 0, a + b + c );
+	}
+	if( letters.empty() || w > 4096 ) return false;
+	skPic_t p;
+	p.w = w;
+	p.h = h;
+	p.rgba.assign( (size_t)w * h * 4, 0 );
+	int pen = pad;
+	const skByte col[3] = { (skByte)( rgb >> 16 ), (skByte)( rgb >> 8 ), (skByte)rgb };
+	for( size_t i = 0; i < letters.size(); i++ )
+	{
+		int a, b, c;
+		std::vector<skByte> g( cell * cell * 4, 0 );
+		Size sz( cell, cell ), drawn;
+		font->GetCharABCWidthsNoCache( letters[i], a, b, c );
+		if( letters[i] != ' ' ) font->GetCharRGBA( letters[i], Point( 0, 0 ), sz, &g[0], drawn );
+		// the font has only one thickness: drawn a few times side by side it gets bold
+		for( int y = 0; y < cell; y++ )
+			for( int x = 0; x < cell; x++ )
+			{
+				const skByte al = g[( y * cell + x ) * 4 + 3];
+				if( !al ) continue;
+				for( int k = -2; k <= 2; k++ )
+				{
+					const int X = pen + a + x + k, Y = pad + y;
+					if( X < 0 || X >= w || Y >= h ) continue;
+					skByte *o = &p.rgba[( (size_t)Y * w + X ) * 4];
+					memcpy( o, col, 3 );
+					o[3] = std::max( o[3], al );
+				}
+			}
+		pen += std::max( 0, a + b + c );
+	}
+	// cut off the empty lines above and below
+	int y0 = 0, y1 = h - 1;
+	for( ; y0 < h; y0++ ) { bool any = false; for( int x = 0; x < w; x++ ) any |= p.rgba[( (size_t)y0 * w + x ) * 4 + 3] > 60; if( any ) break; }
+	for( ; y1 > y0; y1-- ) { bool any = false; for( int x = 0; x < w; x++ ) any |= p.rgba[( (size_t)y1 * w + x ) * 4 + 3] > 60; if( any ) break; }
+	if( y0 >= h ) return false;
+	y0 = std::max( 0, y0 - pad + 2 );
+	y1 = std::min( h - 1, y1 + pad - 2 );
+	out.w = w;
+	out.h = y1 - y0 + 1;
+	out.rgba.assign( p.rgba.begin() + (size_t)y0 * w * 4, p.rgba.begin() + (size_t)( y1 + 1 ) * w * 4 );
+	// white letters get a dark red border, dark ones a white one
+	Sk_Outline( out, 9, col[0] * 3 + col[1] * 6 + col[2] > 2200 ? SK_RGB( 200, 30, 40 ) : ( col[0] + col[1] + col[2] < 200 ? SK_RGB( 255, 255, 255 ) : SK_RGB( 20, 20, 24 )));
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// live picture
+// ---------------------------------------------------------------------------
+CSkinStage::CSkinStage( const char *picName ) : m_szPic( picName ), m_hPic( 0 ), m_x( 0 ), m_y( 0 ), m_w( 1 ), m_h( 1 ), m_iRow( -1 ), m_bDirty( true ), m_flChanged( 0 )
+{
+}
+
+void CSkinStage::Close( void )
+{
+	if( m_hPic ) EngFuncs::PIC_Free( m_szPic );
+	m_hPic = 0;
+	gun.Clear();
+	view.Reset();
+	m_fast = m_fine = skFrame_t();
+	std::vector<skByte>().swap( m_px );
+	std::vector<skByte>().swap( m_finePx );
+	m_iRow = -1;
+	m_bDirty = true;
+}
+
+void CSkinStage::Draw( int x, int y, int w, int h )
+{
+	if( w != m_w || h != m_h ) m_bDirty = true;
+	m_x = x;
+	m_y = y;
+	m_w = std::max( 1, w );
+	m_h = std::max( 1, h );
+	if( !gun.Loaded( )) return;
+
+	if( m_bDirty )
+	{
+		const int fw = std::min( w, 720 ), fh = std::max( 1, h * fw / m_w );
+		gun.Raster( view, fw, fh, m_fast );
+		gun.Shade( m_fast, 0, fh, m_px );
+		m_hPic = Skin_Upload( m_szPic, &m_px[0], fw, fh );
+		m_bDirty = false;
+		m_iRow = -1;
+		m_flChanged = Now();
+	}
+	else if( m_iRow != -2 && Now() - m_flChanged > .15 )
+	{
+		const int fw = std::min( w, 1200 ), fh = std::max( 1, h * fw / m_w );
+		if( m_iRow < 0 )
+		{
+			gun.Raster( view, fw * 2, fh * 2, m_fine );
+			m_finePx.assign( (size_t)m_fine.w * m_fine.h * 4, 0 );
+			m_iRow = 0;
+		}
+		else if( m_iRow < m_fine.h )
+		{
+			for( const double end = Now() + .006; m_iRow < m_fine.h && Now() < end; m_iRow += 8 )
+				gun.Shade( m_fine, m_iRow, m_iRow + 8, m_finePx );
+		}
+		else
+		{
+			Sk_Finish( m_finePx, m_fine.w / 2, m_fine.h / 2, 2, true, m_px );
+			m_hPic = Skin_Upload( m_szPic, &m_px[0], m_fine.w / 2, m_fine.h / 2 );
+			m_iRow = -2;
+			std::vector<skByte>().swap( m_finePx );
+			m_fine = skFrame_t();
+		}
+	}
+	if( !m_hPic ) return;
+	EngFuncs::PIC_Set( m_hPic, 255, 255, 255, 255 );
+	EngFuncs::PIC_DrawTrans( x, y, w, h );
+}
+
+int CSkinStage::Pick( int sx, int sy ) const
+{
+	if( !m_fast.w || sx < m_x || sy < m_y || sx >= m_x + m_w || sy >= m_y + m_h ) return -1;
+	const int x = ( sx - m_x ) * m_fast.w / m_w, y = ( sy - m_y ) * m_fast.h / m_h;
+	return m_fast.texel[std::min( y, m_fast.h - 1 ) * m_fast.w + std::min( x, m_fast.w - 1 )];
+}
+
+bool CSkinStage::Place( int sx, int sy, float &gx, float &gz ) const
+{
+	return gun.Unproject( view, m_w, m_h, (float)( sx - m_x ), (float)( sy - m_y ), gx, gz );
+}
+
+bool CSkinStage::ToScreen( const float p[3], float &sx, float &sy ) const
+{
+	if( !gun.Project( view, m_w, m_h, p, sx, sy )) return false;
+	sx += m_x;
+	sy += m_y;
+	return true;
+}
+
+void CSkinStage::Turn( int dx, int dy )
+{
+	if( view.hand || ( !dx && !dy )) return;
+	view.yaw -= dx * 200.0f / m_w;
+	view.pitch += dy * 160.0f / m_h;
+	while( view.yaw > 180 ) view.yaw -= 360;
+	while( view.yaw < -180 ) view.yaw += 360;
+	view.pitch = view.pitch < -80 ? -80 : ( view.pitch > 80 ? 80 : view.pitch );
+	m_bDirty = true;
+}
+
+void CSkinStage::Pan( int dx, int dy )
+{
+	if( view.hand || ( !dx && !dy )) return;
+	float ax, ay, bx, by;
+	// how many pixels one gun length is
+	const float mid[3] = { 0, 0, 0 };
+	skView_t v;
+	v.zoom = view.zoom;
+	const float to[3] = { mid[0] - gun.Length(), 0, 0 };
+	if( !gun.Project( v, m_w, m_h, mid, ax, ay ) || !gun.Project( v, m_w, m_h, to, bx, by )) return;
+	const float px = std::max( 1.0f, (float)fabs( bx - ax ));
+	view.panX = std::max( -.6f, std::min( .6f, view.panX + dx / px ));
+	view.panY = std::max( -.4f, std::min( .4f, view.panY - dy / px ));
+	m_bDirty = true;
+}
+
+void CSkinStage::Zoom( float k )
+{
+	if( view.hand ) return;
+	view.zoom = std::max( 1.0f, std::min( 8.0f, view.zoom * k ));
+	if( view.zoom < 1.01f ) { view.zoom = 1; view.panX = view.panY = 0; }
+	m_bDirty = true;
+}

@@ -1,0 +1,197 @@
+/*
+PCSkinCore.h -- [cs16-gunskin] the working part of the gun skin designer
+
+Reads a view model (.mdl) by itself, leaves out the hands, knows for every pixel of the gun's
+textures where it is on the gun, puts patterns, stickers and strokes there and draws the gun
+without the engine: no model is loaded into the game for the menu.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+*/
+
+#pragma once
+#ifndef PCSKINCORE_H
+#define PCSKINCORE_H
+
+#include <vector>
+#include <string>
+
+typedef unsigned char skByte;
+
+#define SK_RUN      64        // paint is kept, searched and undone in pieces of 64 texels
+#define SK_MAX_TEXELS ( 1200 * 1024 )
+#define SK_RGB( r, g, b ) ( (unsigned int)( r ) | (unsigned int)( g ) << 8 | (unsigned int)( b ) << 16 | 0xFF000000u )
+
+enum { SKP_NONE = 0, SKP_CAMO, SKP_TIGER, SKP_LAVA, SKP_SUNSET, SKP_GOLD, SKP_SAKURA, SKP_HEX, SKP_ICE, SKP_SOLID, SKP_COUNT };
+extern const char *g_skPatternNames[SKP_COUNT];
+
+#define SK_STICKERS 8
+extern const char *g_skStickerNames[SK_STICKERS]; // the "src" of a sticker
+
+struct skPic_t
+{
+	std::string src;
+	int w, h;
+	std::vector<skByte> rgba;
+	skPic_t() : w( 0 ), h( 0 ) {}
+};
+
+enum { SKL_STICKER = 0, SKL_PAINT };
+
+struct skLayer_t
+{
+	int type;
+	std::string src;     // built in name, "file:<name>" or "text:<color>:<words>"
+	int pic;             // in CSkinGun::pics, -1 = missing
+	float x, z;          // place on the gun seen from the side, 0 = middle, 1 = length of the gun
+	float size, rot, alpha;
+	bool flip, show;
+	skLayer_t() : type( SKL_STICKER ), pic( -1 ), x( 0 ), z( 0 ), size( .11f ), rot( 0 ), alpha( .95f ), flip( false ), show( true ) {}
+};
+
+struct skDesign_t
+{
+	int pattern;
+	unsigned int solid;
+	float hue, sat, val; // -180..180, 0..2, 0.3..2
+	float scale;         // of the pattern, 0.4..2.5
+	float keep;          // 0..1 of the usual picture
+	std::vector<skLayer_t> layers; // from the bottom to the top
+	skDesign_t() { Reset(); }
+	void Reset( void ) { pattern = SKP_NONE; solid = SK_RGB( 230, 45, 40 ); hue = 0; sat = val = scale = 1; keep = 0; layers.clear(); }
+};
+
+struct skTex_t
+{
+	std::string name;
+	int number;          // in the .mdl
+	int srcW, srcH;      // in the .mdl
+	int w, h;            // here
+	int first;           // first texel
+	bool masked;
+};
+
+struct skView_t
+{
+	bool hand;           // as in the game, else from the side
+	float yaw, pitch, zoom, panX, panY;
+	skView_t() { Reset(); }
+	void Reset( void ) { hand = false; yaw = pitch = panX = panY = 0; zoom = 1; }
+};
+
+struct skFrame_t
+{
+	int w, h;
+	std::vector<int> texel;     // -1 = nothing
+	std::vector<skByte> shade;  // 128 = 1.0
+	std::vector<float> depth;
+	skFrame_t() : w( 0 ), h( 0 ) {}
+};
+
+class CSkinGun
+{
+public:
+	// a picture that is not in the .mdl (name "#..."): the caller finds it
+	typedef bool ( *findPic_t )( const char *name, skPic_t &out );
+
+	CSkinGun() { Clear(); }
+	void Clear( void );
+	// false: szError. onlyLook: faster, for a picture of the usual gun, nothing can be changed
+	bool Load( const skByte *data, int size, findPic_t find, bool onlyLook = false );
+	bool Loaded( void ) const { return !tris.empty(); }
+	const char *szError;
+
+	// ---- the design ----
+	skDesign_t design;
+	std::vector<skPic_t> pics;
+	int FindPic( const char *src ) const;
+	void Changed( void );            // after every change of pattern or colours
+	void Color( int texel, skByte out[3] );
+	void BakeTexture( int tex, std::vector<skByte> &tga ); // finished picture as a .tga file
+
+	// ---- drawing ----
+	void Raster( const skView_t &v, int w, int h, skFrame_t &f ) const;
+	void Shade( const skFrame_t &f, int row0, int row1, std::vector<skByte> &rgba ); // rows of f
+	// everything in one call: ss = 2 draws twice as large and makes it smaller
+	void Picture( const skView_t &v, int w, int h, int ss, bool shadow, std::vector<skByte> &rgba );
+
+	// gun units <-> picture pixels of the side view; false = the hand view
+	bool Project( const skView_t &v, int w, int h, const float p[3], float &x, float &y ) const;
+	void StickerPoint( const skLayer_t &l, float u, float v, float out[3] ) const; // u, v -.5...5
+	bool Unproject( const skView_t &v, int w, int h, float x, float y, float &gx, float &gz ) const; // on the middle plane
+	void TexelPlace( int texel, float &gx, float &gz ) const;
+	void GoodPlace( float gx, float gz, float w, float h, float &ox, float &oz ) const; // for a new sticker
+	float Length( void ) const { return len; }
+
+	// ---- paint ----
+	enum { BRUSH = 0, SPRAY, ERASE };
+	void StrokeBegin( void );        // Undo goes back to here
+	void Stroke( int from, int to, float radius, int kind, unsigned int color, float alpha, float soft );
+	void Fill( int texel, unsigned int color, float alpha );
+	bool HasPaint( void ) const;
+	void SavePaint( std::vector<skByte> &tga ) const;
+	bool LoadPaint( const skByte *data, int size );
+	void ClearPaint( void );
+
+	void PushUndo( const skDesign_t *before = NULL ); // for every other change
+	bool Undo( void ) { return Swap( undo, redo ); }
+	bool Redo( void ) { return Swap( redo, undo ); }
+	bool CanUndo( void ) const { return !undo.empty(); }
+	bool CanRedo( void ) const { return !redo.empty(); }
+
+	std::vector<skTex_t> tex;
+
+private:
+	struct tri_t { float p[3][3], n[3][3], uv[3][2]; int tex; };
+	struct undo_t
+	{
+		skDesign_t design;
+		std::vector<int> runs;
+		std::vector<unsigned int> data;
+	};
+	struct camera_t { float eye[3], f[3], r[3], u[3], scale; bool persp; };
+
+	static void FindAway( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<bool> &away );
+	void Bake( void );
+	void Under( int texel, skByte out[3] );
+	void Pattern( int texel, float out[3] ) const;
+	void Camera( const skView_t &v, int w, int h, camera_t &c ) const;
+	bool Swap( std::vector<undo_t> &from, std::vector<undo_t> &to );
+	unsigned int *Touch( int run );  // the paint before this stroke
+
+	std::vector<tri_t> tris;
+	float mins[3], maxs[3], center[3], len;
+
+	// for every texel
+	int count;
+	std::vector<float> pos;          // 3 each
+	std::vector<signed char> side;   // normal.y * 127
+	std::vector<skByte> cover;       // 1 = used by the gun
+	std::vector<unsigned short> island;
+	std::vector<skByte> base;        // 3 each
+	std::vector<skByte> det;         // light and dark of the usual picture, 64 = 1.0
+	std::vector<skByte> hole;        // see-through
+	std::vector<skByte> under;       // 3 each, pattern and colours, made when needed
+	std::vector<unsigned short> stamp;
+	unsigned short now;
+	float tint[9];
+
+	std::vector<unsigned int> paint; // r g b a
+	std::vector<float> runBox;       // 6 each
+	std::vector<undo_t> undo, redo;
+	std::vector<int> saved;          // run -> place in the running stroke, -1
+	std::vector<skByte> mask;        // of the running stroke, 64 each saved run
+	unsigned int seed;
+};
+
+// pictures
+bool Sk_Decode( const skByte *d, int size, skPic_t &out ); // .bmp .tga .png
+void Sk_WriteTGA( const skByte *rgba, int w, int h, bool alpha, bool rle, std::vector<skByte> &out );
+bool Sk_Sticker( const char *name, skPic_t &out ); // also the handles: "ui_x", "ui_turn", "ui_size"
+void Sk_Shrink( skPic_t &p, int most );         // not larger than this
+void Sk_Finish( const std::vector<skByte> &in, int w, int h, int ss, bool shadow, std::vector<skByte> &out );
+void Sk_Outline( skPic_t &p, int width, unsigned int color ); // around what is there, inside the picture
+
+#endif // PCSKINCORE_H
