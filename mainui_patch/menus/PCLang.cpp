@@ -1029,11 +1029,11 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Take a color from the gun", "Lấy màu trên súng" }, // [gunskin]
 	{ "Close without saving the skin?", "Đóng mà không lưu skin?" }, // [gunskin]
 	{ "Go on", "Làm tiếp" }, // [gunskin]
-	{ "Reading the gun...", "Đang mở súng..." }, // [gunskin]
+	{ "Reading the gun...", "Đang mở model..." }, // [gunskin]
 	{ "Save skin", "Lưu skin" }, // [gunskin]
 	{ "See from the side", "Xem ngang" }, // [gunskin]
 	{ "See in the hand", "Xem trên tay" }, // [gunskin]
-	{ "Whole gun", "Cả súng" }, // [gunskin]
+	{ "Whole gun", "Toàn bộ" }, // [gunskin]
 	{ "Drag: move", "Kéo: dời" }, // [gunskin]
 	{ "Drag: turn", "Kéo: xoay" }, // [gunskin]
 	{ "Strokes", "Nét vẽ" }, // [gunskin]
@@ -1050,9 +1050,9 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Mirror", "Lật ngang" }, // [gunskin]
 	{ "Double", "Nhân đôi" }, // [gunskin]
 	{ "Tap a sticker to put it on the gun, then drag it to its place.", "Chạm một sticker để gắn lên súng, rồi kéo tới chỗ bạn muốn." }, // [gunskin]
-	{ "Guns use one picture for both sides: the other side shows it mirrored.", "Hai bên súng dùng chung ảnh nên mặt kia sẽ thấy hình bị lật ngược." }, // [gunskin]
+	{ "Guns use one picture for both sides: the other side shows it mirrored.", "Hai bên dùng chung ảnh nên mặt kia sẽ thấy hình bị lật ngược." }, // [gunskin]
 	{ "Your words (up to 20 letters):", "Chữ của bạn (tối đa 20 chữ cái):" }, // [gunskin]
-	{ "Put it on the gun", "Gắn lên súng" }, // [gunskin]
+	{ "Put it on the gun", "Gắn lên" }, // [gunskin]
 	{ "Back", "Quay lại" }, // [gunskin]
 	{ "No pictures yet. Copy .png, .tga or .bmp files (up to 2048x2048) to cstrike/models/skin/sticker/ on the phone, then press \"Read again\".", "Chưa có ảnh nào. Chép file .png, .tga hoặc .bmp (tối đa 2048x2048) vào cstrike/models/skin/sticker/ trên điện thoại, rồi bấm \"Đọc lại\"." }, // [gunskin]
 	{ "Read again", "Đọc lại" }, // [gunskin]
@@ -1066,7 +1066,7 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Name of the skin:", "Tên skin:" }, // [gunskin]
 	{ "Saving...", "Đang lưu..." }, // [gunskin]
 	{ "The skin could not be saved, is the memory full?", "Không lưu được skin, có thể bộ nhớ đã đầy." }, // [gunskin]
-	{ "The model of this gun was not found", "Không tìm thấy model của súng này" }, // [gunskin]
+	{ "The model of this gun was not found", "Không tìm thấy model này" }, // [gunskin]
 	{ "The pictures of this model are in a second file, it cannot be changed", "Ảnh của model này nằm ở file thứ hai nên không sửa được" }, // [gunskin]
 	{ "Usual look", "Màu gốc" }, // [gunskin]
 	{ "Camouflage", "Rằn ri" }, // [gunskin]
@@ -1079,7 +1079,7 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Cracked ice", "Băng nứt" }, // [gunskin]
 	{ "One color", "Một màu" }, // [gunskin]
 	{ "Making the picture...", "Đang tạo ảnh..." }, // [gunskin]
-	{ "Drag to turn the gun", "Kéo để xoay súng" }, // [gunskin]
+	{ "Drag to turn the gun", "Kéo để xoay" }, // [gunskin]
 	{ "own work", "tự làm" }, // [gunskin]
 	{ "+ New skin", "+ Tạo skin mới" }, // [gunskin]
 	{ "Edit", "Sửa" }, // [gunskin]
@@ -1090,7 +1090,6 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp...", "Danh sách chưa có găng nào. Ảnh đặt ở models/texture/hands/ với tên #M_S_1.bmp, #M_S_2.bmp..." },
 	{ "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp...", "Danh sách chưa có găng nào. Ảnh đặt ở models/texture/hands/ với tên #F_S_1.bmp, #F_S_2.bmp..." },
 	{ "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black", "Chỉ hiện găng có ghi trong hands.txt cùng thư mục, ví dụ: 1 Đỏ đen" },
-	{ "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl...", "Danh sách chưa có dao nào. File dao đặt ở models/knife/ với tên v_knife_1.mdl, v_knife_2.mdl..." },
 	{ "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet", "Chỉ hiện dao có ghi trong knife.txt cùng thư mục, ví dụ: 1 Bayonet" },
 	{ "Buy menu", "Mua vũ khí" }, // [buyteams]
 	{ "Auto buy ammo", "Mua kèm đạn" }, // [buyteams]
@@ -2113,7 +2112,7 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Take a color from the gun", "从枪上取色" }, // [gunskin]
 	{ "Close without saving the skin?", "不保存外观并关闭？" }, // [gunskin]
 	{ "Go on", "继续" }, // [gunskin]
-	{ "Reading the gun...", "正在读取枪支..." }, // [gunskin]
+	{ "Reading the gun...", "正在读取模型..." }, // [gunskin]
 	{ "Save skin", "保存外观" }, // [gunskin]
 	{ "See from the side", "侧面查看" }, // [gunskin]
 	{ "See in the hand", "手持查看" }, // [gunskin]
@@ -2150,7 +2149,7 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Name of the skin:", "外观名称：" }, // [gunskin]
 	{ "Saving...", "正在保存..." }, // [gunskin]
 	{ "The skin could not be saved, is the memory full?", "外观无法保存，存储空间可能已满。" }, // [gunskin]
-	{ "The model of this gun was not found", "找不到这把枪的模型" }, // [gunskin]
+	{ "The model of this gun was not found", "找不到这个模型" }, // [gunskin]
 	{ "The pictures of this model are in a second file, it cannot be changed", "这个模型的图片在另一个文件中，无法修改" }, // [gunskin]
 	{ "Usual look", "原样" }, // [gunskin]
 	{ "Camouflage", "沙漠草地" }, // [gunskin]
@@ -2163,7 +2162,7 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Cracked ice", "雪地" }, // [gunskin]
 	{ "One color", "单色" }, // [gunskin]
 	{ "Making the picture...", "正在生成图片..." }, // [gunskin]
-	{ "Drag to turn the gun", "拖动旋转枪支" }, // [gunskin]
+	{ "Drag to turn the gun", "拖动旋转" }, // [gunskin]
 	{ "own work", "自制" }, // [gunskin]
 	{ "+ New skin", "+ 新建外观" }, // [gunskin]
 	{ "Edit", "编辑" }, // [gunskin]
@@ -2174,7 +2173,6 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #M_S_1.bmp、#M_S_2.bmp..." },
 	{ "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #F_S_1.bmp、#F_S_2.bmp..." },
 	{ "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black", "只显示 hands.txt 中的手套，例如：1 Red" },
-	{ "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl...", "列表中没有刀。模型放到 models/knife/，文件名 v_knife_1.mdl、v_knife_2.mdl..." },
 	{ "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet", "只显示 knife.txt 中的刀，例如：1 Bayonet" },
 	{ "Buy menu", "购买武器" },
 	{ "Auto buy ammo", "自动购买弹药" },

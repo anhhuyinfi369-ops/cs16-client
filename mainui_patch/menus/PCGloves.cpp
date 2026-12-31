@@ -7,6 +7,8 @@ Gloves, pictures .bmp, .tga or .png, numbers 1 to 99:
   models/texture/hands/#F_S_<number>.bmp   female hands
 Knives, numbers 1 to 99:
   models/knife/v_knife_<number>.mdl
+Skins made here for a knife are in models/skin/design/ like those of the guns; the choice is kept
+in cl_skin_knife (@<name>, 0 = none) next to cl_knife_skin.
 
 Small pictures for this window (bmp, tga or png), number 0 = the usual ones:
   models/texture/hands/icon/M_S_<number>.bmp, F_S_<number>.bmp   256x256
@@ -108,6 +110,8 @@ static const struct { const char *key, *name, *alt; } s_guns[] =
 	{ "p228", "P228", NULL }, { "fiveseven", "Five-Seven", "57" }, { "elite", "Dual Elites", NULL }
 };
 #define GUN_COUNT (int)( sizeof( s_guns ) / sizeof( s_guns[0] ))
+#define KNIFE( number ) ( GUN_COUNT + ( number )) // the knives go on after the guns, 0 = the usual one
+#define ALL_COUNT KNIFE( INV_MAX + 1 )
 
 // some engines give NULL for a cvar that is not there
 static bool HasCvar( const char *name )
@@ -129,7 +133,8 @@ public:
 		memset( m_gunPick, 0, sizeof( m_gunPick ));
 		m_fScaleRefH = 370; // a large window, there are pictures to look at
 		m_iSkins = m_iGunRow = 0;
-		m_szMissing[0] = m_szPics[0] = m_szLook[0] = 0;
+		m_szMissing[0] = m_szPics[0] = m_szLook[0] = m_szOuter[0] = 0;
+		m_iOuter = 0;
 		m_cardScroll = m_cardFrom = 0;
 		m_bCardMoved = m_b3D = m_bToCard = false;
 		m_lookX = m_lookY = m_iWait = 0;
@@ -168,7 +173,7 @@ private:
 	// guns
 	struct skin_t
 	{
-		int gun;
+		int gun;               // or KNIFE( number )
 		char file[SKIN_FILE];  // without .mdl, "@<name>" = made in the game
 		char name[48];
 		char icon[80];         // picture, empty = none
@@ -176,6 +181,11 @@ private:
 	void ReadSkins( void );
 	void AddDesigns( void );
 	int FindGun( const char *file ) const;
+	static const char *Key( int gun ) { return gun < GUN_COUNT ? s_guns[gun].key : SKIN_KNIFE; }
+	const char *Name( int gun );
+	static std::string Base( int gun ); // the model without a skin
+	int Current( void );                // chosen gun or knife of this page
+	void ChosenKnife( void );
 	void PageGuns( void );
 	void Cards( int gun, int count, int sel );
 	void GunPicture( int gun, const skin_t *skin, bool card, int x, int y, int w, int h );
@@ -186,7 +196,7 @@ private:
 	skin_t m_skin[SKIN_MAX];
 	int m_iSkins;
 	int m_iGunRow;
-	char m_gunPick[GUN_COUNT][SKIN_FILE]; // chosen here, goes to the cvars with OK
+	char m_gunPick[ALL_COUNT][SKIN_FILE]; // chosen here, goes to the cvars with OK
 	char m_szMissing[SKIN_FILE + 8];      // first file of the list that is not there
 	pcListState_t m_gunScroll;
 	float m_cardScroll, m_cardFrom;
@@ -194,6 +204,8 @@ private:
 	std::vector<std::string> m_noPics;    // models a picture cannot be made of
 	char m_szPics[SKIN_FILE + 20];        // the model whose picture is made next
 	int m_iWait;
+	char m_szOuter[SKIN_FILE];            // the design whose p_ and w_ pictures were checked
+	int m_iOuter;                         // > 0: they are made soon
 
 	CSkinStage m_stage;         // the gun in 3D, read when it is asked for
 	bool m_b3D;
@@ -237,6 +249,7 @@ void CMenuPCGloves::Show( void )
 
 		// the chosen one is in the middle of the list
 		m_iPick[k] = (int)EngFuncs::GetCvarFloat( s_invCvar[k] );
+		if( k == INV_KNIFE ) ChosenKnife();
 		m_scroll[k] = pcListState_t();
 		for( int i = 0; i < m_iCount[k]; i++ )
 			if( m_list[k][i].number == m_iPick[k] )
@@ -516,7 +529,10 @@ void CMenuPCGloves::ReadSkins( void )
 	m_noPics.clear();
 	m_b3D = false;
 	m_bToCard = true;
+	m_szOuter[0] = 0;
+	m_iOuter = 0;
 
+	for( int i = GUN_COUNT; i < ALL_COUNT; i++ ) Q_strncpy( m_gunPick[i], "0", sizeof( m_gunPick[i] ));
 	for( int i = 0; i < GUN_COUNT; i++ )
 	{
 		char cvar[32];
@@ -631,16 +647,56 @@ void CMenuPCGloves::ReadSkins( void )
 	AddDesigns();
 }
 
+// "v_knife_5" -> 5
+static int KnifeNumber( const char *model )
+{
+	const int n = !strnicmp( model, "v_knife_", 8 ) ? atoi( model + 8 ) : 0;
+	return n > 0 && n <= INV_MAX ? n : 0;
+}
+
+// the knife in cl_skin_knife goes before the number in cl_knife_skin, like in the client library
+void CMenuPCGloves::ChosenKnife( void )
+{
+	const char *now = EngFuncs::GetCvarString( "cl_skin_knife" );
+	skinInfo_t info;
+	if( !now || now[0] != '@' || !Skin_Info( now + 1, info )) return;
+	m_iPick[INV_KNIFE] = KnifeNumber( info.model );
+	Q_strncpy( m_gunPick[KNIFE( m_iPick[INV_KNIFE] )], now, sizeof( m_gunPick[0] ));
+}
+
+std::string CMenuPCGloves::Base( int gun )
+{
+	char name[32] = "0";
+	if( gun > KNIFE( 0 )) snprintf( name, sizeof( name ), "v_knife_%d", gun - KNIFE( 0 ));
+	return name;
+}
+
+const char *CMenuPCGloves::Name( int gun )
+{
+	if( gun < GUN_COUNT ) return s_guns[gun].name;
+	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
+		if( KNIFE( m_list[INV_KNIFE][i].number ) == gun ) return m_list[INV_KNIFE][i].name;
+	return m_usual[INV_KNIFE].name;
+}
+
+int CMenuPCGloves::Current( void )
+{
+	if( m_iTab == INV_GUN ) return m_iGunRow;
+	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
+		if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) return KNIFE( m_iPick[INV_KNIFE] );
+	return KNIFE( 0 );
+}
+
 void CMenuPCGloves::AddDesigns( void )
 {
 	std::vector<skinInfo_t> list;
 	Skin_List( list );
 	for( size_t i = 0; i < list.size() && m_iSkins < SKIN_MAX; i++ )
-		for( int g = 0; g < GUN_COUNT; g++ )
+		for( int g = 0; g <= GUN_COUNT; g++ )
 		{
-			if( stricmp( list[i].gun, s_guns[g].key )) continue;
+			if( stricmp( list[i].gun, Key( g ))) continue;
 			skin_t &k = m_skin[m_iSkins++];
-			k.gun = g;
+			k.gun = g < GUN_COUNT ? g : KNIFE( KnifeNumber( list[i].model ));
 			snprintf( k.file, sizeof( k.file ), "@%s", list[i].id );
 			CopyName( k.name, list[i].name, sizeof( k.name ));
 			Skin_PicName( list[i].gun, list[i].model, list[i].id, false, k.icon, sizeof( k.icon ));
@@ -662,21 +718,30 @@ const CMenuPCGloves::skin_t *CMenuPCGloves::Skin( int gun, int n ) const
 void CMenuPCGloves::GunPicture( int gun, const skin_t *k, bool card, int x, int y, int w, int h )
 {
 	char path[128];
-	const char *model = k ? k->file : "0";
+	const std::string base = Base( gun );
+	const char *model = k ? k->file : base.c_str();
 	bool usual = false;
-	if( k && k->file[0] == '@' ) Skin_PicName( s_guns[gun].key, "0", k->file + 1, card, path, sizeof( path ));
+	if( k && k->file[0] == '@' ) Skin_PicName( Key( gun ), "0", k->file + 1, card, path, sizeof( path ));
 	else if( k && k->icon[0] ) Q_strncpy( path, k->icon, sizeof( path ));
 	else
 	{
-		const std::string id = k ? model : std::string( "0" ) + s_guns[gun].key;
+		const std::string id = strcmp( model, "0" ) ? model : std::string( "0" ) + Key( gun );
+		const int knife = gun - KNIFE( 0 );
+		bool none = false;
 		for( size_t i = 0; i < m_noPics.size(); i++ )
 			if( m_noPics[i] == id )
 			{
+				if( knife >= 0 && ( m_big[INV_KNIFE][knife] || m_icon[INV_KNIFE][knife] ))
+				{
+					none = true;
+					break;
+				}
 				if( !card ) PC_Text( Font(), x, y, w, h, L( "This model cannot be shown" ), g_pcScheme.textDim, QM_CENTER );
 				return;
 			}
-		Skin_PicName( s_guns[gun].key, model, NULL, card, path, sizeof( path ));
-		usual = true;
+		if( none ) IconName( INV_KNIFE, knife, path, sizeof( path ), m_big[INV_KNIFE][knife] != 0 ); // a ready made one
+		else Skin_PicName( Key( gun ), model, NULL, card, path, sizeof( path ));
+		usual = !none;
 	}
 	const HIMAGE pic = Skin_Pic( path );
 	if( !pic && usual )
@@ -699,7 +764,8 @@ void CMenuPCGloves::GunPicture( int gun, const skin_t *k, bool card, int x, int 
 void CMenuPCGloves::Look( int gun, const skin_t *k, int x, int y, int w, int h )
 {
 	char want[80];
-	snprintf( want, sizeof( want ), "%s/%s", s_guns[gun].key, k ? k->file : "0" );
+	const std::string base = Base( gun );
+	snprintf( want, sizeof( want ), "%s/%s", Key( gun ), k ? k->file : base.c_str( ));
 	if( strcmp( want, m_szLook ))
 	{
 		// the first time only the message is drawn
@@ -713,8 +779,8 @@ void CMenuPCGloves::Look( int gun, const skin_t *k, int x, int y, int w, int h )
 		m_stage.view.Reset();
 		m_stage.view.yaw = 25;
 		m_stage.view.pitch = 10;
-		if( k && k->file[0] == '@' ) Skin_LoadGun( m_stage.gun, s_guns[gun].key, "0", k->file + 1 );
-		else Skin_LoadGun( m_stage.gun, s_guns[gun].key, k ? k->file : "0", NULL );
+		if( k && k->file[0] == '@' ) Skin_LoadGun( m_stage.gun, Key( gun ), "0", k->file + 1 );
+		else Skin_LoadGun( m_stage.gun, Key( gun ), k ? k->file : base.c_str(), NULL );
 		m_stage.Dirty();
 	}
 	if( !m_stage.gun.Loaded( ))
@@ -775,7 +841,7 @@ void CMenuPCGloves::Cards( int gun, int count, int sel )
 		else CardFill( cx, y, cw, h - nh, PackRGBA( 76, 81, 93, 255 ));
 		GunPicture( gun, skin, true, cx + U( 3 ), y, cw - U( 6 ), h - nh );
 		CardFill( cx, y + h - nh, cw, nh, PackRGBA( 34, 40, 36, 255 ));
-		PC_Text( Font(), cx + U( 3 ), y + h - nh, cw - U( 6 ), nh, skin ? skin->name : L( "Usual gun" ), i == sel ? s.textBright : s.text, QM_CENTER );
+		PC_Text( Font(), cx + U( 3 ), y + h - nh, cw - U( 6 ), nh, skin ? skin->name : L( gun < GUN_COUNT ? "Usual gun" : "Usual look" ), i == sel ? s.textBright : s.text, QM_CENTER );
 		if( i != sel ) continue;
 		const int t = Q_max( 2, U( 2 ));
 		CardFill( cx, y, cw, t, s.accent );
@@ -797,20 +863,20 @@ static void GunDesigned( const char *id ) { if( s_pPCGloves ) s_pPCGloves->Desig
 
 void CMenuPCGloves::Designed( const char *id )
 {
-	char keep[GUN_COUNT][SKIN_FILE];
+	static char keep[ALL_COUNT][SKIN_FILE];
 	memcpy( keep, m_gunPick, sizeof( keep ));
 	ReadSkins();
 	memcpy( m_gunPick, keep, sizeof( keep ));
 	m_szLook[0] = 0;
-	if( id ) snprintf( m_gunPick[m_iGunRow], sizeof( m_gunPick[0] ), "@%s", id );
+	if( id ) snprintf( m_gunPick[Current()], sizeof( m_gunPick[0] ), "@%s", id );
 }
 
 void CMenuPCGloves::OnMessage( int id, int button )
 {
-	char *pick = m_gunPick[m_iGunRow];
+	char *pick = m_gunPick[Current()];
 	if( id != MSG_DELETE || button != 0 || pick[0] != '@' ) return;
 	char cvar[32];
-	snprintf( cvar, sizeof( cvar ), "cl_skin_%s", s_guns[m_iGunRow].key );
+	snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( Current( )));
 	if( HasCvar( cvar ) && !strcmp( EngFuncs::GetCvarString( cvar ), pick ))
 		EngFuncs::CvarSetString( cvar, "0" ); // its files are gone, also when Cancel is pressed after this
 	Skin_Delete( pick + 1 );
@@ -823,16 +889,20 @@ void CMenuPCGloves::PageGuns( void )
 	const pcScheme_t &s = g_pcScheme;
 	const int x = X( INV_BOX_X ), y = Y( INV_TOP ), w = X( INV_BOX_X + INV_BOX_W ) - x, h = U( INV_H );
 
-	m_iRow = m_iGunRow;
-	const int row = DarkList( INV_ID_LIST + INV_GUN, INV_LIST_X, INV_LIST_W, GUN_COUNT, INV_ROW_H, m_gunScroll );
-	if( row >= 0 && row != m_iGunRow )
+	const bool knives = m_iTab == INV_KNIFE;
+	m_iRow = knives ? 0 : m_iGunRow; // DrawListRow marks it
+	for( int i = 0; knives && i < m_iCount[INV_KNIFE]; i++ )
+		if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) m_iRow = i + 1;
+	const int row = DarkList( INV_ID_LIST + m_iTab, INV_LIST_X, INV_LIST_W, knives ? m_iCount[INV_KNIFE] + 1 : GUN_COUNT, INV_ROW_H, knives ? m_scroll[INV_KNIFE] : m_gunScroll );
+	if( row >= 0 && row != m_iRow )
 	{
-		m_iGunRow = row;
+		if( knives ) m_iPick[INV_KNIFE] = Item( row ).number;
+		else m_iGunRow = row;
 		m_bToCard = true;
 		m_b3D = false;
 	}
 
-	const int gun = m_iGunRow;
+	const int gun = Current();
 	int count = 0, sel = 0;
 	for( const skin_t *n; ( n = Skin( gun, count + 1 )) != NULL; )
 		if( !stricmp( n->file, m_gunPick[gun] )) sel = ++count;
@@ -867,7 +937,9 @@ void CMenuPCGloves::PageGuns( void )
 			if( !in.down ) { m_iActive = 0; in.released = false; }
 		}
 	}
-	else if( m_szMissing[0] )
+	else if( knives && !m_iCount[INV_KNIFE] )
+		LabelWrap( INV_BOX_X + 12, INV_TOP + 6, INV_BOX_W - 150, 44, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
+	else if( !knives && m_szMissing[0] )
 	{
 		char txt[160];
 		snprintf( txt, sizeof( txt ), "%s %s", L( "In the list but not found:" ), m_szMissing );
@@ -878,7 +950,7 @@ void CMenuPCGloves::PageGuns( void )
 	char txt[128];
 	UI_FillRect( x, ty, w, th, PackRGBA( 38, 42, 46, 255 ));
 	const bool own = skin && skin->file[0] == '@';
-	snprintf( txt, sizeof( txt ), own ? "%s: %s (%s)" : "%s: %s", s_guns[gun].name, skin ? skin->name : L( "Usual gun" ), L( "own work" ));
+	snprintf( txt, sizeof( txt ), own ? "%s: %s (%s)" : "%s: %s", Name( gun ), skin ? skin->name : L( knives ? "Usual look" : "Usual gun" ), L( "own work" ));
 	PC_Text( m_fName.GetPx( s.titleFont, U( 16 )), x + U( 14 ), ty, w - U( 90 ), th, txt, s.textBright, QM_LEFT );
 	snprintf( txt, sizeof( txt ), "%d / %d", sel + 1, count + 1 );
 	PC_Text( Font(), x + w - U( 80 ), ty, U( 68 ), th, txt, s.textDim, QM_RIGHT );
@@ -892,27 +964,39 @@ void CMenuPCGloves::PageGuns( void )
 		// starts from the gun that is chosen, a design from the model it was made on
 		char model[SKIN_FILE];
 		skinInfo_t info;
-		Q_strncpy( model, skin && !own ? skin->file : "0", sizeof( model ));
+		Q_strncpy( model, skin && !own ? skin->file : Base( gun ).c_str(), sizeof( model ));
 		if( own && Skin_Info( id, info )) Q_strncpy( model, info.model, sizeof( model ));
 		m_b3D = false;
-		Skin_Design( s_guns[gun].key, s_guns[gun].name, model, NULL, GunDesigned );
+		Skin_Design( Key( gun ), Name( gun ), model, NULL, GunDesigned );
 		return;
 	}
 	if( Button( 911, INV_BOX_X + 156, 443, 80, 36, "Edit", false, own ))
 	{
 		m_b3D = false;
-		Skin_Design( s_guns[gun].key, s_guns[gun].name, "0", id, GunDesigned );
+		Skin_Design( Key( gun ), Name( gun ), "0", id, GunDesigned );
 		return;
 	}
 	if( Button( 912, INV_BOX_X + 244, 443, 80, 36, "Delete", false, own ))
-		Message( MSG_DELETE, "Guns", "Delete this skin? It cannot be brought back.", "Delete", "Cancel" );
+		Message( MSG_DELETE, s_invTabs[m_iTab], "Delete this skin? It cannot be brought back.", "Delete", "Cancel" );
 
 	// ---- one missing picture ----
 	if( m_szPics[0] && --m_iWait < 0 )
 	{
-		if( !Skin_ModelPics( s_guns[gun].key, m_szPics, true ))
-			m_noPics.push_back( strcmp( m_szPics, "0" ) ? std::string( m_szPics ) : std::string( "0" ) + s_guns[gun].key );
+		if( !Skin_ModelPics( Key( gun ), m_szPics, true ))
+			m_noPics.push_back( strcmp( m_szPics, "0" ) ? std::string( m_szPics ) : std::string( "0" ) + Key( gun ));
 		m_szPics[0] = 0;
+	}
+
+	// ---- a design without pictures for the p_ and w_ models, from before there were any ----
+	if( own && strcmp( m_szOuter, skin->file ))
+	{
+		Q_strncpy( m_szOuter, skin->file, sizeof( m_szOuter ));
+		m_iOuter = Skin_NeedsOuter( id ) ? 3 : 0;
+	}
+	if( own && m_iOuter > 0 )
+	{
+		PC_Text( Font(), x, y + U( 30 ), w, U( 24 ), L( "Making the picture..." ), s.textBright, QM_CENTER );
+		if( --m_iOuter == 0 ) Skin_MakeOuter( id );
 	}
 }
 
@@ -1048,12 +1132,6 @@ void CMenuPCGloves::Page( void )
 	// how to add some, on top of the empty picture
 	const float x = INV_BOX_X + 20, w = INV_BOX_W - 40;
 	UI_FillRect( X( INV_BOX_X ), Y( INV_TOP ), U( INV_BOX_W ), U( INV_H - INV_CAP_H ), g_pcScheme.bgDark );
-	if( kind == INV_KNIFE )
-	{
-		LabelWrap( x, 100, w, 60, "No knives in the list. The models are models/knife/v_knife_1.mdl, v_knife_2.mdl..." );
-		LabelWrap( x, 160, w, 60, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
-		return;
-	}
 	LabelWrap( x, 100, w, 60, kind == INV_FEMALE ? "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp..."
 		: "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp..." );
 	LabelWrap( x, 160, w, 60, "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black" );
@@ -1065,9 +1143,9 @@ void CMenuPCGloves::DrawContents( void )
 	if( kind >= 0 ) m_iTab = kind;
 	if( in.pressed && m_iActive > 0 ) m_iActive = 0; // a button that was left with the finger down
 
-	if( !HasCvar( m_iTab == INV_GUN ? "cl_skin_ak47" : s_invCvar[m_iTab] ))
+	if( !HasCvar( m_iTab == INV_GUN ? "cl_skin_ak47" : ( m_iTab == INV_KNIFE ? "cl_skin_knife" : s_invCvar[m_iTab] )))
 		LabelWrap( INV_LIST_X + 20, 100, 640, 60, "This needs the new client library." );
-	else if( m_iTab == INV_GUN ) PageGuns();
+	else if( m_iTab == INV_GUN || m_iTab == INV_KNIFE ) PageGuns();
 	else Page();
 
 	if( Skin_MainButton( this, 901, 712, 443, 114, 36, "OK" ))
@@ -1075,12 +1153,13 @@ void CMenuPCGloves::DrawContents( void )
 		for( int k = 0; k < INV_COUNT; k++ )
 			if( HasCvar( s_invCvar[k] ) && m_iPick[k] != (int)EngFuncs::GetCvarFloat( s_invCvar[k] ))
 				SetCvarValue( s_invCvar[k], (float)m_iPick[k] );
-		for( int i = 0; i < GUN_COUNT; i++ )
+		for( int i = 0; i <= GUN_COUNT; i++ )
 		{
 			char cvar[32];
-			snprintf( cvar, sizeof( cvar ), "cl_skin_%s", s_guns[i].key );
-			if( HasCvar( cvar ) && strcmp( EngFuncs::GetCvarString( cvar ), m_gunPick[i] ))
-				EngFuncs::CvarSetString( cvar, m_gunPick[i] );
+			const char *pick = m_gunPick[i < GUN_COUNT ? i : KNIFE( Q_max( 0, Q_min( INV_MAX, m_iPick[INV_KNIFE] )))];
+			snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( i ));
+			if( HasCvar( cvar ) && strcmp( EngFuncs::GetCvarString( cvar ), pick ))
+				EngFuncs::CvarSetString( cvar, pick );
 		}
 		EngFuncs::ClientCmd( false, "host_writeconfig\n" );
 		ForgetSavedCvars();

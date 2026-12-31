@@ -91,10 +91,11 @@ void CSkinGun::Clear( void )
 	seed = 1;
 	len = 1;
 	for( int i = 0; i < 3; i++ ) mins[i] = maxs[i] = center[i] = 0;
-	for( int i = 0; i < 9; i++ ) tint[i] = i % 4 ? 0.0f : 1.0f;
+	for( int i = 0; i < 9; i++ ) tint[i] = turn[i] = i % 4 ? 0.0f : 1.0f;
+	move[0] = move[1] = move[2] = 0;
 }
 
-bool CSkinGun::Load( const skByte *data, int size, findPic_t find, bool onlyLook )
+bool CSkinGun::Load( const skByte *data, int size, findPic_t find, int kind, bool onlyLook, int most )
 {
 	Clear();
 	const mdl_t m = { data, size };
@@ -161,7 +162,7 @@ bool CSkinGun::Load( const skByte *data, int size, findPic_t find, bool onlyLook
 					const float v[3] = { m.F( src ), m.F( src + 4 ), m.F( src + 8 ) };
 					float *t = isN ? &N[i * 3] : &P[i * 3];
 					for( int r = 0; r < 3; r++ ) t[r] = Dot3( w + r * 4, v ) + ( isN ? 0 : w[r * 4 + 3] );
-					t[1] = -t[1]; // the game shows view models mirrored
+					if( kind == GUN ) t[1] = -t[1]; // the game shows these mirrored
 				}
 				for( int k = 0; k < nm; k++ )
 				{
@@ -243,8 +244,8 @@ bool CSkinGun::Load( const skByte *data, int size, findPic_t find, bool onlyLook
 		if( tex[i].srcW > 512 || tex[i].srcH > 512 ) big = true;
 	}
 	int mul = 1, div = 1;
-	while( !big && !onlyLook && mul < 4 && total * mul * mul * 4 <= SK_MAX_TEXELS ) mul *= 2;
-	while( total / ( div * div ) > SK_MAX_TEXELS ) div *= 2;
+	while( !big && !onlyLook && mul < 4 && total * mul * mul * 4 <= (size_t)most ) mul *= 2;
+	while( total / ( div * div ) > (size_t)most ) div *= 2;
 	for( size_t i = 0; i < tex.size(); i++ )
 	{
 		skTex_t &x = tex[i];
@@ -288,8 +289,34 @@ bool CSkinGun::Load( const skByte *data, int size, findPic_t find, bool onlyLook
 	}
 
 	// ---- parts put away from the gun (a second magazine under the floor...) are not drawn ----
-	std::vector<bool> away;
-	FindAway( got, draw, away );
+	std::vector<bool> away( got.size(), false );
+	if( kind != OUTER ) FindAway( got, draw, away );
+
+	// ---- a knife is held in any direction ----
+	if( kind == KNIFE )
+	{
+		std::vector<float> hands; // places of the fingers
+		for( int b = 0; b < nb; b++ )
+		{
+			std::string s = m.Str( bo + b * BONE_SIZE, 32 );
+			for( size_t i = 0; i < s.size(); i++ ) s[i] = (char)tolower( (skByte)s[i] );
+			if( Has( s, "hand" ) || Has( s, "finger" ) || Has( s, "thumb" ))
+				for( int q = 0; q < 3; q++ ) hands.push_back( world[b * 12 + q * 4 + 3] );
+		}
+		std::vector<tri_t> held;
+		for( size_t i = 0; i < got.size(); i++ ) if( draw[i] && !away[i] ) held.push_back( got[i] );
+		LayFlat( held, hands );
+		for( size_t i = 0; i < got.size(); i++ )
+			for( int j = 0; j < 3; j++ )
+			{
+				const float p[3] = { got[i].p[j][0], got[i].p[j][1], got[i].p[j][2] }, n[3] = { got[i].n[j][0], got[i].n[j][1], got[i].n[j][2] };
+				for( int q = 0; q < 3; q++ )
+				{
+					got[i].p[j][q] = Dot3( turn + q * 3, p ) + move[q];
+					got[i].n[j][q] = Dot3( turn + q * 3, n );
+				}
+			}
+	}
 
 	bool any = false;
 	for( size_t i = 0; i < got.size(); i++ )
@@ -314,6 +341,7 @@ bool CSkinGun::Load( const skByte *data, int size, findPic_t find, bool onlyLook
 	for( int q = 0; q < 3; q++ ) center[q] = ( mins[q] + maxs[q] ) / 2;
 	len = std::max( std::max( maxs[0] - mins[0], ( maxs[2] - mins[2] ) * .8f ), .5f );
 	tris.swap( got );
+	if( kind == OUTER ) { szError = ""; return true; }
 	if( !onlyLook ) Bake();
 	else
 	{
@@ -332,11 +360,12 @@ static int Root( std::vector<int> &up, int i )
 	return i;
 }
 
-// faces that share a point are one part; parts close to the largest one are the gun
-void CSkinGun::FindAway( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<bool> &away )
+// faces that share a point are one part; parts close to each other are one group. The first
+// group is the one with the largest part. Faces that are not drawn get -1.
+int CSkinGun::Groups( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<int> &group, std::vector<float> &areas )
 {
 	struct point_t { float p[3]; int tri; bool operator<( const point_t &o ) const { return p[0] != o.p[0] ? p[0] < o.p[0] : ( p[1] != o.p[1] ? p[1] < o.p[1] : p[2] < o.p[2] ); } };
-	struct part_t { float box[6], area; bool gun; };
+	struct part_t { float box[6], area; int group; };
 	std::vector<point_t> pts;
 	std::vector<int> up( got.size( ));
 	for( size_t i = 0; i < got.size(); i++ )
@@ -354,14 +383,13 @@ void CSkinGun::FindAway( const std::vector<tri_t> &got, const std::vector<bool> 
 
 	std::vector<part_t> parts;
 	std::vector<int> part( got.size(), -1 );
-	float total = 0;
 	for( size_t i = 0; i < got.size(); i++ )
 	{
 		if( !draw[i] ) continue;
 		int &n = part[Root( up, (int)i )];
 		if( n < 0 )
 		{
-			const part_t e = {{ 1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f }, 0, false };
+			const part_t e = {{ 1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f }, 0, -1 };
 			n = (int)parts.size();
 			parts.push_back( e );
 		}
@@ -378,34 +406,427 @@ void CSkinGun::FindAway( const std::vector<tri_t> &got, const std::vector<bool> 
 				e.box[q + 3] = std::max( e.box[q + 3], t.p[j][q] );
 			}
 		}
-		const float c[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }, s = sqrt( Dot3( c, c ));
-		e.area += s;
-		total += s;
+		const float c[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+		e.area += sqrt( Dot3( c, c ));
 	}
-	away.assign( got.size(), false );
-	if( parts.empty( )) return;
+	group.assign( got.size(), -1 );
+	areas.clear();
+	if( parts.empty( )) return 0;
 
-	size_t main = 0;
-	for( size_t i = 1; i < parts.size(); i++ ) if( parts[i].area > parts[main].area ) main = i;
-	parts[main].gun = true;
-	const float gap = .04f * std::max( parts[main].box[3] - parts[main].box[0], parts[main].box[5] - parts[main].box[2] ) + .05f;
-	for( bool more = true; more; )
+	float gap = 0;
+	for( ;; )
 	{
-		more = false;
+		int main = -1;
 		for( size_t i = 0; i < parts.size(); i++ )
-			for( size_t j = 0; j < parts.size() && !parts[i].gun; j++ )
+			if( parts[i].group < 0 && ( main < 0 || parts[i].area > parts[main].area )) main = (int)i;
+		if( main < 0 ) break;
+		const int id = (int)areas.size();
+		if( !id ) gap = .04f * std::max( parts[main].box[3] - parts[main].box[0], std::max( parts[main].box[4] - parts[main].box[1], parts[main].box[5] - parts[main].box[2] )) + .05f;
+		areas.push_back( parts[main].area );
+		parts[main].group = id;
+		std::vector<int> todo( 1, main );
+		while( !todo.empty( ))
+		{
+			const part_t p = parts[todo.back( )];
+			todo.pop_back();
+			for( size_t i = 0; i < parts.size(); i++ )
 			{
-				bool near = parts[j].gun;
+				bool near = parts[i].group < 0;
 				for( int q = 0; q < 3 && near; q++ )
-					near = parts[i].box[q] < parts[j].box[q + 3] + gap && parts[i].box[q + 3] > parts[j].box[q] - gap;
-				if( near ) parts[i].gun = more = true;
+					near = parts[i].box[q] < p.box[q + 3] + gap && parts[i].box[q + 3] > p.box[q] - gap;
+				if( !near ) continue;
+				parts[i].group = id;
+				areas[id] += parts[i].area;
+				todo.push_back( (int)i );
 			}
+		}
 	}
-	float gun = 0;
-	for( size_t i = 0; i < parts.size(); i++ ) if( parts[i].gun ) gun += parts[i].area;
-	if( gun < total * .7f ) return; // two guns, one in each hand
 	for( size_t i = 0; i < got.size(); i++ )
-		if( draw[i] ) away[i] = !parts[part[Root( up, (int)i )]].gun;
+		if( draw[i] ) group[i] = parts[part[Root( up, (int)i )]].group;
+	return (int)areas.size();
+}
+
+void CSkinGun::FindAway( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<bool> &away )
+{
+	std::vector<int> group;
+	std::vector<float> areas;
+	float total = 0;
+	const int n = Groups( got, draw, group, areas );
+	away.assign( got.size(), false );
+	for( int i = 0; i < n; i++ ) total += areas[i];
+	if( !n || areas[0] < total * .7f ) return; // two guns, one in each hand
+	for( size_t i = 0; i < got.size(); i++ ) away[i] = group[i] > 0;
+}
+
+// ---------------------------------------------------------------------------
+// how a model lies
+// ---------------------------------------------------------------------------
+// eigenvectors of a symmetric n x n matrix, in the rows of v, the largest value first
+static void Eigen( float *a, int n, float *v )
+{
+	for( int i = 0; i < n * n; i++ ) v[i] = i % ( n + 1 ) ? 0.0f : 1.0f;
+	for( int sweep = 0; sweep < 24; sweep++ )
+		for( int p = 0; p < n; p++ )
+			for( int q = p + 1; q < n; q++ )
+			{
+				const float apq = a[p * n + q];
+				if( fabs( apq ) < 1e-12f ) continue;
+				const float th = ( a[q * n + q] - a[p * n + p] ) / ( 2 * apq );
+				const float t = ( th < 0 ? -1 : 1 ) / ( (float)fabs( th ) + (float)sqrt( th * th + 1 )), c = 1 / (float)sqrt( t * t + 1 ), s = t * c;
+				for( int k = 0; k < n; k++ )
+				{
+					const float x = a[k * n + p], y = a[k * n + q];
+					a[k * n + p] = c * x - s * y;
+					a[k * n + q] = s * x + c * y;
+				}
+				for( int k = 0; k < n; k++ )
+				{
+					const float x = a[p * n + k], y = a[q * n + k];
+					a[p * n + k] = c * x - s * y;
+					a[q * n + k] = s * x + c * y;
+					const float X = v[p * n + k], Y = v[q * n + k];
+					v[p * n + k] = c * X - s * Y;
+					v[q * n + k] = s * X + c * Y;
+				}
+			}
+	for( int i = 0; i < n; i++ )
+	{
+		int m = i;
+		for( int k = i + 1; k < n; k++ ) if( a[k * n + k] > a[m * n + m] ) m = k;
+		if( m == i ) continue;
+		std::swap( a[i * n + i], a[m * n + m] );
+		for( int k = 0; k < n; k++ ) std::swap( v[i * n + k], v[m * n + k] );
+	}
+}
+
+static void Cross( const float *a, const float *b, float *o )
+{
+	o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// middle, size and the long, the high and the flat direction (rows, right handed) of a cloud of points
+static float Axes( const std::vector<float> &p, float mid[3], float ax[9] )
+{
+	const int n = (int)p.size() / 3;
+	float c[9] = { 0 };
+	mid[0] = mid[1] = mid[2] = 0;
+	for( int i = 0; i < n * 3; i++ ) mid[i % 3] += p[i] / n;
+	for( int i = 0; i < n; i++ )
+		for( int j = 0; j < 9; j++ ) c[j] += ( p[i * 3 + j / 3] - mid[j / 3] ) * ( p[i * 3 + j % 3] - mid[j % 3] ) / n;
+	const float size = sqrt( c[0] + c[4] + c[8] );
+	Eigen( c, 3, ax );
+	Cross( ax, ax + 3, ax + 6 );
+	return std::max( size, 1e-4f );
+}
+
+// n points spread evenly over the faces
+void CSkinGun::Sample( const std::vector<tri_t> &from, const std::vector<int> &which, int n, std::vector<float> &out )
+{
+	std::vector<float> sum;
+	float total = 0;
+	for( size_t i = 0; i < which.size(); i++ )
+	{
+		const tri_t &t = from[which[i]];
+		float a[3], b[3], c[3];
+		for( int q = 0; q < 3; q++ ) { a[q] = t.p[1][q] - t.p[0][q]; b[q] = t.p[2][q] - t.p[0][q]; }
+		Cross( a, b, c );
+		sum.push_back( total += sqrt( Dot3( c, c )));
+	}
+	out.clear();
+	if( total <= 0 ) return;
+	size_t at = 0;
+	for( int i = 0; i < n; i++ )
+	{
+		const float want = ( i + .5f ) * total / n;
+		while( at + 1 < sum.size() && sum[at] < want ) at++;
+		const tri_t &t = from[which[at]];
+		float u = (float)fmod( i * .7548777f + .5f, 1.0f ), v = (float)fmod( i * .5698403f + .5f, 1.0f );
+		if( u + v > 1 ) { u = 1 - u; v = 1 - v; }
+		for( int q = 0; q < 3; q++ ) out.push_back( t.p[0][q] + u * ( t.p[1][q] - t.p[0][q] ) + v * ( t.p[2][q] - t.p[0][q] ));
+	}
+}
+
+// long side along x with the tip in front, flat side to the viewer, not upside down
+void CSkinGun::LayFlat( std::vector<tri_t> &got, const std::vector<float> &hands )
+{
+	std::vector<int> all;
+	std::vector<float> pts;
+	float mid[3], ax[9];
+	for( size_t i = 0; i < got.size(); i++ ) all.push_back( (int)i );
+	Sample( got, all, 1500, pts );
+	if( pts.empty( )) return;
+	Axes( pts, mid, ax );
+
+	// the handle is where the fingers are: those near the knife, the other hand is farther away
+	float sum = 0, weight = 0;
+	for( size_t h = 0; h + 2 < hands.size(); h += 3 )
+	{
+		float best = 1e9f;
+		for( size_t i = 0; i < pts.size(); i += 3 )
+		{
+			const float d[3] = { pts[i] - hands[h], pts[i + 1] - hands[h + 1], pts[i + 2] - hands[h + 2] };
+			best = std::min( best, Dot3( d, d ));
+		}
+		const float d[3] = { hands[h] - mid[0], hands[h + 1] - mid[1], hands[h + 2] - mid[2] }, w = 1 / ( .3f + best );
+		sum += w * Dot3( d, ax );
+		weight += w;
+	}
+	const float away = weight > 0 ? -sum : ( fabs( ax[2] ) > .5f ? ax[2] : ax[0] ); // no bones with such names: up or in front
+	if( away < 0 ) for( int q = 0; q < 3; q++ ) ax[q] = -ax[q];
+	if( ax[5] < 0 ) for( int q = 0; q < 3; q++ ) ax[3 + q] = -ax[3 + q];
+	// x = long, z = high, y = z cross x
+	Cross( ax + 3, ax, ax + 6 );
+	for( int q = 0; q < 3; q++ )
+	{
+		turn[q] = ax[q];
+		turn[3 + q] = ax[6 + q];
+		turn[6 + q] = ax[3 + q];
+	}
+	for( int q = 0; q < 3; q++ ) move[q] = -Dot3( turn + q * 3, mid );
+}
+
+static void Put( const float *r, const float *t, float s, const float *p, float *o )
+{
+	for( int q = 0; q < 3; q++ ) o[q] = s * Dot3( r + q * 3, p ) + t[q];
+}
+
+// nearest points of b for all of a; returns the middle distance without the worst fifth
+static float Nearest( const std::vector<float> &a, const std::vector<float> &b, std::vector<int> &to, std::vector<float> &dist, float &limit )
+{
+	const size_t n = a.size() / 3;
+	to.resize( n );
+	dist.resize( n );
+	for( size_t i = 0; i < n; i++ )
+	{
+		float best = 1e18f;
+		const float x = a[i * 3], y = a[i * 3 + 1], z = a[i * 3 + 2];
+		for( size_t j = 0; j < b.size(); j += 3 )
+		{
+			const float dx = b[j] - x, dy = b[j + 1] - y, dz = b[j + 2] - z, d = dx * dx + dy * dy + dz * dz;
+			if( d < best ) { best = d; to[i] = (int)j; }
+		}
+		dist[i] = sqrt( best );
+	}
+	std::vector<float> s( dist );
+	std::sort( s.begin(), s.end( ));
+	const size_t keep = std::max( (size_t)1, n * 4 / 5 );
+	float sum = 0;
+	for( size_t i = 0; i < keep; i++ ) sum += s[i];
+	limit = s[keep - 1];
+	return sum / keep;
+}
+
+// Turns, moves and sizes b so that it lies on a. The two may be made by different people and one
+// may miss parts (many v_ guns have no stock): the points that fit worst are left out.
+float CSkinGun::Match( const std::vector<tri_t> &a, const std::vector<int> &wa, const std::vector<tri_t> &b, const std::vector<int> &wb, same_t &best )
+{
+	struct try_t { same_t m; float score; bool operator<( const try_t &o ) const { return score < o.score; } };
+	std::vector<try_t> tries;
+	float am[3], bm[3], aa[9], ba[9], la = 1;
+	for( int i = 0; i < 9; i++ ) best.r[i] = i % 4 ? 0.0f : 1.0f;
+	best.t[0] = best.t[1] = best.t[2] = 0;
+	best.s = 1;
+
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		std::vector<float> A, B;
+		Sample( a, wa, pass ? 450 : 110, A );
+		Sample( b, wb, pass ? 450 : 110, B );
+		if( A.empty() || B.empty( )) return 1;
+		if( !pass )
+		{
+			std::vector<float> P;
+			Sample( b, wb, 1500, P );
+			const float bs = Axes( P, bm, ba );
+			Sample( a, wa, 1500, P );
+			const float as = Axes( P, am, aa );
+			la = as * 3.4f; // about the length
+			for( int way = 0; way < 4; way++ )
+				for( int lean = -1; lean <= 1; lean++ )
+					for( int size = -1; size <= 1; size++ )
+						for( int shift = -1; shift <= 1; shift++ )
+						{
+							const float x = way & 1 ? -1.0f : 1.0f, y = way & 2 ? -1.0f : 1.0f, an = lean * .45f, c = cos( an ), s = sin( an );
+							try_t t;
+							float to[9]; // the directions b gets
+							for( int q = 0; q < 3; q++ )
+							{
+								to[q] = x * ( c * aa[q] + s * aa[3 + q] );
+								to[3 + q] = y * ( -s * aa[q] + c * aa[3 + q] );
+							}
+							Cross( to, to + 3, to + 6 );
+							for( int r = 0; r < 3; r++ )
+								for( int q = 0; q < 3; q++ )
+									t.m.r[r * 3 + q] = to[r] * ba[q] + to[3 + r] * ba[3 + q] + to[6 + r] * ba[6 + q];
+							t.m.s = as / bs * ( size < 0 ? .8f : ( size ? 1.25f : 1.0f ));
+							for( int q = 0; q < 3; q++ ) t.m.t[q] = am[q] + aa[q] * shift * .5f * as - t.m.s * Dot3( t.m.r + q * 3, bm );
+							t.score = 0;
+							tries.push_back( t );
+						}
+		}
+		for( size_t n = 0; n < tries.size(); n++ )
+		{
+			same_t &m = tries[n].m;
+			const float s0 = m.s;
+			std::vector<float> C( B.size( )), da, db;
+			std::vector<int> ta, tb;
+			for( int step = 0; ; step++ )
+			{
+				float ca, cb;
+				for( size_t i = 0; i < B.size(); i += 3 ) Put( m.r, m.t, m.s, &B[i], &C[i] );
+				tries[n].score = Nearest( A, C, ta, da, ca ) + Nearest( C, A, tb, db, cb );
+				if( step == ( pass ? 18 : 10 )) break;
+
+				// the best turn, move and size for these pairs
+				float w = 0, ma[3] = { 0 }, mb[3] = { 0 };
+				for( int go = 0; go < 2; go++ )
+				{
+					static float H[9], ss;
+					if( go ) { for( int q = 0; q < 9; q++ ) H[q] = 0; ss = 0; for( int q = 0; q < 3; q++ ) { ma[q] /= w; mb[q] /= w; } }
+					for( size_t i = 0; i < da.size() + db.size(); i++ )
+					{
+						const bool first = i < da.size();
+						const size_t k = first ? i : i - da.size();
+						if( first ? da[k] > ca : db[k] > cb ) continue;
+						const float *p = first ? &A[k * 3] : &A[tb[k]], *q = first ? &B[ta[k]] : &B[k * 3];
+						if( !go )
+						{
+							for( int j = 0; j < 3; j++ ) { ma[j] += p[j]; mb[j] += q[j]; }
+							w++;
+							continue;
+						}
+						for( int r = 0; r < 3; r++ )
+						{
+							for( int j = 0; j < 3; j++ ) H[r * 3 + j] += ( q[r] - mb[r] ) * ( p[j] - ma[j] );
+							ss += ( q[r] - mb[r] ) * ( q[r] - mb[r] );
+						}
+					}
+					if( !go ) continue;
+					float K[16] = {
+						H[0] + H[4] + H[8], H[5] - H[7], H[6] - H[2], H[1] - H[3],
+						H[5] - H[7], H[0] - H[4] - H[8], H[1] + H[3], H[6] + H[2],
+						H[6] - H[2], H[1] + H[3], H[4] - H[0] - H[8], H[5] + H[7],
+						H[1] - H[3], H[6] + H[2], H[5] + H[7], H[8] - H[0] - H[4] }, V[16];
+					Eigen( K, 4, V );
+					const float e = V[0], x = V[1], y = V[2], z = V[3];
+					const float R[9] = {
+						e * e + x * x - y * y - z * z, 2 * ( x * y - e * z ), 2 * ( x * z + e * y ),
+						2 * ( x * y + e * z ), e * e - x * x + y * y - z * z, 2 * ( y * z - e * x ),
+						2 * ( x * z - e * y ), 2 * ( y * z + e * x ), e * e - x * x - y * y + z * z };
+					float top = 0;
+					for( int r = 0; r < 3; r++ )
+						for( int j = 0; j < 3; j++ ) top += R[r * 3 + j] * H[j * 3 + r];
+					memcpy( m.r, R, sizeof( R ));
+					m.s = Clamp( ss > 0 ? top / ss : s0, s0 * .7f, s0 * 1.4f );
+					for( int q = 0; q < 3; q++ ) m.t[q] = ma[q] - m.s * Dot3( m.r + q * 3, mb );
+				}
+			}
+		}
+		std::sort( tries.begin(), tries.end( ));
+		if( !pass && tries.size() > 4 ) tries.resize( 4 );
+	}
+	best = tries[0].m;
+	return tries[0].score / 2 / la;
+}
+
+float CSkinGun::Follow( const CSkinGun &from )
+{
+	std::vector<bool> draw;
+	std::vector<int> ga, gb, wa;
+	std::vector<float> areaA, areaB;
+	for( size_t i = 0; i < from.tris.size(); i++ ) draw.push_back( from.tris[i].tex >= 0 );
+	Groups( from.tris, draw, ga, areaA );
+	draw.clear();
+	for( size_t i = 0; i < tris.size(); i++ ) draw.push_back( tris[i].tex >= 0 );
+	const int n = Groups( tris, draw, gb, areaB );
+	if( areaA.empty() || !n ) return 1;
+
+	// one gun for each hand: every one of them gets the design of the first one
+	float totalA = 0, totalB = 0, worst = 0;
+	for( size_t i = 0; i < areaA.size(); i++ ) totalA += areaA[i];
+	for( int i = 0; i < n; i++ ) totalB += areaB[i];
+	const bool two = areaB[0] < totalB * .7f;
+	for( size_t i = 0; i < ga.size(); i++ ) if( areaA[0] < totalA * .7f ? ga[i] == 0 : ga[i] >= 0 ) wa.push_back( (int)i );
+	std::vector<same_t> how( n );
+	std::vector<bool> done( n, false );
+	for( int g = 0; g < n; g++ )
+	{
+		if( g && ( !two || areaB[g] < areaB[0] * .4f )) continue;
+		std::vector<int> wb;
+		for( size_t i = 0; i < gb.size(); i++ ) if( two ? gb[i] == g : gb[i] >= 0 ) wb.push_back( (int)i );
+		worst = std::max( worst, Match( from.tris, wa, tris, wb, how[g] ));
+		done[g] = true;
+	}
+	for( size_t i = 0; i < tris.size(); i++ )
+	{
+		const same_t &m = how[gb[i] >= 0 && done[gb[i]] ? gb[i] : 0];
+		for( int j = 0; j < 3; j++ )
+		{
+			const float p[3] = { tris[i].p[j][0], tris[i].p[j][1], tris[i].p[j][2] }, d[3] = { tris[i].n[j][0], tris[i].n[j][1], tris[i].n[j][2] };
+			Put( m.r, m.t, m.s, p, tris[i].p[j] );
+			for( int q = 0; q < 3; q++ ) tris[i].n[j][q] = Dot3( m.r + q * 3, d );
+		}
+	}
+	memcpy( mins, from.mins, sizeof( mins ));
+	memcpy( maxs, from.maxs, sizeof( maxs ));
+	memcpy( center, from.center, sizeof( center ));
+	len = from.len;
+	Bake();
+	design = from.design;
+	pics = from.pics;
+	TakePaint( from );
+	Changed();
+	return worst;
+}
+
+// strokes go over by their place: the space around the gun is cut into small boxes
+void CSkinGun::TakePaint( const CSkinGun &from )
+{
+	if( !from.HasPaint( )) return;
+	struct box_t { float c[4], n; };
+	const float cell = from.len / 180;
+	int d[3];
+	for( int q = 0; q < 3; q++ ) d[q] = std::min( 260, (int)(( from.maxs[q] - from.mins[q] ) / cell ) + 3 );
+	std::vector<box_t> grid( (size_t)d[0] * d[1] * d[2] );
+	if( !grid.empty( )) memset( &grid[0], 0, grid.size() * sizeof( box_t ));
+	#define BOX( p, q ) ( (int)floor(( ( p )[q] - from.mins[q] ) / cell ) + 1 )
+	for( int t = 0; t < from.count; t++ )
+	{
+		if( !from.cover[t] ) continue;
+		const int x = BOX( &from.pos[t * 3], 0 ), y = BOX( &from.pos[t * 3], 1 ), z = BOX( &from.pos[t * 3], 2 );
+		if( x < 0 || y < 0 || z < 0 || x >= d[0] || y >= d[1] || z >= d[2] ) continue;
+		box_t &b = grid[( (size_t)z * d[1] + y ) * d[0] + x];
+		const unsigned int c = from.paint[t];
+		const float a = (float)( c >> 24 );
+		for( int i = 0; i < 3; i++ ) b.c[i] += a * ( c >> ( i * 8 ) & 255 );
+		b.c[3] += a;
+		b.n++;
+	}
+	paint.assign( saved.size() * SK_RUN, 0 );
+	for( int t = 0; t < count; t++ )
+	{
+		if( !cover[t] ) continue;
+		const int at[3] = { BOX( &pos[t * 3], 0 ), BOX( &pos[t * 3], 1 ), BOX( &pos[t * 3], 2 ) };
+		box_t s = {{ 0, 0, 0, 0 }, 0 };
+		for( int r = 1; r <= 4 && s.n <= 0; r++ )
+			for( int z = std::max( 0, at[2] - r ); z <= std::min( d[2] - 1, at[2] + r ); z++ )
+				for( int y = std::max( 0, at[1] - r ); y <= std::min( d[1] - 1, at[1] + r ); y++ )
+					for( int x = std::max( 0, at[0] - r ); x <= std::min( d[0] - 1, at[0] + r ); x++ )
+					{
+						const box_t &b = grid[( (size_t)z * d[1] + y ) * d[0] + x];
+						if( b.n <= 0 ) continue;
+						// near boxes count more
+						const float e[3] = { ( x - .5f ) * cell + from.mins[0] - pos[t * 3], ( y - .5f ) * cell + from.mins[1] - pos[t * 3 + 1], ( z - .5f ) * cell + from.mins[2] - pos[t * 3 + 2] };
+						const float w = 1 / ( b.n * ( .3f + Dot3( e, e ) / ( cell * cell ))), k = w * w * b.n;
+						for( int i = 0; i < 4; i++ ) s.c[i] += k * b.c[i];
+						s.n += k * b.n;
+					}
+		if( s.n <= 0 || s.c[3] < s.n ) continue;
+		unsigned int o = (unsigned int)Clamp( s.c[3] / s.n + .5f, 0, 255 ) << 24;
+		for( int i = 0; i < 3; i++ ) o |= (unsigned int)Clamp( s.c[i] / s.c[3] + .5f, 0, 255 ) << ( i * 8 );
+		paint[t] = o;
+	}
+	#undef BOX
 }
 
 // ---------------------------------------------------------------------------
@@ -850,7 +1271,18 @@ void CSkinGun::Camera( const skView_t &v, int w, int h, camera_t &c ) const
 	c.u[2] = c.r[0] * c.f[1] - c.r[1] * c.f[0];
 	if( v.hand )
 	{
-		c.eye[0] = c.eye[1] = c.eye[2] = 0;
+		// a knife was laid flat, the eye goes along
+		float o[3][3];
+		for( int q = 0; q < 3; q++ )
+		{
+			o[0][q] = Dot3( turn + q * 3, c.f );
+			o[1][q] = Dot3( turn + q * 3, c.r );
+			o[2][q] = Dot3( turn + q * 3, c.u );
+			c.eye[q] = move[q];
+		}
+		memcpy( c.f, o[0], sizeof( c.f ));
+		memcpy( c.r, o[1], sizeof( c.r ));
+		memcpy( c.u, o[2], sizeof( c.u ));
 		c.scale = h * .5f / .75f; // the 90 degrees of the game at 4:3
 		return;
 	}

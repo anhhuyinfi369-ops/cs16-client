@@ -98,9 +98,16 @@ public:
 
 	CSkinGun() { Clear(); }
 	void Clear( void );
-	// false: szError. onlyLook: faster, for a picture of the usual gun, nothing can be changed
-	bool Load( const skByte *data, int size, findPic_t find, bool onlyLook = false );
+	// GUN: a v_ model, shown mirrored by the game. KNIFE: a v_ model that is not mirrored, laid
+	// flat along x with the tip in front. OUTER: a p_ or w_ model, Follow has to be called next.
+	enum { GUN = 0, KNIFE, OUTER };
+	// false: szError. onlyLook: faster, for a picture of the usual gun, nothing can be changed.
+	// most: texels at the most
+	bool Load( const skByte *data, int size, findPic_t find, int kind = GUN, bool onlyLook = false, int most = SK_MAX_TEXELS );
 	bool Loaded( void ) const { return !tris.empty(); }
+	// The same weapon seen from outside: finds out how this model lies on the one of the design
+	// and takes the design over. Returns how far they are apart, in lengths of the gun (.01 = good).
+	float Follow( const CSkinGun &from );
 	const char *szError;
 
 	// ---- the design ----
@@ -153,7 +160,14 @@ private:
 	};
 	struct camera_t { float eye[3], f[3], r[3], u[3], scale; bool persp; };
 
+	struct same_t { float r[9], t[3], s; }; // turned, moved and made larger
+
+	static int Groups( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<int> &group, std::vector<float> &areas );
 	static void FindAway( const std::vector<tri_t> &got, const std::vector<bool> &draw, std::vector<bool> &away );
+	void LayFlat( std::vector<tri_t> &got, const std::vector<float> &hands );
+	static void Sample( const std::vector<tri_t> &from, const std::vector<int> &which, int n, std::vector<float> &out );
+	static float Match( const std::vector<tri_t> &a, const std::vector<int> &wa, const std::vector<tri_t> &b, const std::vector<int> &wb, same_t &best );
+	void TakePaint( const CSkinGun &from );
 	void Bake( void );
 	void Under( int texel, skByte out[3] );
 	void Pattern( int texel, float out[3] ) const;
@@ -163,6 +177,7 @@ private:
 
 	std::vector<tri_t> tris;
 	float mins[3], maxs[3], center[3], len;
+	float turn[9], move[3];          // LayFlat: place in the game -> place here
 
 	// for every texel
 	int count;

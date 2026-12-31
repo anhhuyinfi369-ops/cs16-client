@@ -1,8 +1,9 @@
 /*
-PCSkin.h -- [cs16-gunskin] gun skins made in the game: files, live picture and the design window
+PCSkin.h -- [cs16-gunskin] gun and knife skins made in the game: files, live picture and the design window
 
 models/skin/design/<gun>_<n>.txt        name, gun, model, pattern, stickers
 models/skin/design/<gun>_<n>_t<k>.tga   finished picture for texture k of the model, used by the client library
+models/skin/design/<gun>_<n>_p<k>.tga, _w<k>.tga   the same for its p_ and w_ model
 models/skin/design/<gun>_<n>_paint.tga  strokes, to go on with the work later
 models/skin/design/<gun>_<n>_pic.tga, _card.tga   pictures for the menu
 models/skin/pic/<model>_pic.tga, _card.tga        the same for guns without a design, made once
@@ -31,15 +32,19 @@ struct skinInfo_t
 {
 	char id[32];            // file name of the design
 	char gun[16];
-	char model[SKIN_FILE];  // of models/skin/ without .mdl, "0" = the usual gun
+	char model[SKIN_FILE];  // of models/skin/ (knife: models/knife/) without .mdl, "0" = the usual gun
 	char name[48];
 };
 
 void Skin_List( std::vector<skinInfo_t> &out );
 void Skin_Delete( const char *id );
+#define SKIN_KNIFE "knife"  // the key of all knives; model "0" = the usual one, else v_knife_<n>
 // a gun with its design (id NULL = none); false: error text in gun.szError
 bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char *id, bool onlyLook = false );
 bool Skin_Info( const char *id, skinInfo_t &info );
+// designs of the first version have no pictures for the p_ and w_ models: made once
+bool Skin_NeedsOuter( const char *id );
+bool Skin_MakeOuter( const char *id );
 bool Skin_Save( CSkinGun &gun, skinInfo_t &info );        // no id yet: it gets one
 int Skin_StickerPic( CSkinGun &gun, const char *src );    // loads it when needed, -1 = missing
 bool Skin_TextPic( const char *what, skPic_t &out );

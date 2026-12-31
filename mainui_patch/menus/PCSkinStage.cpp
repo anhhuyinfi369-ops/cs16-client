@@ -267,6 +267,52 @@ void Skin_Delete( const char *id )
 	}
 }
 
+// A model, also one that keeps its pictures in a second file <name>t.mdl: put together the way
+// the engine does it.
+static bool ReadModel( const char *path, std::vector<skByte> &out )
+{
+	int size = 0;
+	byte *file = EngFuncs::COM_LoadFile( path, &size );
+	if( !file ) return false;
+	out.assign( file, file + size );
+	EngFuncs::COM_FreeFile( file );
+	int numTex = 1;
+	if( size >= 244 ) memcpy( &numTex, &out[180], 4 );
+	if( numTex ) return true;
+
+	std::string t( path );
+	t.insert( t.size() - 4, "T" );
+	file = EngFuncs::COM_LoadFile( t.c_str(), &size );
+	if( !file )
+	{
+		t[t.size() - 5] = 't';
+		file = EngFuncs::COM_LoadFile( t.c_str(), &size );
+	}
+	if( !file ) return true;
+	int head[6] = { 0 }; // numtextures, textureindex, texturedataindex, numskinref, numskinfamilies, skinindex
+	if( size >= 244 && !memcmp( file, "IDST", 4 )) memcpy( head, file + 180, sizeof( head ));
+	if( head[0] > 0 && head[0] <= 256 && head[1] >= 0 && head[1] <= size - head[0] * 80 && head[5] >= 0 && head[5] <= size )
+	{
+		while( out.size() & 3 ) out.push_back( 0 );
+		const int at = (int)out.size();
+		out.insert( out.end(), file, file + size );
+		for( int i = 0; i < head[0]; i++ )
+		{
+			int ofs;
+			skByte *p = &out[at + head[1] + i * 80 + 76];
+			memcpy( &ofs, p, 4 );
+			if( ofs >= 0 && ofs <= size ) ofs += at;
+			memcpy( p, &ofs, 4 );
+		}
+		head[1] += at;
+		head[2] += at;
+		head[5] += at;
+		memcpy( &out[180], head, sizeof( head ));
+	}
+	EngFuncs::COM_FreeFile( file );
+	return true;
+}
+
 bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char *id, bool onlyLook )
 {
 	char path[128];
@@ -274,11 +320,13 @@ bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char
 	designFile_t d;
 	const bool have = id && ReadDesign( id, d );
 	if( have ) model = d.info.model;
-	if( strcmp( model, "0" )) snprintf( path, sizeof( path ), SKIN_DIR "%s.mdl", model );
+	const bool knife = !strcmp( key, SKIN_KNIFE );
+	if( strcmp( model, "0" )) snprintf( path, sizeof( path ), "%s%s.mdl", knife ? "models/knife/" : SKIN_DIR, model );
 	else snprintf( path, sizeof( path ), "models/v_%s.mdl", key );
 
-	byte *file = EngFuncs::COM_LoadFile( path, &size );
-	if( !file )
+	std::vector<skByte> mdl;
+	byte *file;
+	if( !ReadModel( path, mdl ))
 	{
 		gun.Clear();
 		gun.szError = "The model of this gun was not found";
@@ -286,8 +334,7 @@ bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char
 	}
 	s_modelBase = strrchr( path, '/' ) + 1;
 	s_modelBase.erase( s_modelBase.size() - 4 );
-	const bool ok = gun.Load( file, size, FindOutside, onlyLook );
-	EngFuncs::COM_FreeFile( file );
+	const bool ok = gun.Load( mdl.empty() ? NULL : &mdl[0], (int)mdl.size(), FindOutside, knife ? CSkinGun::KNIFE : CSkinGun::GUN, onlyLook );
 	if( !ok || !have ) return ok;
 
 	gun.design = d.design;
@@ -308,6 +355,91 @@ bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char
 	}
 	gun.Changed();
 	return true;
+}
+
+// The pictures of the design for the model in the hands of the player seen from outside (p_) and
+// for the one on the ground (w_). Their lines for the .txt are added to txt.
+static bool SaveOuter( CSkinGun &gun, const skinInfo_t &info, std::string &txt )
+{
+	const bool knife = !strcmp( info.gun, SKIN_KNIFE ), usual = !strcmp( info.model, "0" );
+	bool ok = true;
+	for( int k = 0; k < 2; k++ )
+	{
+		const char kind = k ? 'w' : 'p';
+		char path[128];
+		std::vector<skByte> mdl;
+		// a skin from outside may bring its own ones: v_name.mdl, p_name.mdl, w_name.mdl
+		bool have = false;
+		if( !usual && !strnicmp( info.model, "v_", 2 ))
+		{
+			snprintf( path, sizeof( path ), "%s%c_%s.mdl", knife ? "models/knife/" : SKIN_DIR, kind, info.model + 2 );
+			have = ReadModel( path, mdl );
+		}
+		if( !have )
+		{
+			snprintf( path, sizeof( path ), "models/%c_%s.mdl", kind, info.gun );
+			have = ReadModel( path, mdl );
+		}
+		CSkinGun outer;
+		s_modelBase = strrchr( path, '/' ) + 1;
+		s_modelBase.erase( s_modelBase.size() - 4 );
+		if( !have || mdl.empty() || !outer.Load( &mdl[0], (int)mdl.size(), FindOutside, CSkinGun::OUTER, false, 512 * 512 ))
+		{
+			txt += std::string( 1, kind ) + "_model -\n"; // looked for, not there
+			continue;
+		}
+		outer.Follow( gun );
+		txt += std::string( 1, kind ) + "_model " + path + "\n" + kind + "_textures";
+		for( size_t i = 0; i < outer.tex.size(); i++ )
+		{
+			std::vector<skByte> tga;
+			snprintf( path, sizeof( path ), " %d", outer.tex[i].number );
+			txt += path;
+			snprintf( path, sizeof( path ), DESIGN_DIR "%s_%c%d.tga", info.id, kind, outer.tex[i].number );
+			outer.BakeTexture( (int)i, tga );
+			ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+		}
+		txt += "\n";
+	}
+	return ok;
+}
+
+static void TellClient( void ) // it reads the pictures again
+{
+	EngFuncs::CvarSetValue( "_cl_skin_rev", EngFuncs::GetCvarFloat( "_cl_skin_rev" ) + 1 );
+}
+
+static bool ReadText( const char *id, std::string &txt )
+{
+	char path[128];
+	int size = 0;
+	snprintf( path, sizeof( path ), DESIGN_DIR "%s.txt", id );
+	byte *file = EngFuncs::COM_LoadFile( path, &size );
+	if( !file ) return false;
+	txt.assign( (const char *)file, size );
+	EngFuncs::COM_FreeFile( file );
+	return true;
+}
+
+bool Skin_NeedsOuter( const char *id )
+{
+	std::string txt;
+	return ReadText( id, txt ) && txt.find( "\nw_model " ) == std::string::npos;
+}
+
+bool Skin_MakeOuter( const char *id )
+{
+	char path[128];
+	std::string txt;
+	skinInfo_t info;
+	CSkinGun gun;
+	if( !ReadText( id, txt ) || !Skin_Info( id, info ) || !Skin_LoadGun( gun, info.gun, "0", id )) return false;
+	if( txt.empty() || txt[txt.size() - 1] != '\n' ) txt += "\n";
+	SaveOuter( gun, info, txt );
+	snprintf( path, sizeof( path ), DESIGN_DIR "%s.txt", id );
+	const bool ok = EngFuncs::COM_SaveFile( path, txt.c_str(), (int)txt.size( )) != 0;
+	TellClient();
+	return ok;
 }
 
 bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
@@ -346,6 +478,9 @@ bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
 		gun.BakeTexture( (int)i, tga );
 		ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
 	}
+	// the names too: the female knife may have the same pictures in another order
+	txt += "\nnames";
+	for( size_t i = 0; i < gun.tex.size(); i++ ) txt += ( i ? "|" : " " ) + gun.tex[i].name;
 	snprintf( line, sizeof( line ), "\npattern %s\nsolid %06X\ncolors %.1f %.3f %.3f %.3f %.3f\n", g_skPatternNames[d.pattern], d.solid & 0xFFFFFF, d.hue, d.sat, d.val, d.scale, d.keep );
 	txt += line;
 	for( size_t i = 0; i < d.layers.size(); i++ )
@@ -370,11 +505,10 @@ bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
 		Skin_PicName( info.gun, info.model, info.id, card != 0, path, sizeof( path ));
 		ok &= SavePicture( gun, path, card != 0 );
 	}
+	ok &= SaveOuter( gun, info, txt );
 	snprintf( path, sizeof( path ), DESIGN_DIR "%s.txt", info.id );
 	ok &= EngFuncs::COM_SaveFile( path, txt.c_str(), (int)txt.size( )) != 0;
-
-	// the client library reads the pictures again
-	EngFuncs::CvarSetValue( "_cl_skin_rev", EngFuncs::GetCvarFloat( "_cl_skin_rev" ) + 1 );
+	TellClient();
 	return ok;
 }
 
