@@ -52,6 +52,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include <ctype.h>
 #include <math.h>
+#include <algorithm>
 #include <stdlib.h>
 #include <string.h>
 #include "PCWindow.h"
@@ -65,40 +66,37 @@ void UI_Gloves_Menu( void );
 #define ICON_DIR   "icon/"
 #define BIG_DIR    "icon/big/"
 
-// layout: kinds, names, large picture from left to right
-#define INV_TOP    30
-#define INV_H      456
-#define INV_KIND_W 139
-#define INV_KIND_H 55       // 8 kinds fit, with more the column scrolls
-#define INV_LIST_X 140
-#define INV_LIST_W 206
-#define INV_ROW_H  38
-#define INV_BOX_X  346
-#define INV_BOX_W  613
-#define INV_CAP_H  52       // strip with the name over the picture
+// layout, 1000 x 450
+#define PG_TOP     36       // row with the pages and kinds
+#define PG_Y       70       // below it
+#define PG_END     447
+#define SIDE_X     666      // panel on the right with the large picture
+#define SIDE_W     333
 
-// guns: large picture, strip with the name, row of cards, buttons
 #define SKIN_MAX   200
-#define GUN_PIC_H  268
-#define GUN_CAP_H  28
-#define CARD_Y     ( INV_TOP + GUN_PIC_H + GUN_CAP_H + 8 )
-#define CARD_W     114
-#define CARD_H     94
-#define CARD_GAP   7
-#define CARD_X     ( INV_BOX_X + 8 )
-#define CARDS_W    ( INV_BOX_W - 16 )
-#define INV_ID_CARDS 40
-#define INV_ID_VIEW  41
-#define MSG_DELETE   1
+#define MSG_DELETE 1
+#define PICS_FRAME 2        // so many pictures are read from the disk in one frame
 
-#define INV_ID_KINDS 20
-#define INV_ID_LIST  21     // + kind
+#define ID_LEFT    40       // things that are moved with the finger
+#define ID_GRID    41
+#define ID_STRIP   42
+#define ID_NEW1    43
+#define ID_NEW2    44
+#define ID_NEW3    45
+#define ID_VIEW    46
+
+enum { PG_EQUIP = 0, PG_STORE, PG_VIEW, PG_NEW };
+enum { ACT_EQUIP = 0, ACT_VIEW, ACT_EDIT, ACT_NEW, ACT_DELETE, ACT_COUNT };
+static const char *s_acts[ACT_COUNT] = { "Use it", "Show in 3D", "Edit the design", "+ New skin", "Delete" };
 
 // a further kind: one more here, in s_invTabs and s_invCvar, and its files in FindFiles / ReadList
 enum { INV_MALE = 0, INV_FEMALE, INV_KNIFE, INV_COUNT, INV_GUN = INV_COUNT, INV_TABS };
 
 static const char *s_invTabs[INV_TABS] = { "Male hands", "Female hands", "Knife skin", "Guns" };
 static const char *s_invCvar[INV_COUNT] = { "cl_glove_male", "cl_glove_female", "cl_knife_skin" };
+
+// order of the buttons
+static const int s_kinds[INV_TABS] = { INV_GUN, INV_KNIFE, INV_MALE, INV_FEMALE };
 
 // the same names as in the client library (cl_skin_<key>); alt = other name in file names
 static const struct { const char *key, *name, *alt; } s_guns[] =
@@ -113,6 +111,15 @@ static const struct { const char *key, *name, *alt; } s_guns[] =
 	{ "p228", "P228", NULL }, { "fiveseven", "Five-Seven", "57" }, { "elite", "Dual Elites", NULL }
 };
 #define GUN_COUNT (int)( sizeof( s_guns ) / sizeof( s_guns[0] ))
+// the columns of the page with the guns, by their place in s_guns
+#define COL_ROWS 10
+static const signed char s_columns[3][COL_ROWS] =
+{
+	{ 5, 4, 3, 21, 22, 23, -1, -1, -1, -1 },
+	{ 14, 15, 16, 17, 18, 19, 20, 13, -1, -1 },
+	{ 0, 1, 2, 8, 9, 6, 7, 10, 11, 12 }
+};
+static const char *s_colNames[3] = { "Pistols", "SMG, shotguns", "Rifles" };
 #define KNIFE( number ) ( GUN_COUNT + ( number )) // the knives go on after the guns, 0 = the usual one
 #define MODEL( n ) ( KNIFE( INV_MAX + 1 ) + ( n ))     // then the models from outside, n = line in m_model
 #define ALL_COUNT MODEL( SKIN_MAX )
@@ -124,33 +131,35 @@ static bool HasCvar( const char *name )
 	return s && s[0];
 }
 
-class CMenuPCGloves : public CPCWindow
+class CMenuPCGloves : public CSkinWindow
 {
 public:
-	CMenuPCGloves() : CPCWindow( "CMenuPCGloves", "Inventory", 960, 500 ), m_stage( "#skin_look.tga" ), m_iTab( 0 ), m_iLargeTab( -1 ), m_iRow( 0 )
+	CMenuPCGloves() : CSkinWindow( "CMenuPCGloves", "Inventory" ), m_stage( "#skin_look.tga" )
 	{
 		memset( m_iCount, 0, sizeof( m_iCount ));
 		memset( m_usual, 0, sizeof( m_usual ));
 		memset( m_iPick, 0, sizeof( m_iPick ));
-		memset( &m_large, 0, sizeof( m_large ));
+		memset( m_iNow, 0, sizeof( m_iNow ));
 		memset( m_skin, 0, sizeof( m_skin ));
 		memset( m_gunPick, 0, sizeof( m_gunPick ));
-		m_fScaleRefH = 370; // a large window, there are pictures to look at
-		m_iSkins = m_iModels = m_iGunRow = 0;
 		memset( m_model, 0, sizeof( m_model ));
+		m_iTab = INV_GUN;
+		m_page = m_back = PG_EQUIP;
+		m_filter = m_iSkins = m_iModels = m_iGunRow = 0;
 		for( int i = 0; i < GUN_COUNT; i++ ) m_gunModel[i] = i;
-		m_szMissing[0] = m_szPics[0] = m_szLook[0] = m_szOuter[0] = 0;
-		m_iOuter = 0;
-		m_cardScroll = m_cardFrom = 0;
-		m_bCardMoved = m_b3D = m_bToCard = false;
-		m_lookX = m_lookY = m_iWait = 0;
+		m_szMissing[0] = m_szLook[0] = m_szOuter[0] = m_szLarge[0] = m_szDelete[0] = 0;
+		m_iOuter = m_iMake = m_iLoads = m_iActs = 0;
+		m_iMakeWait = 0;
+		m_bToRow = true;
+		m_newGun = m_newModel = m_newFrom = 0;
+		m_lookX = m_lookY = 0;
 	}
+	void InitWindow( void ) override { m_iNumFields = 1; }
 	void Show() override;
 	void DrawContents( void ) override;
-	void DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected ) override;
 	void OnClose( void ) override { Leave(); }
 	void OnMessage( int id, int button ) override;
-	void Designed( const char *id ); // back from the design window
+	void Designed( const char *id, int page ); // back from the design window
 
 private:
 	struct item_t
@@ -158,25 +167,7 @@ private:
 		int number;
 		char file[64];         // the picture to show, empty = none
 		char name[48];
-		HIMAGE pic;
-		bool loaded;
 	};
-
-	void FindFiles( void );
-	void ReadList( bool knives );
-	void AddItem( int kind, int number, const char *name );
-	int DarkList( int id, float x, float w, int rows, float rowH, pcListState_t &st );
-	void Page( void );
-	void DrawLarge( int row );
-	void ListFill( int x, int y, int w, int h, unsigned int color );
-	void FindIcons( bool big );
-	void IconName( int kind, int number, char *out, int size, bool big = false ) const;
-	item_t &Item( int row ) { return row > 0 ? m_list[m_iTab][row - 1] : m_usual[m_iTab]; }
-	static void FreeItem( item_t &g );
-	void FreePictures( void );
-	void Leave( void ) { FreePictures(); m_stage.Close(); m_b3D = false; Skin_FreePics(); Hide(); }
-
-	// guns
 	struct skin_t
 	{
 		int gun;               // gun, KNIFE( number ) or MODEL( n ); of a model: its gun
@@ -184,59 +175,113 @@ private:
 		char name[48];
 		char icon[80];         // picture, empty = none
 	};
+	struct entry_t             // a card: a gun or knife with a skin, or gloves
+	{
+		int kind;              // INV_GUN, INV_KNIFE or the hands
+		int gun;               // gun, KNIFE( number ) or MODEL( n ); hands: number
+		const skin_t *skin;    // NULL = as the model is
+		entry_t( int k = INV_GUN, int g = 0, const skin_t *s = NULL ) : kind( k ), gun( g ), skin( s ) {}
+		bool operator==( const entry_t &o ) const { return kind == o.kind && gun == o.gun && skin == o.skin; }
+	};
+	typedef std::vector<entry_t> entries_t;
+
+	// ---- files ----
+	void FindFiles( void );
+	void ReadList( bool knives );
+	void AddItem( int kind, int number, const char *name );
+	void FindIcons( bool big );
+	void IconName( int kind, int number, char *out, int size, bool big = false ) const;
+	const item_t *Hand( int kind, int number ) const;
 	void ReadSkins( void );
 	void AddDesigns( void );
 	int FindGun( const char *file ) const;
-	bool IsModel( int gun ) const { return gun >= MODEL( 0 ) && gun < MODEL( m_iModels ); }
-	const char *Key( int gun ) const { return gun < GUN_COUNT ? s_guns[gun].key : ( IsModel( gun ) ? s_guns[m_model[gun - MODEL( 0 )].gun].key : SKIN_KNIFE ); }
 	int FindModel( int gun, const char *file ) const; // -1 = not in the list
 	void ChosenGuns( void );
-	void GunRows( void );
-	const char *Name( int gun );
-	std::string Base( int gun ) const; // the model without a skin
-	int Current( void );                // chosen gun or knife of this page
 	void ChosenKnife( void );
-	void PageGuns( void );
-	void Cards( int gun, int count, int sel );
-	void GunPicture( int gun, const skin_t *skin, bool card, int x, int y, int w, int h );
-	void Look( int gun, const skin_t *skin, int x, int y, int w, int h );
-	void CardFill( int x, int y, int w, int h, unsigned int color ) const;
+
+	// ---- what there is ----
+	bool IsModel( int gun ) const { return gun >= MODEL( 0 ) && gun < MODEL( m_iModels ); }
+	int GunOf( int gun ) const { return gun < GUN_COUNT ? gun : ( IsModel( gun ) ? m_model[gun - MODEL( 0 )].gun : GUN_COUNT ); } // GUN_COUNT = knives
+	const char *Key( int gun ) const { return GunOf( gun ) < GUN_COUNT ? s_guns[GunOf( gun )].key : SKIN_KNIFE; }
+	const char *Name( int gun ) const;
+	std::string Base( int gun ) const;          // the model without a skin
+	const char *Look( const entry_t &e ) const; // name of the skin
+	void Title( const entry_t &e, char *out, int size ) const;
 	const skin_t *Skin( int gun, int n ) const; // n-th skin of a gun, from 1
+	void Entries( int g, entries_t &out ) const; // everything for a gun with its models, or for KNIFE( n )
+	entry_t Current( int g ) const;             // chosen for a gun, g = GUN_COUNT: the knife
+	void Pick( const entry_t &e );
+	std::string Value( int g ) const;           // for the cvar
+	void Apply( int g );                        // a gun or GUN_COUNT = knives
+	void ApplyHands( int kind );
+	void Save( void ) { EngFuncs::ClientCmd( false, "host_writeconfig\n" ); ReadNow(); }
+	void ReadNow( void );
+	bool Used( const entry_t &e ) const;        // it is what the game uses now
+	void Kind( int kind );
+
+	// ---- pictures ----
+	HIMAGE Get( const char *path, bool &later );
+	void Large( const char *path );             // only one large picture is kept
+	void GunPicture( const entry_t &e, bool card, int x, int y, int w, int h );
+	void HandPicture( int kind, int number, bool big, int x, int y, int w, int h );
+	void EntryCard( const entry_t &e, int x, int y, int w, int h, const char *name, const char *sub, bool on, bool used );
+	void MakePictures( void );
+	void Outer( const entry_t &e );
+
+	// ---- pages ----
+	void Top( void );
+	void PageEquip( void );
+	void PageGuns( void );
+	void PageKnives( void );
+	void PageHands( void );
+	void Side( const entry_t &e, float h );
+	void OkCancel( float x, float w, float y );
+	void PageStore( void );
+	void OpenView( const entry_t &e );
+	void PageView( void );
+	void OpenNew( int gun );
+	void PageNew( void );
+	void Design( const entry_t &e );            // its own work: goes on with it, else a new one on this model
+	void AskDelete( const entry_t &e );
+	void Leave( void );
 
 	skin_t m_skin[SKIN_MAX];
 	int m_iSkins;
 	skin_t m_model[SKIN_MAX];             // of skin.txt
 	int m_iModels;
 	int m_gunModel[GUN_COUNT];            // the model each gun has: the gun itself or MODEL( n )
-	std::vector<std::pair<int, int> > m_rows; // the list: gun, its model or -1 = the line of the gun
-	int m_iGunRow;
+	int m_iGunRow;                        // the gun whose skins are shown
 	char m_gunPick[ALL_COUNT][SKIN_FILE]; // chosen here, goes to the cvars with OK
+	std::string m_now[GUN_COUNT + 1];     // what the cvars say
+	int m_iNow[INV_COUNT];
 	char m_szMissing[SKIN_FILE + 8];      // first file of the list that is not there
-	pcListState_t m_gunScroll;
-	float m_cardScroll, m_cardFrom;
-	bool m_bCardMoved, m_bToCard;         // m_bToCard: bring the chosen card into view
+
 	std::vector<std::string> m_noPics;    // models a picture cannot be made of
-	char m_szPics[SKIN_FILE + 20];        // the model whose picture is made next
-	int m_iWait;
+	std::string m_make;                   // the model whose picture is made next, empty = none
+	int m_iMake, m_iMakeWait;             // its gun
+	int m_iLoads;
+	char m_szLarge[128];
 	char m_szOuter[SKIN_FILE];            // the design whose p_ and w_ pictures were checked
 	int m_iOuter;                         // > 0: they are made soon
-
-	CSkinStage m_stage;         // the gun in 3D, read when it is asked for
-	bool m_b3D;
-	char m_szLook[80];
-	int m_lookX, m_lookY;
 
 	item_t m_list[INV_COUNT][INV_MAX];
 	item_t m_usual[INV_COUNT];  // number 0
 	int m_iPick[INV_COUNT];     // chosen here, goes to the cvars with OK
 	int m_iCount[INV_COUNT];
-	pcListState_t m_scroll[INV_COUNT];
-	pcListState_t m_kindScroll;
-	item_t m_large;             // the large picture, only one is loaded
-	int m_iLargeTab;
-	int m_iRow;                 // line of the chosen one
+
+	int m_page, m_back;
+	int m_iTab, m_filter;
+	bool m_bToRow;              // bring the chosen card into view
+	skScroll_t m_scroll[INV_TABS], m_left, m_strip, m_store[INV_TABS + 1], m_new[3];
+	entry_t m_sel;              // of the store or the 3D page
+	int m_acts[ACT_COUNT], m_iActs;
+	char m_szDelete[SKIN_FILE];
+	int m_newGun, m_newModel, m_newFrom;
+
+	CSkinStage m_stage;         // the gun in 3D, read when it is asked for
+	char m_szLook[80];
+	int m_lookX, m_lookY;
 	pcFont_t m_fName;
-	int m_iTab;
 
 	// files that are there: bit n = the n-th kind of file name, see AddItem
 	unsigned char m_have[INV_COUNT][INV_MAX + 1];
@@ -247,7 +292,6 @@ private:
 void CMenuPCGloves::Show( void )
 {
 	ForgetSavedCvars();
-	FreePictures();
 	memset( m_iCount, 0, sizeof( m_iCount ));
 	FindFiles();
 	ReadList( false );
@@ -260,37 +304,24 @@ void CMenuPCGloves::Show( void )
 		memset( &u, 0, sizeof( u ));
 		Q_strncpy( u.name, L( k == INV_KNIFE ? "Usual knife" : "Usual hands" ), sizeof( u.name ));
 		if( m_icon[k][0] ) IconName( k, 0, u.file, sizeof( u.file ));
-
-		// the chosen one is in the middle of the list
 		m_iPick[k] = (int)EngFuncs::GetCvarFloat( s_invCvar[k] );
-		if( k == INV_KNIFE ) ChosenKnife();
-		m_scroll[k] = pcListState_t();
-		for( int i = 0; i < m_iCount[k]; i++ )
-			if( m_list[k][i].number == m_iPick[k] )
-				m_scroll[k].scroll = (float)( U( INV_ROW_H ) * ( i - 3 ));
 	}
-	m_iLargeTab = -1;
+	ChosenKnife();
+	ReadNow();
+	m_page = m_back = PG_EQUIP;
+	m_iPopup = 0;
+	m_bToRow = true;
 	CPCWindow::Show();
 }
 
-void CMenuPCGloves::FreeItem( item_t &g )
+void CMenuPCGloves::Leave( void )
 {
-	if( g.pic )
-		EngFuncs::PIC_Free( g.file );
-	g.pic = 0;
-	g.loaded = false;
-}
-
-void CMenuPCGloves::FreePictures( void )
-{
-	FreeItem( m_large );
-	m_iLargeTab = -1;
-	for( int k = 0; k < INV_COUNT; k++ )
-	{
-		FreeItem( m_usual[k] );
-		for( int i = 0; i < m_iCount[k]; i++ )
-			FreeItem( m_list[k][i] );
-	}
+	Leaving();
+	m_stage.Close();
+	m_szLook[0] = m_szLarge[0] = 0;
+	m_make.clear();
+	Skin_FreePics();
+	Hide();
 }
 
 static const char *s_exts[] = { "bmp", "tga", "png" };
@@ -409,8 +440,6 @@ void CMenuPCGloves::AddItem( int kind, int number, const char *name )
 
 	item_t &g = m_list[kind][m_iCount[kind]++];
 	g.number = number;
-	g.pic = 0;
-	g.loaded = false;
 
 	if( m_icon[kind][number] )
 		IconName( kind, number, g.file, sizeof( g.file ));
@@ -539,10 +568,10 @@ void CMenuPCGloves::ReadSkins( void )
 	int numMdl = 0, numPics = 0;
 
 	m_iSkins = 0;
-	m_szMissing[0] = m_szPics[0] = 0;
+	m_szMissing[0] = 0;
+	m_make.clear();
 	m_noPics.clear();
-	m_b3D = false;
-	m_bToCard = true;
+	m_bToRow = true;
 	m_szOuter[0] = 0;
 	m_iOuter = 0;
 
@@ -686,23 +715,6 @@ void CMenuPCGloves::ChosenGuns( void )
 	}
 }
 
-// The guns, and under the open one its models when there are some.
-void CMenuPCGloves::GunRows( void )
-{
-	m_rows.clear();
-	for( int g = 0; g < GUN_COUNT; g++ )
-	{
-		m_rows.push_back( std::make_pair( g, -1 ));
-		if( g != m_iGunRow ) continue;
-		for( int i = 0; i < m_iModels; i++ )
-		{
-			if( m_model[i].gun != g ) continue;
-			if( m_rows.back().second < 0 ) m_rows.push_back( std::make_pair( g, g ));
-			m_rows.push_back( std::make_pair( g, MODEL( i )));
-		}
-	}
-}
-
 // "v_knife_5" -> 5
 static int KnifeNumber( const char *model )
 {
@@ -728,21 +740,13 @@ std::string CMenuPCGloves::Base( int gun ) const
 	return name;
 }
 
-const char *CMenuPCGloves::Name( int gun )
+const char *CMenuPCGloves::Name( int gun ) const
 {
 	if( gun < GUN_COUNT ) return s_guns[gun].name;
 	if( IsModel( gun )) return m_model[gun - MODEL( 0 )].name;
 	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
 		if( KNIFE( m_list[INV_KNIFE][i].number ) == gun ) return m_list[INV_KNIFE][i].name;
 	return m_usual[INV_KNIFE].name;
-}
-
-int CMenuPCGloves::Current( void )
-{
-	if( m_iTab == INV_GUN ) return m_gunModel[m_iGunRow];
-	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
-		if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) return KNIFE( m_iPick[INV_KNIFE] );
-	return KNIFE( 0 );
 }
 
 void CMenuPCGloves::AddDesigns( void )
@@ -771,46 +775,134 @@ const CMenuPCGloves::skin_t *CMenuPCGloves::Skin( int gun, int n ) const
 	return NULL;
 }
 
-// ---- pictures of the guns ----
-// Pictures of models from outside and of the usual guns are made once from the .mdl. That takes
-// a moment, so there is one frame with a message before it, and only one is made at a time.
-void CMenuPCGloves::GunPicture( int gun, const skin_t *k, bool card, int x, int y, int w, int h )
+// ---- what is chosen, and what the game uses -------------------------------
+const char *CMenuPCGloves::Look( const entry_t &e ) const
 {
-	char path[128];
-	const std::string base = Base( gun );
-	const char *model = k ? k->file : base.c_str(), *icon = k ? k->icon : ( IsModel( gun ) ? m_model[gun - MODEL( 0 )].icon : "" );
-	bool usual = false;
-	if( k && k->file[0] == '@' ) Skin_PicName( Key( gun ), "0", k->file + 1, card, path, sizeof( path ));
-	else if( icon[0] ) Q_strncpy( path, icon, sizeof( path ));
-	else
+	return e.skin ? e.skin->name : L( e.kind == INV_KNIFE ? "Usual look" : "Usual gun" );
+}
+
+void CMenuPCGloves::Title( const entry_t &e, char *out, int size ) const
+{
+	if( IsModel( e.gun ) && !e.skin ) snprintf( out, size, "%s: %s", s_guns[GunOf( e.gun )].name, Name( e.gun ));
+	else snprintf( out, size, "%s: %s", Name( e.gun ), Look( e ));
+}
+
+void CMenuPCGloves::Entries( int g, entries_t &out ) const
+{
+	out.clear();
+	const int kind = g < GUN_COUNT ? INV_GUN : INV_KNIFE;
+	for( int i = -1; i < ( g < GUN_COUNT ? m_iModels : 0 ); i++ )
 	{
-		const std::string id = strcmp( model, "0" ) ? model : std::string( "0" ) + Key( gun );
-		const int knife = IsModel( gun ) ? -1 : gun - KNIFE( 0 );
-		bool none = false;
-		for( size_t i = 0; i < m_noPics.size(); i++ )
-			if( m_noPics[i] == id )
-			{
-				if( knife >= 0 && ( m_big[INV_KNIFE][knife] || m_icon[INV_KNIFE][knife] ))
-				{
-					none = true;
-					break;
-				}
-				if( !card ) PC_Text( Font(), x, y, w, h, L( "This model cannot be shown" ), g_pcScheme.textDim, QM_CENTER );
-				return;
-			}
-		if( none ) IconName( INV_KNIFE, knife, path, sizeof( path ), m_big[INV_KNIFE][knife] != 0 ); // a ready made one
-		else Skin_PicName( Key( gun ), model, NULL, card, path, sizeof( path ));
-		usual = !none;
+		if( i >= 0 && m_model[i].gun != g ) continue;
+		const int gun = i < 0 ? g : MODEL( i );
+		out.push_back( entry_t( kind, gun ));
+		for( int n = 0; n < m_iSkins; n++ )
+			if( m_skin[n].gun == gun ) out.push_back( entry_t( kind, gun, &m_skin[n] ));
 	}
-	const HIMAGE pic = Skin_Pic( path );
-	if( !pic && usual )
+}
+
+CMenuPCGloves::entry_t CMenuPCGloves::Current( int g ) const
+{
+	int gun = g < GUN_COUNT ? m_gunModel[g] : KNIFE( 0 );
+	if( g >= GUN_COUNT )
+		for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
+			if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) gun = KNIFE( m_iPick[INV_KNIFE] );
+	entry_t e( g < GUN_COUNT ? INV_GUN : INV_KNIFE, gun );
+	for( int i = 0; i < m_iSkins; i++ )
+		if( m_skin[i].gun == gun && !stricmp( m_skin[i].file, m_gunPick[gun] )) e.skin = &m_skin[i];
+	return e;
+}
+
+void CMenuPCGloves::Pick( const entry_t &e )
+{
+	if( e.kind == INV_MALE || e.kind == INV_FEMALE )
 	{
-		if( !card ) PC_Text( Font(), x, y, w, h, L( "Making the picture..." ), g_pcScheme.textDim, QM_CENTER );
-		if( m_szPics[0] ) return;
-		Q_strncpy( m_szPics, model, sizeof( m_szPics ));
-		m_iWait = 2;
+		m_iPick[e.kind] = e.gun;
 		return;
 	}
+	if( e.kind == INV_KNIFE ) m_iPick[INV_KNIFE] = e.gun - KNIFE( 0 );
+	else m_gunModel[GunOf( e.gun )] = e.gun;
+	Q_strncpy( m_gunPick[e.gun], e.skin ? e.skin->file : "0", sizeof( m_gunPick[0] ));
+}
+
+std::string CMenuPCGloves::Value( int g ) const
+{
+	const int on = g < GUN_COUNT ? m_gunModel[g] : KNIFE( Q_max( 0, Q_min( INV_MAX, m_iPick[INV_KNIFE] )));
+	if( strcmp( m_gunPick[on], "0" )) return m_gunPick[on];
+	return g < GUN_COUNT ? Base( on ) : std::string( "0" ); // the number of a knife has its own cvar
+}
+
+void CMenuPCGloves::Apply( int g )
+{
+	char cvar[32];
+	const std::string pick = Value( g );
+	snprintf( cvar, sizeof( cvar ), "cl_skin_%s", g < GUN_COUNT ? s_guns[g].key : SKIN_KNIFE );
+	if( HasCvar( cvar ) && strcmp( EngFuncs::GetCvarString( cvar ), pick.c_str( ))) EngFuncs::CvarSetString( cvar, pick.c_str( ));
+	if( g == GUN_COUNT ) ApplyHands( INV_KNIFE );
+}
+
+void CMenuPCGloves::ApplyHands( int kind )
+{
+	if( HasCvar( s_invCvar[kind] ) && m_iPick[kind] != (int)EngFuncs::GetCvarFloat( s_invCvar[kind] ))
+		EngFuncs::CvarSetValue( s_invCvar[kind], (float)m_iPick[kind] );
+}
+
+void CMenuPCGloves::ReadNow( void )
+{
+	for( int i = 0; i <= GUN_COUNT; i++ )
+	{
+		char cvar[32];
+		snprintf( cvar, sizeof( cvar ), "cl_skin_%s", i < GUN_COUNT ? s_guns[i].key : SKIN_KNIFE );
+		const char *s = EngFuncs::GetCvarString( cvar );
+		m_now[i] = s ? s : "";
+	}
+	for( int k = 0; k < INV_COUNT; k++ ) m_iNow[k] = (int)EngFuncs::GetCvarFloat( s_invCvar[k] );
+}
+
+bool CMenuPCGloves::Used( const entry_t &e ) const
+{
+	if( e.kind == INV_MALE || e.kind == INV_FEMALE ) return m_iNow[e.kind] == e.gun;
+	const std::string &now = m_now[GunOf( e.gun )];
+	if( e.skin ) return !stricmp( now.c_str(), e.skin->file );
+	if( e.kind == INV_KNIFE ) return now[0] != '@' && m_iNow[INV_KNIFE] == e.gun - KNIFE( 0 );
+	return !stricmp( now.empty() ? "0" : now.c_str(), Base( e.gun ).c_str( ));
+}
+
+void CMenuPCGloves::Kind( int kind )
+{
+	m_iTab = kind;
+	m_bToRow = true;
+}
+
+const CMenuPCGloves::item_t *CMenuPCGloves::Hand( int kind, int number ) const
+{
+	for( int i = 0; i < m_iCount[kind]; i++ )
+		if( m_list[kind][i].number == number ) return &m_list[kind][i];
+	return &m_usual[kind];
+}
+
+// ---- pictures -------------------------------------------------------------
+// Only a few files are read in one frame: a page with many cards opens at once and fills up.
+HIMAGE CMenuPCGloves::Get( const char *path, bool &later )
+{
+	later = false;
+	if( !Skin_PicReady( path ))
+	{
+		if( m_iLoads >= PICS_FRAME ) { later = true; return 0; }
+		m_iLoads++;
+	}
+	return Skin_Pic( path );
+}
+
+void CMenuPCGloves::Large( const char *path )
+{
+	if( !strcmp( path, m_szLarge )) return;
+	if( m_szLarge[0] ) Skin_FreePic( m_szLarge );
+	Q_strncpy( m_szLarge, path, sizeof( m_szLarge ));
+}
+
+static void DrawWhole( HIMAGE pic, int x, int y, int w, int h )
+{
 	const int iw = pic ? EngFuncs::PIC_Width( pic ) : 0, ih = pic ? EngFuncs::PIC_Height( pic ) : 0;
 	if( iw <= 0 || ih <= 0 ) return;
 	const float z = Q_min( (float)w / iw, (float)h / ih );
@@ -819,456 +911,781 @@ void CMenuPCGloves::GunPicture( int gun, const skin_t *k, bool card, int x, int 
 	EngFuncs::PIC_DrawTrans( x + ( w - pw ) / 2, y + ( h - ph ) / 2, pw, ph );
 }
 
-// the gun in 3D without hands, turned with the finger
-void CMenuPCGloves::Look( int gun, const skin_t *k, int x, int y, int w, int h )
+// Pictures of models from outside and of the usual guns are made once from the .mdl, one at a
+// time, see MakePictures.
+void CMenuPCGloves::GunPicture( const entry_t &e, bool card, int x, int y, int w, int h )
 {
-	char want[80];
-	const std::string base = Base( gun );
-	snprintf( want, sizeof( want ), "%s/%s", Key( gun ), k ? k->file : base.c_str( ));
-	if( strcmp( want, m_szLook ))
+	char path[128];
+	bool later, usual = false;
+	const std::string base = Base( e.gun );
+	const char *icon = IsModel( e.gun ) ? m_model[e.gun - MODEL( 0 )].icon : "";
+	if( e.skin ) Skin_PicName( Key( e.gun ), "0", e.skin->file + 1, card, path, sizeof( path ));
+	else if( icon[0] ) Q_strncpy( path, icon, sizeof( path ));
+	else
 	{
-		// the first time only the message is drawn
-		if( m_szLook[0] != '?' )
+		const std::string id = base != "0" ? base : std::string( "0" ) + Key( e.gun );
+		usual = true;
+		if( std::find( m_noPics.begin(), m_noPics.end(), id ) != m_noPics.end( ))
 		{
-			Q_strncpy( m_szLook, "?", sizeof( m_szLook ));
-			PC_Text( Font(), x, y, w, h, L( "Reading the gun..." ), g_pcScheme.textBright, QM_CENTER );
-			return;
+			const int knife = e.kind == INV_KNIFE ? e.gun - KNIFE( 0 ) : -1;
+			if( knife < 0 || !( m_big[INV_KNIFE][knife] || m_icon[INV_KNIFE][knife] ))
+			{
+				PC_Text( Font(), x, y, w, h, card ? "?" : "This model cannot be shown", g_pcScheme.textDim, QM_CENTER );
+				return;
+			}
+			IconName( INV_KNIFE, knife, path, sizeof( path ), m_big[INV_KNIFE][knife] && ( !card || !m_icon[INV_KNIFE][knife] )); // a ready made one
+			usual = false;
 		}
-		Q_strncpy( m_szLook, want, sizeof( m_szLook ));
-		m_stage.view.Reset();
-		m_stage.view.yaw = 25;
-		m_stage.view.pitch = 10;
-		if( k && k->file[0] == '@' ) Skin_LoadGun( m_stage.gun, Key( gun ), "0", k->file + 1 );
-		else Skin_LoadGun( m_stage.gun, Key( gun ), k ? k->file : base.c_str(), NULL );
-		m_stage.Dirty();
+		else Skin_PicName( Key( e.gun ), base.c_str(), NULL, card, path, sizeof( path ));
 	}
-	if( !m_stage.gun.Loaded( ))
+	if( !card ) Large( path );
+	const HIMAGE pic = card ? Get( path, later ) : ( later = false, Skin_Pic( path ));
+	if( pic ) DrawWhole( pic, x, y, w, h );
+	else if( !later && usual )
 	{
-		PC_Text( Font(), x, y, w, h, L( m_stage.gun.szError ), g_pcScheme.textDim, QM_CENTER );
+		PC_Text( Font(), x, y, w, h, card ? "..." : "Making the picture...", g_pcScheme.textDim, QM_CENTER );
+		if( !m_make.empty( )) return;
+		m_make = base;
+		m_iMake = e.gun;
+		m_iMakeWait = 2;
+	}
+}
+
+// that takes a moment, so not while the finger moves something
+void CMenuPCGloves::MakePictures( void )
+{
+	if( m_make.empty() || in.down || m_iPopup || --m_iMakeWait > 0 ) return;
+	if( !Skin_ModelPics( Key( m_iMake ), m_make.c_str(), true ))
+		m_noPics.push_back( m_make != "0" ? m_make : std::string( "0" ) + Key( m_iMake ));
+	m_make.clear();
+}
+
+// a design without pictures for the p_ and w_ models, from before there were any
+void CMenuPCGloves::Outer( const entry_t &e )
+{
+	if( !e.skin ) return;
+	if( strcmp( m_szOuter, e.skin->file ))
+	{
+		Q_strncpy( m_szOuter, e.skin->file, sizeof( m_szOuter ));
+		m_iOuter = Skin_NeedsOuter( e.skin->file + 1 ) ? 3 : 0;
+	}
+	if( m_iOuter > 0 && --m_iOuter == 0 ) Skin_MakeOuter( e.skin->file + 1 );
+}
+
+// hands fill the place, a bit is cut off if the shape differs
+void CMenuPCGloves::HandPicture( int kind, int number, bool big, int x, int y, int w, int h )
+{
+	char path[128] = "";
+	bool later;
+	if( big && m_big[kind][number] ) IconName( kind, number, path, sizeof( path ), true );
+	else Q_strncpy( path, Hand( kind, number )->file, sizeof( path ));
+	Box( x, y, w, h, PackRGBA( 46, 48, 52, 255 ));
+	if( big && m_big[kind][number] ) Large( path );
+	const HIMAGE pic = path[0] ? Get( path, later ) : 0;
+	const int iw = pic ? EngFuncs::PIC_Width( pic ) : 0, ih = pic ? EngFuncs::PIC_Height( pic ) : 0;
+	if( iw <= 0 || ih <= 0 )
+	{
+		if( !path[0] ) PC_Text( Font(), x, y, w, h, "No picture", g_pcScheme.textDim, QM_CENTER );
 		return;
 	}
-	m_stage.Draw( x, y, w, h );
+	const float z = Q_max( (float)w / iw, (float)h / ih );
+	wrect_t rc;
+	rc.left = Q_max( 0, (int)(( iw - w / z ) / 2 ));
+	rc.right = iw - rc.left;
+	rc.top = Q_max( 0, (int)(( ih - h / z ) / 3 )); // the fingers matter more than the arms
+	rc.bottom = Q_min( ih, rc.top + (int)( h / z ));
+	EngFuncs::PIC_Set( pic, 255, 255, 255 );
+	EngFuncs::PIC_Draw( x, y, w, h, &rc );
 }
 
-void CMenuPCGloves::CardFill( int x, int y, int w, int h, unsigned int color ) const
+void CMenuPCGloves::EntryCard( const entry_t &e, int x, int y, int w, int h, const char *name, const char *sub, bool on, bool used )
 {
-	const int a = Q_max( x, X( CARD_X )), b = Q_min( x + w, X( CARD_X ) + U( CARDS_W ));
-	if( b > a ) UI_FillRect( a, y, b - a, h, color );
+	int p[4];
+	if( !Seen( x, y, w, h )) return;
+	Card( x, y, w, h, name, sub, on, p );
+	if( e.kind == INV_MALE || e.kind == INV_FEMALE ) HandPicture( e.kind, e.gun, false, x, y, w, p[3] + U( 6 ));
+	else GunPicture( e, true, p[0], p[1], p[2], p[3] );
+	CardEnd( x, y, w, h, on, used );
 }
 
-// the usual gun, then its skins; the row is moved with the finger
-void CMenuPCGloves::Cards( int gun, int count, int sel )
-{
-	const pcScheme_t &s = g_pcScheme;
-	const int x = X( CARD_X ), y = Y( CARD_Y ), w = U( CARDS_W ), h = U( CARD_H ), step = U( CARD_W + CARD_GAP ), cw = U( CARD_W ), nh = U( 24 );
-	const int most = Q_max( 0, ( count + 1 ) * step - U( CARD_GAP ) - w );
-	if( m_bToCard ) m_cardScroll = ( sel * step - ( w - cw ) / 2 ) / k;
-	m_bToCard = false;
-	if( !Modal() && m_iActive == 0 && PressedIn( x, y, w, h ))
-	{
-		m_iActive = INV_ID_CARDS;
-		m_cardFrom = m_cardScroll;
-		m_bCardMoved = false;
-	}
-	if( m_iActive == INV_ID_CARDS )
-	{
-		const int dx = uiStatic.cursorX - in.px;
-		if( abs( dx ) > U( 6 )) m_bCardMoved = true;
-		if( m_bCardMoved ) m_cardScroll = m_cardFrom - dx / k;
-		if( !in.down )
-		{
-			const int at = in.rx - x + (int)( m_cardScroll * k );
-			if( !m_bCardMoved && at >= 0 && at % step < cw && at / step <= count )
-			{
-				const int n = at / step;
-				Q_strncpy( m_gunPick[gun], n ? Skin( gun, n )->file : "0", sizeof( m_gunPick[gun] ));
-				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
-			}
-			m_iActive = 0;
-			in.released = false;
-		}
-	}
-	m_cardScroll = Q_max( 0.0f, Q_min( most / k, m_cardScroll ));
-
-	EngFuncs::PIC_EnableScissor( x, y, w, h );
-	for( int i = 0; i <= count; i++ )
-	{
-		const int cx = x + i * step - (int)( m_cardScroll * k );
-		if( cx + cw <= x || cx >= x + w ) continue;
-		const skin_t *skin = i ? Skin( gun, i ) : NULL;
-		if( cx >= x && cx + cw <= x + w ) Skin_Background( cx, y, cw, h - nh );
-		else CardFill( cx, y, cw, h - nh, PackRGBA( 76, 81, 93, 255 ));
-		GunPicture( gun, skin, true, cx + U( 3 ), y, cw - U( 6 ), h - nh );
-		CardFill( cx, y + h - nh, cw, nh, PackRGBA( 34, 40, 36, 255 ));
-		PC_Text( Font(), cx + U( 3 ), y + h - nh, cw - U( 6 ), nh, skin ? skin->name : L( gun < GUN_COUNT ? "Usual gun" : "Usual look" ), i == sel ? s.textBright : s.text, QM_CENTER );
-		if( i != sel ) continue;
-		const int t = Q_max( 2, U( 2 ));
-		CardFill( cx, y, cw, t, s.accent );
-		CardFill( cx, y + h - t, cw, t, s.accent );
-		CardFill( cx, y, t, h, s.accent );
-		CardFill( cx + cw - t, y, t, h, s.accent );
-	}
-	EngFuncs::PIC_DisableScissor();
-	if( most > 0 )
-	{
-		const int by = y + h + U( 4 ), bw = (int)( (float)w * w / ( w + most ));
-		UI_FillRect( x, by, w, U( 3 ), PackRGBA( 52, 59, 46, 255 ));
-		UI_FillRect( x + (int)(( w - bw ) * ( m_cardScroll * k / most )), by, bw, U( 3 ), s.borderLight );
-	}
-}
-
+// ---- pages ----------------------------------------------------------------
 static CMenuPCGloves *s_pPCGloves = NULL;
-static void GunDesigned( const char *id ) { if( s_pPCGloves ) s_pPCGloves->Designed( id ); }
+static void GunDesigned( const char *id, int page ) { if( s_pPCGloves ) s_pPCGloves->Designed( id, page ); }
 
-void CMenuPCGloves::Designed( const char *id )
+void CMenuPCGloves::Design( const entry_t &e )
+{
+	if( e.kind != INV_GUN && e.kind != INV_KNIFE ) return;
+	if( !e.skin ) { OpenNew( e.gun ); return; }
+	skinStart_t s;
+	s.key = Key( e.gun );
+	s.gunName = Name( e.gun );
+	s.id = e.skin->file + 1;
+	Skin_Design( s, GunDesigned );
+}
+
+void CMenuPCGloves::Designed( const char *id, int page )
 {
 	static char keep[ALL_COUNT][SKIN_FILE];
 	int models[GUN_COUNT];
 	memcpy( keep, m_gunPick, sizeof( keep ));
 	memcpy( models, m_gunModel, sizeof( models ));
 	const int count = m_iModels;
+	const std::string sel = m_sel.skin ? m_sel.skin->file : "";
 	ReadSkins();
 	if( m_iModels == count ) // else skin.txt has been changed: what is saved counts
 	{
 		memcpy( m_gunPick, keep, sizeof( keep ));
 		memcpy( m_gunModel, models, sizeof( models ));
 	}
-	m_szLook[0] = 0;
-	if( id ) snprintf( m_gunPick[Current()], sizeof( m_gunPick[0] ), "@%s", id );
+	m_szLook[0] = m_szLarge[0] = 0;
+	m_sel.skin = NULL;
+	for( int i = 0; i < m_iSkins; i++ )
+	{
+		skin_t &k = m_skin[i];
+		if( !sel.empty() && sel == k.file ) m_sel.skin = &k;
+		if( !id || stricmp( k.file + 1, id )) continue;
+		if( m_page != PG_EQUIP && m_page != PG_NEW ) continue; // changed from the collection: nothing else is put on
+		const bool knife = GunOf( k.gun ) == GUN_COUNT;
+		Pick( entry_t( knife ? INV_KNIFE : INV_GUN, k.gun, &k ));
+		if( !knife ) m_iGunRow = GunOf( k.gun );
+		Kind( knife ? INV_KNIFE : INV_GUN );
+	}
+	if( page == SKIN_PAGE_EQUIP || ( page == SKIN_PAGE_BACK && id && m_page == PG_NEW )) m_page = PG_EQUIP;
+	else if( page == SKIN_PAGE_STORE ) m_page = PG_STORE;
+	if( !sel.empty() && !m_sel.skin && m_page == PG_VIEW ) m_page = m_back; // it was deleted
+}
+
+void CMenuPCGloves::AskDelete( const entry_t &e )
+{
+	if( !e.skin ) return;
+	Q_strncpy( m_szDelete, e.skin->file, sizeof( m_szDelete ));
+	Message( MSG_DELETE, "Delete", "Delete this skin? It cannot be brought back.", "Delete", "Cancel" );
 }
 
 void CMenuPCGloves::OnMessage( int id, int button )
 {
-	char *pick = m_gunPick[Current()];
-	if( id != MSG_DELETE || button != 0 || pick[0] != '@' ) return;
-	char cvar[32];
-	snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( Current( )));
-	if( HasCvar( cvar ) && !strcmp( EngFuncs::GetCvarString( cvar ), pick ))
-		EngFuncs::CvarSetString( cvar, m_iTab == INV_GUN ? Base( Current( )).c_str() : "0" ); // its files are gone, also when Cancel is pressed after this
-	Skin_Delete( pick + 1 );
-	Q_strncpy( pick, "0", sizeof( m_gunPick[0] ));
-	Designed( NULL );
+	if( id != MSG_DELETE || button != 0 || m_szDelete[0] != '@' ) return;
+	for( int i = 0; i < m_iSkins; i++ )
+	{
+		if( strcmp( m_skin[i].file, m_szDelete )) continue;
+		const int gun = m_skin[i].gun, g = GunOf( gun );
+		char cvar[32];
+		snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( gun ));
+		if( !strcmp( m_gunPick[gun], m_szDelete )) Q_strncpy( m_gunPick[gun], "0", sizeof( m_gunPick[0] ));
+		if( HasCvar( cvar ) && !strcmp( EngFuncs::GetCvarString( cvar ), m_szDelete ))
+			EngFuncs::CvarSetString( cvar, g < GUN_COUNT ? Base( gun ).c_str() : "0" ); // its files are gone, also when Cancel is pressed after this
+		Skin_Delete( m_szDelete + 1 );
+		break;
+	}
+	m_szDelete[0] = 0;
+	Designed( NULL, SKIN_PAGE_BACK );
+	ReadNow();
+}
+
+// the three pages; the last one is the design window
+void CMenuPCGloves::Top( void )
+{
+	if( Flat( 8, PG_TOP, 95, 29, "Equipment", m_page == PG_EQUIP )) { m_page = PG_EQUIP; m_bToRow = true; }
+	if( Flat( 108, PG_TOP, 95, 29, "Collection", m_page == PG_STORE )) m_page = PG_STORE;
+	if( !Flat( 208, PG_TOP, 95, 29, "Design", false )) return;
+	const entry_t e = Current( m_iTab == INV_KNIFE ? GUN_COUNT : m_iGunRow );
+	Design( e );
+}
+
+void CMenuPCGloves::OkCancel( float x, float w, float y )
+{
+	if( Button( 902, x, y, w, 34, "Cancel" )) { OnClose(); return; }
+	if( !Skin_MainButton( this, 901, 836, y, 157, 34, "OK" )) return;
+	for( int k = 0; k < INV_COUNT; k++ ) ApplyHands( k );
+	for( int i = 0; i <= GUN_COUNT; i++ ) Apply( i );
+	Save();
+	Leave();
+}
+
+// large picture with the name under it, h high
+void CMenuPCGloves::Side( const entry_t &e, float h )
+{
+	const int x = X( SIDE_X ), y = Y( 31 ), w = X( SIDE_X + SIDE_W ) - x, ph = U( h ), ch = U( 26 );
+	const bool hands = e.kind == INV_MALE || e.kind == INV_FEMALE;
+	char txt[128];
+	UI_FillRect( x, y, w, Y( 449 ) - y, SKC_SIDE );
+	if( hands )
+	{
+		HandPicture( e.kind, e.gun, true, x, y, w, ph );
+		Q_strncpy( txt, Hand( e.kind, e.gun )->name, sizeof( txt ));
+	}
+	else
+	{
+		Skin_Background( x, y, w, ph );
+		GunPicture( e, false, x + U( 8 ), y + U( 30 ), w - U( 16 ), ph - U( 34 ));
+		Title( e, txt, sizeof( txt ));
+	}
+	UI_FillRect( x, y + ph, w, ch, PackRGBA( 36, 39, 44, 255 ));
+	PC_Text( m_fName.GetPx( g_pcScheme.titleFont, U( 14 )), x + U( 10 ), y + ph, w - U( 16 ), ch, txt, g_pcScheme.textBright, QM_LEFT );
+	if( !hands && Button( 905, 903, 37, 89, 27, "Show in 3D" )) OpenView( e );
 }
 
 void CMenuPCGloves::PageGuns( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	const int x = X( INV_BOX_X ), y = Y( INV_TOP ), w = X( INV_BOX_X + INV_BOX_W ) - x, h = U( INV_H );
+	int tx, ty;
 
-	const bool knives = m_iTab == INV_KNIFE;
-	m_iRow = 0; // DrawListRow marks it
-	if( knives )
+	// ---- the skins of the open gun ----
+	entries_t list;
+	Entries( m_iGunRow, list );
+	const entry_t cur = Current( m_iGunRow );
+	char txt[96];
+	snprintf( txt, sizeof( txt ), "%s: %d", s_guns[m_iGunRow].name, (int)list.size( ));
+	Label( 9, PG_Y + 2, txt, false, 190 );
 	{
-		for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
-			if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) m_iRow = i + 1;
+		const int x = X( 8 ), y = Y( 90 ), w = U( 191 ), h = Y( PG_END ) - y, sx = U( 98 ), sy = U( 88 ), cw = U( 93 ), ch = U( 83 );
+		const int total = ( (int)list.size() + 1 ) / 2 * sy;
+		if( m_bToRow )
+			for( size_t i = 0; i < list.size(); i++ )
+				if( list[i] == cur ) m_left.pos = (float)( (int)i / 2 * sy - ( h - sy ) / 2 ) / k;
+		if( Scroll( ID_LEFT, x, y, w, h, total, m_left, false, tx, ty ))
+		{
+			const size_t n = ty / sy * 2 + tx / sx;
+			if( tx / sx < 2 && tx % sx < cw && ty % sy < ch && n < list.size( ))
+			{
+				Pick( list[n] );
+				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+			}
+		}
+		Clip( x, y, w, h );
+		for( size_t i = 0; i < list.size(); i++ )
+		{
+			const entry_t &e = list[i];
+			EntryCard( e, x + (int)( i % 2 ) * sx, y + (int)( i / 2 ) * sy - (int)( m_left.pos * k ), cw, ch,
+				e.skin ? e.skin->name : ( IsModel( e.gun ) ? Name( e.gun ) : L( "Usual gun" )), NULL, e == cur, Used( e ));
+		}
+		Unclip();
+		Bar( X( 202 ), y, U( 4 ), h, h, total, m_left, false );
+	}
+	UI_FillRect( X( 211 ), Y( PG_Y ), 1, U( PG_END - PG_Y ), s.bg );
+
+	// ---- all guns ----
+	const int x = X( 218 ), y = Y( 90 ), w = U( 439 ), h = Y( PG_END ) - y, sx = U( 148 ), sy = U( 70 ), cw = U( 143 ), ch = U( 65 );
+	const int total = COL_ROWS * sy;
+	for( int i = 0; i < 3; i++ ) Label( 219 + i * 148.0f, PG_Y + 2, s_colNames[i], true, 140 );
+	if( m_bToRow )
+	{
+		for( int c = 0; c < 3; c++ )
+			for( int r = 0; r < COL_ROWS; r++ )
+				if( s_columns[c][r] == m_iGunRow )
+				{
+					const float top = r * 70.0f, seen = h / k;
+					if( top < m_scroll[INV_GUN].pos || top + 65 > m_scroll[INV_GUN].pos + seen ) m_scroll[INV_GUN].pos = top - ( seen - 65 ) / 2;
+				}
+	}
+	if( Scroll( ID_GRID, x, y, w, h, total, m_scroll[INV_GUN], false, tx, ty ) && tx / sx < 3 && ty / sy < COL_ROWS && tx % sx < cw && ty % sy < ch )
+	{
+		const int g = s_columns[tx / sx][ty / sy];
+		if( g >= 0 && g != m_iGunRow )
+		{
+			m_iGunRow = g;
+			Entries( g, list );
+			m_left.pos = 0;
+			for( size_t i = 0; i < list.size(); i++ )
+				if( list[i] == Current( g )) m_left.pos = (int)i / 2 * 88.0f - 100;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+	}
+	Clip( x, y, w, h );
+	for( int c = 0; c < 3; c++ )
+		for( int r = 0; r < COL_ROWS; r++ )
+		{
+			const int g = s_columns[c][r];
+			if( g < 0 ) continue;
+			const std::string &now = m_now[g];
+			EntryCard( Current( g ), x + c * sx, y + r * sy - (int)( m_scroll[INV_GUN].pos * k ), cw, ch, s_guns[g].name, NULL, g == m_iGunRow, !now.empty() && now != "0" );
+		}
+	Unclip();
+	Bar( X( 659 ), y, U( 4 ), h, h, total, m_scroll[INV_GUN], false );
+	m_bToRow = false;
+
+	// ---- right ----
+	Side( cur, 230 );
+	if( m_page != PG_EQUIP ) return; // 3D was opened
+	Label( 675, 291, "Knife in use", false, 150 );
+	Label( 837, 291, "Gloves in use", false, 150 );
+	const entry_t knife = Current( GUN_COUNT );
+	snprintf( txt, sizeof( txt ), "%s: %s", Name( knife.gun ), Look( knife ));
+	const int kx = X( 674 ), ky = Y( 312 ), kw = U( 153 ), kh = U( 76 );
+	EntryCard( knife, kx, ky, kw, kh, knife.skin ? txt : Name( knife.gun ), NULL, false, false );
+	if( !Modal() && ClickedIn( kx, ky, kw, kh )) { in.released = false; Kind( INV_KNIFE ); }
+	snprintf( txt, sizeof( txt ), "%s: %s", L( "Male" ), Hand( INV_MALE, m_iPick[INV_MALE] )->name );
+	if( Flat( 836, 312, 157, 36, txt, false )) Kind( INV_MALE );
+	snprintf( txt, sizeof( txt ), "%s: %s", L( "Female" ), Hand( INV_FEMALE, m_iPick[INV_FEMALE] )->name );
+	if( Flat( 836, 352, 157, 36, txt, false )) Kind( INV_FEMALE );
+	if( Button( 911, 674, 404, 82, 34, cur.skin ? "Edit" : "+ Skin" )) { Design( cur ); return; }
+	OkCancel( 762, 66, 404 );
+	Outer( cur );
+}
+
+void CMenuPCGloves::PageKnives( void )
+{
+	int tx, ty;
+	const entry_t cur = Current( GUN_COUNT );
+	const int x = X( 8 ), y = Y( 74 ), w = U( 645 ), h = Y( PG_END ) - y, sx = U( 162 ), sy = U( 93 ), cw = U( 157 ), ch = U( 88 );
+	const int count = m_iCount[INV_KNIFE] + 1, total = ( count + 3 ) / 4 * sy;
+	#define KNIFE_AT( i ) KNIFE(( i ) ? m_list[INV_KNIFE][( i ) - 1].number : 0 )
+	if( m_bToRow )
+		for( int i = 0; i < count; i++ )
+			if( KNIFE_AT( i ) == cur.gun ) m_scroll[INV_KNIFE].pos = ( i / 4 * sy - ( h - sy ) / 2 ) / k;
+	if( Scroll( ID_GRID, x, y, w, h, total, m_scroll[INV_KNIFE], false, tx, ty ))
+	{
+		const int n = ty / sy * 4 + tx / sx;
+		if( tx / sx < 4 && tx % sx < cw && ty % sy < ch && n < count )
+		{
+			m_iPick[INV_KNIFE] = KNIFE_AT( n ) - KNIFE( 0 );
+			m_strip.pos = 0;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+	}
+	Clip( x, y, w, h );
+	for( int i = 0; i < count; i++ )
+	{
+		// each knife with the skin it has here
+		entry_t e( INV_KNIFE, KNIFE_AT( i ));
+		for( int n = 0; n < m_iSkins; n++ )
+			if( m_skin[n].gun == e.gun && !stricmp( m_skin[n].file, m_gunPick[e.gun] )) e.skin = &m_skin[n];
+		const std::string &now = m_now[GUN_COUNT];
+		const bool used = now[0] == '@' ? Used( e ) : m_iNow[INV_KNIFE] == e.gun - KNIFE( 0 );
+		EntryCard( e, x + i % 4 * sx, y + i / 4 * sy - (int)( m_scroll[INV_KNIFE].pos * k ), cw, ch, Name( e.gun ), NULL, e.gun == cur.gun, used );
+	}
+	#undef KNIFE_AT
+	Unclip();
+	Bar( X( 657 ), y, U( 4 ), h, h, total, m_scroll[INV_KNIFE], false );
+	if( count == 1 )
+		LabelWrap( 180, 80, 460, 44, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
+
+	Side( cur, 230 );
+	if( m_page != PG_EQUIP ) return;
+	char txt[96];
+	snprintf( txt, sizeof( txt ), "%s: %s", L( "Skins" ), Name( cur.gun ));
+	Label( 675, 291, txt, false, 310 );
+	entries_t list;
+	Entries( cur.gun, list );
+	{
+		const int x = X( 674 ), y = Y( 312 ), w = U( 319 ), h = U( 80 ), step = U( 108 ), cw = U( 103 ), total = (int)list.size() * step - U( 5 );
+		if( m_bToRow )
+			for( size_t i = 0; i < list.size(); i++ )
+				if( list[i] == cur ) m_strip.pos = ( (int)i * step - ( w - cw ) / 2 ) / k;
+		if( Scroll( ID_STRIP, x, y, w, h, total, m_strip, true, tx, ty ) && tx % step < cw && tx / step < (int)list.size( ))
+		{
+			Pick( list[tx / step] );
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+		Clip( x, y, w, h );
+		for( size_t i = 0; i < list.size(); i++ )
+			EntryCard( list[i], x + (int)i * step - (int)( m_strip.pos * k ), y, cw, h, Look( list[i] ), NULL, list[i] == cur, Used( list[i] ));
+		Unclip();
+		Bar( x, Y( 396 ), w, U( 3 ), w, total, m_strip, true );
+	}
+	m_bToRow = false;
+	if( Button( 911, 674, 404, 82, 34, cur.skin ? "Edit" : "+ Skin" )) { Design( cur ); return; }
+	OkCancel( 762, 66, 404 );
+	Outer( cur );
+}
+
+void CMenuPCGloves::PageHands( void )
+{
+	const int kind = m_iTab;
+	int tx, ty;
+	const int x = X( 8 ), y = Y( 74 ), w = U( 645 ), h = Y( PG_END ) - y, sx = U( 129.5f ), sy = U( 123 ), cw = U( 124.5f ), ch = U( 118 );
+	const int count = m_iCount[kind] + 1, total = ( count + 4 ) / 5 * sy;
+	if( m_bToRow )
+		for( int i = 1; i < count; i++ )
+			if( m_list[kind][i - 1].number == m_iPick[kind] ) m_scroll[kind].pos = ( i / 5 * sy - ( h - sy ) / 2 ) / k;
+	m_bToRow = false;
+	if( Scroll( ID_GRID, x, y, w, h, total, m_scroll[kind], false, tx, ty ))
+	{
+		const int n = ty / sy * 5 + tx / sx;
+		if( tx / sx < 5 && tx % sx < cw && ty % sy < ch && n < count )
+		{
+			m_iPick[kind] = n ? m_list[kind][n - 1].number : 0;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+	}
+	const int pick = Hand( kind, m_iPick[kind] )->number;
+	Clip( x, y, w, h );
+	for( int i = 0; i < count; i++ )
+	{
+		const item_t &g = i ? m_list[kind][i - 1] : m_usual[kind];
+		const entry_t e( kind, g.number );
+		EntryCard( e, x + i % 5 * sx, y + i / 5 * sy - (int)( m_scroll[kind].pos * k ), cw, ch, g.name, NULL, g.number == pick, Used( e ));
+	}
+	Unclip();
+	Bar( X( 657 ), y, U( 4 ), h, h, total, m_scroll[kind], false );
+	if( count == 1 )
+	{
+		LabelWrap( 150, 90, 490, 60, kind == INV_FEMALE ? "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp..."
+			: "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp..." );
+		LabelWrap( 150, 140, 490, 60, "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black" );
+	}
+	Side( entry_t( kind, pick ), 338 );
+	OkCancel( 674, 154, 404 );
+}
+
+void CMenuPCGloves::PageEquip( void )
+{
+	Top();
+	if( m_page != PG_EQUIP ) return;
+	for( int i = 0; i < INV_TABS; i++ )
+		if( Flat( 339 + i * 79.0f, PG_TOP, 74, 29, s_invTabs[s_kinds[i]], m_iTab == s_kinds[i] )) Kind( s_kinds[i] );
+	if( !HasCvar( m_iTab == INV_GUN ? "cl_skin_ak47" : ( m_iTab == INV_KNIFE ? "cl_skin_knife" : s_invCvar[m_iTab] )))
+		LabelWrap( 40, 100, 600, 60, "This needs the new client library." );
+	else if( m_iTab == INV_GUN ) PageGuns();
+	else if( m_iTab == INV_KNIFE ) PageKnives();
+	else PageHands();
+}
+
+// ---- everything that was made here or put into the folders ----
+void CMenuPCGloves::PageStore( void )
+{
+	static const char *names[INV_TABS + 1] = { "All", "Guns", "Knife skin", "Male hands", "Female hands" };
+	Top();
+	if( m_page != PG_STORE ) return;
+	for( int i = 0; i <= INV_TABS; i++ )
+		if( Flat( 339 + i * 79.0f, PG_TOP, 74, 29, names[i], m_filter == i )) m_filter = i;
+	if( Skin_MainButton( this, 910, 852, PG_TOP, 141, 29, "+ New skin" ))
+	{
+		OpenNew( Current( m_filter == 2 ? GUN_COUNT : m_iGunRow ).gun );
+		return;
+	}
+
+	entries_t list;
+	if( m_filter < 3 )
+	{
+		for( int i = 0; i < m_iSkins; i++ )
+		{
+			const int kind = GunOf( m_skin[i].gun ) == GUN_COUNT ? INV_KNIFE : INV_GUN;
+			if( !m_filter || ( m_filter == 1 ) == ( kind == INV_GUN )) list.push_back( entry_t( kind, m_skin[i].gun, &m_skin[i] ));
+		}
+		for( int i = 0; m_filter < 2 && i < m_iModels; i++ ) list.push_back( entry_t( INV_GUN, MODEL( i )));
+		for( int i = 0; m_filter == 2 && i < m_iCount[INV_KNIFE]; i++ ) list.push_back( entry_t( INV_KNIFE, KNIFE( m_list[INV_KNIFE][i].number )));
 	}
 	else
-	{
-		GunRows();
-		for( size_t i = 0; i < m_rows.size(); i++ )
-			if( m_rows[i].first == m_iGunRow && ( m_rows[i].second < 0 || m_rows[i].second == m_gunModel[m_iGunRow] )) m_iRow = (int)i;
-	}
-	const int row = DarkList( INV_ID_LIST + m_iTab, INV_LIST_X, INV_LIST_W, knives ? m_iCount[INV_KNIFE] + 1 : (int)m_rows.size(), INV_ROW_H, knives ? m_scroll[INV_KNIFE] : m_gunScroll );
-	if( row >= 0 && row != m_iRow )
-	{
-		if( knives ) m_iPick[INV_KNIFE] = Item( row ).number;
-		else if( m_rows[row].second >= 0 ) m_gunModel[m_iGunRow] = m_rows[row].second;
-		else if( m_rows[row].first != m_iGunRow )
-		{
-			// the models of the last one go away: the line that was touched stays where it is
-			const int lines = (int)m_rows.size() - GUN_COUNT;
-			if( m_rows[row].first > m_iGunRow ) m_gunScroll.scroll = Q_max( 0.0f, m_gunScroll.scroll - lines * U( INV_ROW_H ));
-			m_iGunRow = m_rows[row].first;
-			GunRows();
-		}
-		m_bToCard = true;
-		m_b3D = false;
-	}
+		for( int i = 0, kind = m_filter == 3 ? INV_MALE : INV_FEMALE; i <= m_iCount[kind]; i++ )
+			list.push_back( entry_t( kind, i ? m_list[kind][i - 1].number : 0 ));
+	std::stable_sort( list.begin(), list.end(), [this]( const entry_t &a, const entry_t &b ) { return Used( a ) && !Used( b ); } );
 
-	const int gun = Current();
-	int count = 0, sel = 0;
-	for( const skin_t *n; ( n = Skin( gun, count + 1 )) != NULL; )
-		if( !stricmp( n->file, m_gunPick[gun] )) sel = ++count;
-		else count++;
-	const skin_t *skin = sel ? Skin( gun, sel ) : NULL;
-
-	// ---- large picture, or the gun in 3D when it is asked for ----
-	const int ph = U( GUN_PIC_H ), ty = y + ph, th = U( GUN_CAP_H );
-	Skin_Background( x, y, w, ph );
-	UI_FillRect( x, ty + th, w, y + h - ty - th, PackRGBA( 62, 66, 76, 255 ));
-	if( m_b3D ) Look( gun, skin, x, y, w, ph );
-	else
+	int tx, ty;
+	skScroll_t &st = m_store[m_filter];
+	const int x = X( 8 ), y = Y( 73 ), w = U( 967 ), h = Y( PG_END ) - y, sx = U( 162 ), sy = U( 124 ), cw = U( 157 ), ch = U( 119 );
+	const int count = (int)list.size(), total = ( count + 5 ) / 6 * sy;
+	if( Scroll( ID_GRID, x, y, w, h, total, st, false, tx, ty ))
 	{
-		if( m_szLook[0] ) { m_stage.Close(); m_szLook[0] = 0; }
-		GunPicture( gun, skin, false, x + U( 8 ), y + U( 30 ), w - U( 16 ), ph - U( 34 ));
-	}
-	if( Button( 905, INV_BOX_X + INV_BOX_W - 118, INV_TOP + 7, 110, 32, m_b3D ? "Hide 3D" : "Show in 3D" )) m_b3D = !m_b3D;
-	if( m_b3D )
-	{
-		PC_Text( Font(), x + U( 12 ), y + U( 8 ), w - U( 150 ), U( 22 ), L( "Drag to turn the gun" ), s.textDim, QM_LEFT );
-		if( !Modal() && m_iActive == 0 && PressedIn( x, y, w, ph ))
+		const int n = ty / sy * 6 + tx / sx;
+		if( tx / sx < 6 && tx % sx < cw && ty % sy < ch && n < count )
 		{
-			m_iActive = INV_ID_VIEW;
-			m_lookX = in.px;
-			m_lookY = in.py;
-		}
-		if( m_iActive == INV_ID_VIEW )
-		{
-			if( m_stage.gun.Loaded( )) m_stage.Turn( uiStatic.cursorX - m_lookX, uiStatic.cursorY - m_lookY );
-			m_lookX = uiStatic.cursorX;
-			m_lookY = uiStatic.cursorY;
-			if( !in.down ) { m_iActive = 0; in.released = false; }
+			const entry_t &e = m_sel = list[n];
+			const char *names[ACT_COUNT];
+			m_iActs = 0;
+			m_acts[m_iActs++] = ACT_EQUIP;
+			if( e.kind == INV_GUN || e.kind == INV_KNIFE )
+			{
+				m_acts[m_iActs++] = ACT_VIEW;
+				m_acts[m_iActs++] = e.skin ? ACT_EDIT : ACT_NEW;
+				if( e.skin ) m_acts[m_iActs++] = ACT_DELETE;
+			}
+			for( int i = 0; i < m_iActs; i++ ) names[i] = s_acts[m_acts[i]];
+			OpenPopup( 1, in.rx, in.ry, names, m_iActs );
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
 		}
 	}
-	else if( knives && !m_iCount[INV_KNIFE] )
-		LabelWrap( INV_BOX_X + 12, INV_TOP + 6, INV_BOX_W - 150, 44, "Only knives written in knife.txt in the same folder are shown, for example: 1 Bayonet" );
-	else if( !knives && m_szMissing[0] )
+	Clip( x, y, w, h );
+	for( int i = 0; i < count; i++ )
+	{
+		const entry_t &e = list[i];
+		const int cx = x + i % 6 * sx, cy = y + i / 6 * sy - (int)( st.pos * k );
+		if( !Seen( cx, cy, cw, ch )) continue;
+		const bool hands = e.kind == INV_MALE || e.kind == INV_FEMALE;
+		const char *name = hands ? Hand( e.kind, e.gun )->name : ( e.skin ? e.skin->name : Name( e.gun ));
+		const char *sub = hands ? NULL : ( e.skin ? Name( e.gun ) : ( e.kind == INV_GUN ? s_guns[GunOf( e.gun )].name : L( "Knife skin" )));
+		EntryCard( e, cx, cy, cw, ch, name, sub, m_iPopup && e == m_sel, Used( e ));
+	}
+	Unclip();
+	Bar( X( 985 ), y, U( 5 ), h, h, total, st, false );
+	if( !count ) PC_Text( Font(), x, y, w, h, "No skins yet. Press \"+ New skin\" to make the first one.", g_pcScheme.textDim, QM_CENTER );
+	else if( m_szMissing[0] && m_filter == 1 )
 	{
 		char txt[160];
 		snprintf( txt, sizeof( txt ), "%s %s", L( "In the list but not found:" ), m_szMissing );
-		PC_Text( Font(), x + U( 12 ), y + U( 8 ), w - U( 150 ), U( 22 ), txt, s.textDim, QM_LEFT );
-	}
-	else if( !knives && (int)m_rows.size() == GUN_COUNT ) // no models for this gun
-	{
-		char txt[160];
-		snprintf( txt, sizeof( txt ), "%s v_%s_1.mdl", L( "Another model: put it into models/skin and write it in skin.txt:" ), Key( gun ));
-		PC_Text( Font(), x + U( 12 ), y + U( 8 ), w - U( 136 ), U( 22 ), txt, s.textDim, QM_LEFT );
-	}
-
-	// ---- strip ----
-	char txt[128];
-	UI_FillRect( x, ty, w, th, PackRGBA( 38, 42, 46, 255 ));
-	const bool own = skin && skin->file[0] == '@';
-	snprintf( txt, sizeof( txt ), own ? "%s: %s (%s)" : "%s: %s", Name( gun ), skin ? skin->name : L( gun < GUN_COUNT ? "Usual gun" : "Usual look" ), L( "own work" ));
-	PC_Text( m_fName.GetPx( s.titleFont, U( 16 )), x + U( 14 ), ty, w - U( 90 ), th, txt, s.textBright, QM_LEFT );
-	snprintf( txt, sizeof( txt ), "%d / %d", sel + 1, count + 1 );
-	PC_Text( Font(), x + w - U( 80 ), ty, U( 68 ), th, txt, s.textDim, QM_RIGHT );
-
-	Cards( gun, count, sel );
-
-	// ---- buttons; OK and Cancel are drawn by DrawContents ----
-	const char *id = own ? skin->file + 1 : NULL;
-	if( Skin_MainButton( this, 910, INV_BOX_X + 8, 443, 140, 36, "+ New skin" ))
-	{
-		// starts from the gun that is chosen, a design from the model it was made on
-		char model[SKIN_FILE];
-		skinInfo_t info;
-		Q_strncpy( model, Base( gun ).c_str(), sizeof( model ));
-		if( own && Skin_Info( id, info )) Q_strncpy( model, info.model, sizeof( model ));
-		m_b3D = false;
-		Skin_Design( Key( gun ), Name( gun ), model, NULL, GunDesigned );
-		return;
-	}
-	if( Button( 911, INV_BOX_X + 156, 443, 80, 36, "Edit", false, own ))
-	{
-		m_b3D = false;
-		Skin_Design( Key( gun ), Name( gun ), "0", id, GunDesigned );
-		return;
-	}
-	if( Button( 912, INV_BOX_X + 244, 443, 80, 36, "Delete", false, own ))
-		Message( MSG_DELETE, s_invTabs[m_iTab], "Delete this skin? It cannot be brought back.", "Delete", "Cancel" );
-
-	// ---- one missing picture ----
-	if( m_szPics[0] && --m_iWait < 0 )
-	{
-		if( !Skin_ModelPics( Key( gun ), m_szPics, true ))
-			m_noPics.push_back( strcmp( m_szPics, "0" ) ? std::string( m_szPics ) : std::string( "0" ) + Key( gun ));
-		m_szPics[0] = 0;
-	}
-
-	// ---- a design without pictures for the p_ and w_ models, from before there were any ----
-	if( own && strcmp( m_szOuter, skin->file ))
-	{
-		Q_strncpy( m_szOuter, skin->file, sizeof( m_szOuter ));
-		m_iOuter = Skin_NeedsOuter( id ) ? 3 : 0;
-	}
-	if( own && m_iOuter > 0 )
-	{
-		PC_Text( Font(), x, y + U( 30 ), w, U( 24 ), L( "Making the picture..." ), s.textBright, QM_CENTER );
-		if( --m_iOuter == 0 ) Skin_MakeOuter( id );
+		UI_FillRect( x, Y( 427 ), w, U( 20 ), SKC_NAME );
+		PC_Text( Font(), x + U( 6 ), Y( 427 ), w, U( 20 ), txt, g_pcScheme.text, QM_LEFT );
 	}
 }
 
-// the scissor does not hold for filled boxes: keep them inside the list
-void CMenuPCGloves::ListFill( int x, int y, int w, int h, unsigned int color )
+// ---- 3D -------------------------------------------------------------------
+void CMenuPCGloves::OpenView( const entry_t &e )
 {
-	const int top = Q_max( y, Y( INV_TOP ));
-	const int bottom = Q_min( y + h, Y( INV_TOP ) + U( INV_H ));
-	if( bottom > top ) UI_FillRect( x, top, w, bottom - top, color );
+	if( m_page != PG_VIEW ) m_back = m_page;
+	m_page = PG_VIEW;
+	m_sel = e;
+	m_iActive = 0;
 }
 
-// rows of both columns
-void CMenuPCGloves::DrawListRow( int listId, int row, int x, int y, int w, int h, bool selected )
+void CMenuPCGloves::PageView( void )
 {
 	const pcScheme_t &s = g_pcScheme;
-	if( listId == INV_ID_KINDS )
+	const int x = X( 1 ), y = Y( 30 ), w = X( 999 ) - x, h = Y( 449 ) - y;
+	const entry_t e = m_sel;
+	char want[80], txt[128];
+	const std::string base = Base( e.gun );
+	Skin_Background( x, y, w, h );
+	snprintf( want, sizeof( want ), "%s/%s", Key( e.gun ), e.skin ? e.skin->file : base.c_str( ));
+	if( strcmp( want, m_szLook ))
 	{
-		const int gap = U( 7 ), bx = x + U( 5 ), by = y + gap, bw = w - U( 5 ), bh = h - gap;
-		selected = row == m_iTab;
-		ListFill( bx, by, bw, bh, selected ? s.selBg : PackRGBA( 52, 59, 46, 255 ));
-		PC_Text( Font(), bx, by, bw, bh, L( s_invTabs[row] ), selected ? s.textBright : s.text, QM_CENTER );
-		return;
-	}
-	selected = row == m_iRow;
-	if( selected ) ListFill( x, y, w, h, s.selBg );
-	if( m_iTab == INV_GUN )
-	{
-		if( row >= (int)m_rows.size( )) return;
-		const int gun = m_rows[row].first, model = m_rows[row].second;
-		if( model >= 0 )
+		// the first time only the message is drawn
+		if( m_szLook[0] != '?' ) Q_strncpy( m_szLook, "?", sizeof( m_szLook ));
+		else
 		{
-			if( !selected ) ListFill( x, y, w - U( 16 ), h, PackRGBA( 44, 50, 40, 255 ));
-			PC_Text( Font(), x + U( 26 ), y, w - U( 43 ), h, model < GUN_COUNT ? L( "Usual gun" ) : Name( model ), selected ? s.textBright : s.textDim, QM_LEFT );
+			Q_strncpy( m_szLook, want, sizeof( m_szLook ));
+			m_stage.view.Reset();
+			m_stage.view.yaw = 25;
+			m_stage.view.pitch = 10;
+			Skin_LoadGun( m_stage.gun, Key( e.gun ), base.c_str(), e.skin ? e.skin->file + 1 : NULL );
+			m_stage.Dirty();
 		}
-		else PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, s_guns[gun].name, gun == m_iGunRow ? s.textBright : s.text, QM_LEFT );
-		return;
 	}
-	PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, Item( row ).name, selected ? s.textBright : s.text, QM_LEFT );
+	const bool ready = m_szLook[0] != '?', hand = m_stage.view.hand;
+	const int sw = hand ? w : X( 895 ) - x; // next to the buttons
+	if( !ready ) PC_Text( Font(), x, y, w, h, "Reading the gun...", s.textBright, QM_CENTER );
+	else if( !m_stage.gun.Loaded( )) PC_Text( Font(), x, y, w, h, m_stage.gun.szError, s.textDim, QM_CENTER );
+	else
+	{
+		EngFuncs::PIC_EnableScissor( x, y, w, h );
+		m_stage.Draw( x, y, sw, h );
+		EngFuncs::PIC_DisableScissor();
+	}
+
+	Title( e, txt, sizeof( txt ));
+	PC_Text( m_fName.GetPx( s.titleFont, U( 14 )), X( 114 ), Y( 37 ), U( 600 ), U( 32 ), txt, s.textBright, QM_LEFT );
+	bool back = Button( 920, 8, 37, 96, 32, "Back" );
+	if( ready && m_stage.gun.Loaded( ))
+	{
+		if( Button( 921, 900, 92, 92, 52, "+", false, !hand )) m_stage.Zoom( 1.4f );
+		if( Button( 922, 900, 150, 92, 52, "-", false, !hand )) m_stage.Zoom( 1 / 1.4f );
+		if( Button( 923, 900, 208, 92, 52, "Reset", false, !hand ))
+		{
+			m_stage.view.Reset();
+			m_stage.Dirty();
+		}
+		if( Button( 924, 900, 266, 92, 52, hand ? "From the side" : "In the hand" ))
+		{
+			m_stage.view.Reset();
+			m_stage.view.hand = !hand;
+			m_stage.Dirty();
+		}
+		if( !hand ) PC_Text( Font(), x, Y( 384 ), w, U( 18 ), "Drag to turn the gun", s.textDim, QM_CENTER );
+	}
+	if( Button( 925, 8, 405, 112, 36, e.skin ? "Edit the design" : "+ New skin" )) { Design( e ); return; }
+	if( Button( 926, 126, 405, 76, 36, "Delete", false, e.skin != NULL )) AskDelete( e );
+
+	// the skins of this gun one after the other
+	entries_t list;
+	Entries( e.kind == INV_KNIFE ? e.gun : GunOf( e.gun ), list );
+	const int count = (int)list.size(), at = (int)( std::find( list.begin(), list.end(), e ) - list.begin( ));
+	if( Button( 927, 430, 405, 68, 36, "<", false, count > 1 )) m_sel = list[( at + count - 1 ) % count];
+	if( Button( 928, 503, 405, 68, 36, ">", false, count > 1 )) m_sel = list[( at + 1 ) % count];
+	if( Skin_MainButton( this, 929, 836, 405, 157, 36, "Use this skin", !Used( e )))
+	{
+		Pick( e );
+		Apply( e.kind == INV_KNIFE ? GUN_COUNT : GunOf( e.gun ));
+		if( e.kind == INV_GUN ) m_iGunRow = GunOf( e.gun );
+		Kind( e.kind );
+		Save();
+		back = true;
+	}
+	Outer( e );
+
+	if( !Modal() && m_iActive == 0 && PressedIn( x, y, w, h ))
+	{
+		m_iActive = ID_VIEW;
+		m_lookX = in.px;
+		m_lookY = in.py;
+	}
+	if( m_iActive == ID_VIEW )
+	{
+		if( ready && m_stage.gun.Loaded( )) m_stage.Turn( uiStatic.cursorX - m_lookX, uiStatic.cursorY - m_lookY );
+		m_lookX = uiStatic.cursorX;
+		m_lookY = uiStatic.cursorY;
+		if( !in.down ) { m_iActive = 0; in.released = false; }
+	}
+	if( back ) m_page = m_back;
 }
 
-// List() on a dark column, with a thin bar in place of its wide one
-int CMenuPCGloves::DarkList( int id, float fx, float fw, int rows, float rowH, pcListState_t &st )
+// ---- new skin -------------------------------------------------------------
+void CMenuPCGloves::OpenNew( int gun )
 {
-	const pcScheme_t saved = g_pcScheme;
-	const unsigned int dark = PackRGBA( 30, 34, 28, 255 );
-	const int x = X( fx ), y = Y( INV_TOP ), w = U( fw ), h = U( INV_H ), strip = U( 16 ) + 1;
-	bool twice;
-
-	g_pcScheme.bg = g_pcScheme.bgDark = g_pcScheme.borderLight = g_pcScheme.borderDark = dark;
-	const int row = List( id, fx, INV_TOP, fw, INV_H, rows, rowH, -1, st, twice );
-	g_pcScheme = saved;
-
-	const int total = rows * U( rowH );
-	UI_FillRect( x + w - strip, y, strip, h, dark );
-	if( total > h )
+	if( m_page != PG_NEW ) m_back = m_page;
+	m_page = PG_NEW;
+	m_newGun = GunOf( gun );
+	m_newModel = m_newFrom = 0;
+	int n = 0;
+	if( m_newGun < GUN_COUNT )
 	{
-		const int barH = Q_max( h * h / total, U( 20 )), maxScroll = total - h + 2;
-		UI_FillRect( x + w - U( 9 ), y + (int)(( h - barH ) * ( st.scroll / maxScroll )), U( 5 ), barH, saved.borderLight );
-	}
-	return row;
-}
-
-// the chosen one: large picture, name and number
-void CMenuPCGloves::DrawLarge( int row )
-{
-	const pcScheme_t &s = g_pcScheme;
-	const int x = X( INV_BOX_X ), y = Y( INV_TOP ), w = X( INV_BOX_X + INV_BOX_W ) - x, h = U( INV_H );
-	item_t &g = Item( row );
-
-	UI_FillRect( x, y, w, h, PackRGBA( 46, 48, 52, 255 ));
-
-	if( m_iLargeTab != m_iTab || m_large.number != g.number )
-	{
-		FreeItem( m_large );
-		m_iLargeTab = m_iTab;
-		m_large.number = g.number;
-		m_large.file[0] = 0;
-		if( m_big[m_iTab][g.number] )
-			IconName( m_iTab, g.number, m_large.file, sizeof( m_large.file ), true );
-	}
-	if( m_large.file[0] && !m_large.loaded )
-	{
-		m_large.loaded = true;
-		m_large.pic = EngFuncs::PIC_Load( m_large.file );
-	}
-	if( !m_large.pic && !g.loaded )
-	{
-		g.loaded = true;
-		if( g.file[0] ) g.pic = EngFuncs::PIC_Load( g.file );
-	}
-
-	const HIMAGE pic = m_large.pic ? m_large.pic : g.pic;
-	if( pic )
-	{
-		// not stretched: hands fill the panel (a bit is cut off if the shape differs), knives stay whole
-		const int iw = EngFuncs::PIC_Width( pic ), ih = EngFuncs::PIC_Height( pic );
-		if( iw > 0 && ih > 0 )
-		{
-			const float kw = (float)w / iw, kh = (float)h / ih;
-			const float k = m_large.pic && ( m_iTab != INV_KNIFE || fabs( kw / kh - 1.0f ) < 0.02f ) ? Q_max( kw, kh ) : Q_min( kw, kh );
-			const int pw = Q_min( w, (int)( iw * k + 0.5f )), ph = Q_min( h, (int)( ih * k + 0.5f ));
-			wrect_t rc;
-			rc.left = Q_max( 0, (int)(( iw - pw / k ) / 2 ));
-			rc.right = iw - rc.left;
-			rc.top = Q_max( 0, (int)(( ih - ph / k ) / 2 ));
-			rc.bottom = ih - rc.top;
-			EngFuncs::PIC_Set( pic, 255, 255, 255 );
-			EngFuncs::PIC_Draw( x + ( w - pw ) / 2, y + ( h - ph ) / 2, pw, ph, &rc );
-		}
+		for( int i = 0; i < m_iModels; i++ )
+			if( m_model[i].gun == m_newGun && ( ++n, MODEL( i ) == gun )) m_newModel = n;
 	}
 	else
-		PC_Text( Font(), x, y, w, h - U( INV_CAP_H ), "No picture", s.textDim, QM_CENTER );
-
-	// the buttons are on the right of the strip
-	const int capH = U( INV_CAP_H ), ty = y + h - capH, tw = U( 340 );
-	UI_FillRect( x, ty, w, capH, PackRGBA( 20, 24, 18, 160 ));
-	if( row > 0 )
-	{
-		char txt[32];
-		snprintf( txt, sizeof( txt ), "%d / %d", row, m_iCount[m_iTab] );
-		PC_Text( Font(), x + U( 14 ), ty + U( 29 ), tw, U( 18 ), txt, s.textDim, QM_LEFT );
-	}
-	PC_Text( m_fName.GetPx( s.titleFont, U( 18 )), x + U( 14 ), ty + ( row > 0 ? U( 3 ) : 0 ), tw, row > 0 ? U( 28 ) : capH, g.name, s.textBright, QM_LEFT );
+		for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
+			if( KNIFE( m_list[INV_KNIFE][i].number ) == gun ) m_newModel = i + 1;
+	m_new[0].pos = m_newGun / 4 * 96.0f - 150;
+	m_new[1].pos = m_newModel * 198.0f - 100;
+	m_new[2].pos = 0;
+	fields[0].iMaxLength = 40;
+	fields[0].SetBuffer( "" );
+	m_iActive = 0;
 }
 
-void CMenuPCGloves::Page( void )
+void CMenuPCGloves::PageNew( void )
 {
-	const int kind = m_iTab;
-	int sel = 0;
-	for( int i = 0; i < m_iCount[kind]; i++ )
-		if( m_list[kind][i].number == m_iPick[kind] ) sel = i + 1;
-
-	m_iRow = sel; // DrawListRow marks it, not List()
-	const int row = DarkList( INV_ID_LIST + kind, INV_LIST_X, INV_LIST_W, m_iCount[kind] + 1, INV_ROW_H, m_scroll[kind] );
-	if( row >= 0 )
+	int tx, ty;
+	Label( 9, 40, "1. Choose a gun or a knife", false, 400 );
 	{
-		sel = row;
-		m_iPick[kind] = Item( row ).number;
+		const int x = X( 8 ), y = Y( 62 ), w = U( 573 ), h = Y( PG_END ) - y, sx = U( 144 ), sy = U( 96 ), cw = U( 139 ), ch = U( 91 );
+		const int count = GUN_COUNT + 1, total = ( count + 3 ) / 4 * sy;
+		if( Scroll( ID_NEW1, x, y, w, h, total, m_new[0], false, tx, ty ))
+		{
+			const int n = ty / sy * 4 + tx / sx;
+			if( tx / sx < 4 && tx % sx < cw && ty % sy < ch && n < count && n != m_newGun )
+			{
+				m_newGun = n;
+				m_newModel = m_newFrom = 0;
+				m_new[1].pos = m_new[2].pos = 0;
+				EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+			}
+		}
+		Clip( x, y, w, h );
+		for( int i = 0; i < count; i++ )
+			EntryCard( entry_t( i < GUN_COUNT ? INV_GUN : INV_KNIFE, i ), x + i % 4 * sx, y + i / 4 * sy - (int)( m_new[0].pos * k ), cw, ch,
+				i < GUN_COUNT ? s_guns[i].name : L( "Knife skin" ), NULL, i == m_newGun, false );
+		Unclip();
+		Bar( X( 585 ), y, U( 4 ), h, h, total, m_new[0], false );
 	}
-	DrawLarge( sel );
 
-	if( m_iCount[kind] > 0 )
-		return;
-
-	// how to add some, on top of the empty picture
-	const float x = INV_BOX_X + 20, w = INV_BOX_W - 40;
-	UI_FillRect( X( INV_BOX_X ), Y( INV_TOP ), U( INV_BOX_W ), U( INV_H - INV_CAP_H ), g_pcScheme.bgDark );
-	LabelWrap( x, 100, w, 60, kind == INV_FEMALE ? "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp..."
-		: "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp..." );
-	LabelWrap( x, 160, w, 60, "Only gloves written in hands.txt in the same folder are shown, for example: 1 Red black" );
+	UI_FillRect( X( 594 ), Y( 31 ), X( 999 ) - X( 594 ), Y( 449 ) - Y( 31 ), SKC_SIDE );
+	Label( 604, 40, "2. Choose the model", false, 380 );
+	const bool knife = m_newGun == GUN_COUNT;
+	entries_t models;
+	models.push_back( entry_t( knife ? INV_KNIFE : INV_GUN, m_newGun ));
+	for( int i = 0; !knife && i < m_iModels; i++ )
+		if( m_model[i].gun == m_newGun ) models.push_back( entry_t( INV_GUN, MODEL( i )));
+	for( int i = 0; knife && i < m_iCount[INV_KNIFE]; i++ ) models.push_back( entry_t( INV_KNIFE, KNIFE( m_list[INV_KNIFE][i].number )));
+	m_newModel = Q_min( m_newModel, (int)models.size() - 1 );
+	const int x = X( 604 ), w = U( 388 );
+	{
+		const int y = Y( 62 ), h = U( 94 ), step = U( 198 ), cw = U( 190 ), total = (int)models.size() * step - U( 8 );
+		if( Scroll( ID_NEW2, x, y, w, h, total, m_new[1], true, tx, ty ) && tx % step < cw && tx / step < (int)models.size( ))
+		{
+			m_newModel = tx / step;
+			m_newFrom = 0;
+			m_new[2].pos = 0;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+		Clip( x, y, w, h );
+		for( size_t i = 0; i < models.size(); i++ )
+			EntryCard( models[i], x + (int)i * step - (int)( m_new[1].pos * k ), y, cw, h, i || knife ? Name( models[i].gun ) : L( "Usual gun" ), NULL, (int)i == m_newModel, false );
+		Unclip();
+		Bar( x, Y( 160 ), w, U( 3 ), w, total, m_new[1], true );
+		if( !knife && models.size() == 1 )
+		{
+			char txt[160];
+			snprintf( txt, sizeof( txt ), "%s v_%s_1.mdl", L( "Another model: put it into models/skin and write it in skin.txt:" ), s_guns[m_newGun].key );
+			LabelWrap( 806, 70, 186, 84, txt );
+		}
+	}
+	Label( 604, 170, "3. Start with", false, 380 );
+	const entry_t model = models[m_newModel];
+	int copies = 0;
+	while( Skin( model.gun, copies + 1 )) copies++;
+	{
+		const int y = Y( 192 ), h = U( 88 ), step = U( 131 ), cw = U( 126 ), total = ( copies + 2 ) * step - U( 5 );
+		m_newFrom = Q_min( m_newFrom, copies + 1 );
+		if( Scroll( ID_NEW3, x, y, w, h, total, m_new[2], true, tx, ty ) && tx % step < cw && tx / step < copies + 2 )
+		{
+			m_newFrom = tx / step;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_MOVE] );
+		}
+		Clip( x, y, w, h );
+		for( int i = 0; i < copies + 2; i++ )
+		{
+			const int cx = x + i * step - (int)( m_new[2].pos * k );
+			int p[4];
+			if( i != 1 )
+			{
+				const skin_t *from = i ? Skin( model.gun, i - 1 ) : NULL;
+				EntryCard( entry_t( model.kind, model.gun, from ), cx, y, cw, h, from ? from->name : L( "Nothing on it" ), NULL, i == m_newFrom, false );
+				continue;
+			}
+			if( !Seen( cx, y, cw, h )) continue;
+			Card( cx, y, cw, h, L( "Random pattern" ), NULL, i == m_newFrom, p );
+			PC_Text( m_fName.GetPx( g_pcScheme.titleFont, U( 14 )), p[0], p[1], p[2], p[3], "?", g_pcScheme.textBright, QM_CENTER );
+			CardEnd( cx, y, cw, h, i == m_newFrom, false );
+		}
+		Unclip();
+		Bar( x, Y( 284 ), w, U( 3 ), w, total, m_new[2], true );
+	}
+	Label( 604, 298, "Name of the skin:", false, 380 );
+	Field( 0, 604, 319, 388, 36 );
+	if( Button( 931, 604, 400, 190, 41, "Cancel" )) { m_page = m_back; return; }
+	if( !Skin_MainButton( this, 930, 802, 400, 190, 41, "Start" )) return;
+	const std::string base = Base( model.gun );
+	char name[48];
+	Q_strncpy( name, fields[0].GetBuffer(), sizeof( name ));
+	const char *n = name;
+	while( *n == ' ' ) n++;
+	skinStart_t s;
+	s.key = Key( model.gun );
+	s.gunName = Name( model.gun );
+	s.model = base.c_str();
+	s.random = m_newFrom == 1;
+	s.copy = m_newFrom > 1 ? Skin( model.gun, m_newFrom - 1 )->file + 1 : NULL;
+	s.name = *n ? n : NULL;
+	Skin_Design( s, GunDesigned );
 }
 
 void CMenuPCGloves::DrawContents( void )
 {
-	const int kind = DarkList( INV_ID_KINDS, 1, INV_KIND_W, INV_TABS, INV_KIND_H, m_kindScroll );
-	if( kind >= 0 ) m_iTab = kind;
 	if( in.pressed && m_iActive > 0 ) m_iActive = 0; // a button that was left with the finger down
+	m_iLoads = 0;
+	UI_FillRect( X( 1 ), Y( 30 ), X( 999 ) - X( 1 ), Y( 449 ) - Y( 30 ), SKC_PAGE );
 
-	if( !HasCvar( m_iTab == INV_GUN ? "cl_skin_ak47" : ( m_iTab == INV_KNIFE ? "cl_skin_knife" : s_invCvar[m_iTab] )))
-		LabelWrap( INV_LIST_X + 20, 100, 640, 60, "This needs the new client library." );
-	else if( m_iTab == INV_GUN || m_iTab == INV_KNIFE ) PageGuns();
-	else Page();
-
-	if( Skin_MainButton( this, 901, 712, 443, 114, 36, "OK" ))
+	const int act = Popup();
+	if( act >= 0 && act < m_iActs )
 	{
-		for( int k = 0; k < INV_COUNT; k++ )
-			if( HasCvar( s_invCvar[k] ) && m_iPick[k] != (int)EngFuncs::GetCvarFloat( s_invCvar[k] ))
-				SetCvarValue( s_invCvar[k], (float)m_iPick[k] );
-		for( int i = 0; i <= GUN_COUNT; i++ )
+		const entry_t e = m_sel;
+		switch( m_acts[act] )
 		{
-			char cvar[32];
-			const int on = i < GUN_COUNT ? m_gunModel[i] : KNIFE( Q_max( 0, Q_min( INV_MAX, m_iPick[INV_KNIFE] )));
-			const std::string base = i < GUN_COUNT ? Base( on ) : std::string( "0" );
-			const char *pick = strcmp( m_gunPick[on], "0" ) ? m_gunPick[on] : base.c_str();
-			snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( i )); // KNIFE( 0 ) comes after the guns
-			if( HasCvar( cvar ) && strcmp( EngFuncs::GetCvarString( cvar ), pick ))
-				EngFuncs::CvarSetString( cvar, pick );
+		case ACT_EQUIP:
+			Pick( e );
+			if( e.kind == INV_MALE || e.kind == INV_FEMALE ) ApplyHands( e.kind );
+			else Apply( e.kind == INV_KNIFE ? GUN_COUNT : GunOf( e.gun ));
+			Save();
+			break;
+		case ACT_VIEW: OpenView( e ); break;
+		case ACT_EDIT: Design( e ); return;
+		case ACT_NEW: OpenNew( e.gun ); break;
+		case ACT_DELETE: AskDelete( e ); break;
 		}
-		EngFuncs::ClientCmd( false, "host_writeconfig\n" );
-		ForgetSavedCvars();
-		Leave();
 	}
-	else if( Button( 902, 834, 443, 114, 36, "Cancel" )) OnClose();
+	if( m_page != PG_VIEW && m_szLook[0] )
+	{
+		m_stage.Close();
+		m_szLook[0] = 0;
+	}
+	switch( m_page )
+	{
+	case PG_STORE: PageStore(); break;
+	case PG_VIEW: PageView(); break;
+	case PG_NEW: PageNew(); break;
+	default: PageEquip(); break;
+	}
+	DrawPopup();
+	MakePictures();
 }
 
 // ---------------------------------------------------------------------------

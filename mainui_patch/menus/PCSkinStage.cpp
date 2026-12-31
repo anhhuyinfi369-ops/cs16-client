@@ -33,6 +33,16 @@ HIMAGE Skin_Pic( const char *path )
 	return s_pics[path] = EngFuncs::PIC_Load( path );
 }
 
+void Skin_FreePic( const char *path )
+{
+	std::map<std::string, HIMAGE>::iterator it = s_pics.find( path );
+	if( it == s_pics.end( )) return;
+	if( it->second ) EngFuncs::PIC_Free( path );
+	s_pics.erase( it );
+}
+
+bool Skin_PicReady( const char *path ) { return s_pics.count( path ) != 0; }
+
 void Skin_FreePics( void )
 {
 	for( std::map<std::string, HIMAGE>::iterator it = s_pics.begin(); it != s_pics.end(); ++it )
@@ -787,4 +797,197 @@ void CSkinStage::Zoom( float k )
 	view.zoom = std::max( 1.0f, std::min( 8.0f, view.zoom * k ));
 	if( view.zoom < 1.01f ) { view.zoom = 1; view.panX = view.panY = 0; }
 	m_bDirty = true;
+}
+
+// ---------------------------------------------------------------------------
+// parts of both windows
+// ---------------------------------------------------------------------------
+CSkinWindow::CSkinWindow( const char *name, const char *title ) : CPCWindow( name, title, 1000, 450 )
+{
+	m_fScaleRefH = 316;
+	m_iPopup = m_iPopCount = m_popX = m_popY = 0;
+	m_iPopHeld = -1;
+	Unclip();
+}
+
+void CSkinWindow::Clip( int x, int y, int w, int h )
+{
+	m_clip[0] = x;
+	m_clip[1] = y;
+	m_clip[2] = x + w;
+	m_clip[3] = y + h;
+	EngFuncs::PIC_EnableScissor( x, y, w, h );
+}
+
+void CSkinWindow::Unclip( void )
+{
+	m_clip[0] = m_clip[1] = -99999;
+	m_clip[2] = m_clip[3] = 99999;
+	EngFuncs::PIC_DisableScissor();
+}
+
+// the scissor of the engine does not hold for filled boxes
+void CSkinWindow::Box( int x, int y, int w, int h, unsigned int color ) const
+{
+	const int a = std::max( x, m_clip[0] ), b = std::max( y, m_clip[1] ), c = std::min( x + w, m_clip[2] ), d = std::min( y + h, m_clip[3] );
+	if( c > a && d > b ) UI_FillRect( a, b, c - a, d - b, color );
+}
+
+void CSkinWindow::Edge( int x, int y, int w, int h ) const
+{
+	const int t = std::max( 2, U( 2 ));
+	const unsigned int c = g_pcScheme.accent;
+	Box( x, y, w, t, c );
+	Box( x, y + h - t, w, t, c );
+	Box( x, y, t, h, c );
+	Box( x + w - t, y, t, h, c );
+}
+
+void CSkinWindow::Back( int x, int y, int w, int h ) const
+{
+	if( x >= m_clip[0] && y >= m_clip[1] && x + w <= m_clip[2] && y + h <= m_clip[3] ) Skin_Background( x, y, w, h );
+	else Box( x, y, w, h, SKC_STAGE );
+}
+
+bool CSkinWindow::Flat( float fx, float fy, float fw, float fh, const char *label, bool on, bool enabled )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int x = X( fx ), y = Y( fy ), w = U( fw ), h = U( fh );
+	UI_FillRect( x, y, w, h, on ? s.selBg : SKC_FLAT );
+	PC_Text( Font(), x, y, w, h, label, !enabled ? s.textDisabled : ( on ? s.textBright : s.text ), QM_CENTER );
+	if( !enabled || Modal() || !ClickedIn( x, y, w, h )) return false;
+	in.released = false;
+	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	return true;
+}
+
+bool CSkinWindow::Word( float fx, float fy, float fw, float fh, const char *label, bool on )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int x = X( fx ), y = Y( fy ), w = U( fw ), h = U( fh );
+	PC_Text( Font(), x, y, w, h, label, on ? s.accent : s.text, QM_CENTER );
+	if( on ) UI_FillRect( x + w / 6, y + h - U( 2 ), w - w / 3, U( 2 ), s.accent );
+	if( Modal() || !ClickedIn( x, y, w, h )) return false;
+	in.released = false;
+	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	return true;
+}
+
+bool CSkinWindow::Scroll( int id, int x, int y, int w, int h, int total, skScroll_t &s, bool sideways, int &tx, int &ty )
+{
+	const float most = std::max( 0, total - ( sideways ? w : h )) / k;
+	bool tap = false;
+	if( !Modal() && m_iActive == 0 && PressedIn( x, y, w, h ))
+	{
+		m_iActive = id;
+		s.from = s.pos;
+		s.moved = false;
+	}
+	if( m_iActive == id )
+	{
+		const int d = sideways ? uiStatic.cursorX - in.px : uiStatic.cursorY - in.py;
+		if( abs( d ) > U( 6 )) s.moved = true;
+		if( s.moved ) s.pos = s.from - d / k;
+		if( !in.down )
+		{
+			tap = !s.moved;
+			m_iActive = 0;
+			in.released = false;
+		}
+	}
+	s.pos = std::max( 0.0f, std::min( most, s.pos ));
+	if( !tap ) return false;
+	tx = in.px - x + ( sideways ? (int)( s.pos * k ) : 0 );
+	ty = in.py - y + ( sideways ? 0 : (int)( s.pos * k ));
+	return true;
+}
+
+void CSkinWindow::Bar( int x, int y, int w, int h, int seen, int total, const skScroll_t &s, bool sideways )
+{
+	if( total <= seen ) return;
+	const int size = sideways ? w : h, len = std::max( U( 16 ), (int)( (float)size * seen / total ));
+	const int at = (int)(( size - len ) * std::min( 1.0f, s.pos * k / ( total - seen )));
+	UI_FillRect( x, y, w, h, PackRGBA( 42, 47, 40, 255 ));
+	if( sideways ) UI_FillRect( x + at, y, len, h, g_pcScheme.borderLight );
+	else UI_FillRect( x, y + at, w, len, g_pcScheme.borderLight );
+}
+
+void CSkinWindow::Card( int x, int y, int w, int h, const char *name, const char *sub, bool on, int pic[4] )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int nh = sub ? U( 31 ) : U( 19 );
+	Back( x, y, w, h - nh );
+	Box( x, y + h - nh, w, nh, SKC_NAME );
+	if( sub )
+	{
+		PC_Text( Font(), x + U( 5 ), y + h - nh - U( 1 ), w - U( 7 ), U( 15 ), sub, s.textDim, QM_LEFT );
+		PC_Text( Font(), x + U( 5 ), y + h - U( 18 ), w - U( 7 ), U( 16 ), name, on ? s.textBright : s.text, QM_LEFT );
+	}
+	else PC_Text( Font(), x + U( 2 ), y + h - nh - U( 1 ), w - U( 4 ), nh - U( 1 ), name, on ? s.textBright : s.text, PC_TextW( Font(), L( name )) > w - U( 4 ) ? QM_LEFT : QM_CENTER );
+	pic[0] = x + U( 4 );
+	pic[1] = y + U( 3 );
+	pic[2] = w - U( 8 );
+	pic[3] = h - nh - U( 6 );
+}
+
+void CSkinWindow::CardEnd( int x, int y, int w, int h, bool on, bool used )
+{
+	if( on ) Edge( x, y, w, h );
+	if( !used ) return;
+	const int z = U( 8 );
+	Box( x + w - z - U( 5 ), y + U( 5 ), z, z, g_pcScheme.borderDark );
+	Box( x + w - z - U( 5 ) + 1, y + U( 5 ) + 1, z - 2, z - 2, g_pcScheme.accent );
+}
+
+#define POP_W 142
+#define POP_H 34
+
+void CSkinWindow::OpenPopup( int id, int x, int y, const char *const *names, int count )
+{
+	m_iPopup = id;
+	m_iPopCount = std::min( 8, count );
+	for( int i = 0; i < m_iPopCount; i++ ) m_popNames[i] = names[i];
+	m_popX = std::max( X( 4 ), std::min( x, X( m_dw - 4 ) - U( POP_W )));
+	m_popY = std::max( Y( 30 ), std::min( y, Y( m_dh - 4 ) - U( POP_H ) * m_iPopCount ));
+	m_iPopHeld = -1;
+}
+
+int CSkinWindow::PopupRow( int x, int y ) const
+{
+	if( x < m_popX || x >= m_popX + U( POP_W ) || y < m_popY || y >= m_popY + U( POP_H ) * m_iPopCount ) return -1;
+	return ( y - m_popY ) / U( POP_H );
+}
+
+int CSkinWindow::Popup( void )
+{
+	int hit = -1;
+	if( !m_iPopup || Modal( )) return -1;
+	if( in.down ) m_iPopHeld = PopupRow( uiStatic.cursorX, uiStatic.cursorY );
+	if( in.released && m_iActive == 0 )
+	{
+		const int from = PopupRow( in.px, in.py );
+		if( from >= 0 && from == PopupRow( in.rx, in.ry )) hit = from;
+		m_iPopHeld = -1;
+		// a tap next to it closes it as well
+		if( hit >= 0 || from < 0 ) EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	}
+	const bool closed = in.released && m_iActive == 0 && ( hit >= 0 || PopupRow( in.px, in.py ) < 0 );
+	in.pressed = in.released = false; // the page below gets nothing
+	if( closed ) m_iPopup = 0;
+	return hit;
+}
+
+void CSkinWindow::DrawPopup( void )
+{
+	if( !m_iPopup ) return;
+	const pcScheme_t &s = g_pcScheme;
+	const int w = U( POP_W ), h = U( POP_H );
+	UI_FillRect( m_popX + U( 4 ), m_popY + U( 4 ), w, h * m_iPopCount, PackRGBA( 0, 0, 0, 110 ));
+	PC_Box( m_popX, m_popY, w, h * m_iPopCount, s.bg, false );
+	for( int i = 0; i < m_iPopCount; i++ )
+	{
+		if( i == m_iPopHeld ) UI_FillRect( m_popX + 1, m_popY + h * i + 1, w - 2, h - 2, s.selBg );
+		else if( i ) UI_FillRect( m_popX + U( 8 ), m_popY + h * i, w - U( 16 ), 1, s.borderDark );
+		PC_Text( Font(), m_popX + U( 12 ), m_popY + h * i, w - U( 16 ), h, m_popNames[i], i == m_iPopHeld ? s.textBright : s.text, QM_LEFT );
+	}
 }

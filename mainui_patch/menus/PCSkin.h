@@ -56,6 +56,8 @@ void Skin_PicName( const char *key, const char *model, const char *id, bool card
 // a picture file, kept until Skin_FreePics
 HIMAGE Skin_Pic( const char *path );
 void Skin_FreePics( void );
+void Skin_FreePic( const char *path );
+bool Skin_PicReady( const char *path );                   // it is in memory (or known to be missing)
 
 HIMAGE Skin_Upload( const char *name, const skByte *rgba, int w, int h );
 void Skin_Background( int x, int y, int w, int h );
@@ -69,6 +71,60 @@ template<class T> bool Skin_MainButton( T *w, int id, float x, float y, float bw
 	g_pcScheme.bg = bg;
 	return hit;
 }
+
+// Colours of the skin pages that are not in the scheme.
+#define SKC_PAGE  PackRGBA( 30, 34, 28, 255 )   // behind everything
+#define SKC_FLAT  PackRGBA( 52, 59, 46, 255 )   // tabs and cards that are not chosen
+#define SKC_NAME  PackRGBA( 35, 40, 36, 255 )   // strip with the name of a card
+#define SKC_SIDE  PackRGBA( 62, 68, 82, 255 )   // panel on the right
+#define SKC_STAGE PackRGBA( 76, 81, 93, 255 )
+
+// a page or a row of cards that is moved with the finger, in design units
+struct skScroll_t
+{
+	float pos, from;
+	bool moved;
+	skScroll_t() : pos( 0 ), from( 0 ), moved( false ) {}
+};
+
+// What the Inventory and the design window have in common, 1000 x 450 units, as large as the screen allows.
+class CSkinWindow : public CPCWindow
+{
+public:
+	CSkinWindow( const char *name, const char *title );
+
+protected:
+	// pictures, texts and boxes stay inside this part of the screen
+	void Clip( int x, int y, int w, int h );
+	void Unclip( void );
+	void Box( int x, int y, int w, int h, unsigned int color ) const;
+	void Edge( int x, int y, int w, int h ) const;             // around a chosen card
+	void Back( int x, int y, int w, int h ) const;             // behind a gun
+	bool Seen( int x, int y, int w, int h ) const { return x < m_clip[2] && x + w > m_clip[0] && y < m_clip[3] && y + h > m_clip[1]; }
+
+	bool Flat( float x, float y, float w, float h, const char *label, bool on, bool enabled = true );  // tab
+	bool Word( float x, float y, float w, float h, const char *label, bool on );                       // tab without a box
+	// true: a tap, tx and ty = its place in the whole page of the size total
+	bool Scroll( int id, int x, int y, int w, int h, int total, skScroll_t &s, bool sideways, int &tx, int &ty );
+	void Bar( int x, int y, int w, int h, int seen, int total, const skScroll_t &s, bool sideways );
+	// card: picture above, name below (sub = small line over the name); what is left for the picture is in pic
+	void Card( int x, int y, int w, int h, const char *name, const char *sub, bool on, int pic[4] );
+	void CardEnd( int x, int y, int w, int h, bool on, bool used );  // after the picture
+
+	// small list of commands next to the finger, nothing else works while it is open
+	void OpenPopup( int id, int x, int y, const char *const *names, int count );
+	int Popup( void );              // first thing in a frame: chosen line or -1; m_iPopup = 0 when it was closed
+	void DrawPopup( void );         // last thing in a frame
+	int m_iPopup;                   // id, 0 = closed
+	void Leaving( void ) { m_iPopup = 0; }
+
+	int m_clip[4];
+
+private:
+	const char *m_popNames[8];
+	int m_iPopCount, m_popX, m_popY, m_iPopHeld;
+	int PopupRow( int x, int y ) const;
+};
 
 // The gun, drawn by the menu itself: coarse while something moves, then fine in small pieces.
 class CSkinStage
@@ -99,7 +155,19 @@ private:
 	double m_flChanged;
 };
 
-// done is called with the id of the saved design, or with NULL
-void Skin_Design( const char *key, const char *gunName, const char *model, const char *id, void ( *done )( const char *id ));
+enum { SKIN_PAGE_BACK = 0, SKIN_PAGE_EQUIP, SKIN_PAGE_STORE }; // where to go after the design window
+
+struct skinStart_t
+{
+	const char *key, *gunName;
+	const char *model;      // when there is no id
+	const char *id;         // design to go on with, NULL = a new one
+	const char *copy;       // new one: starts like this design, NULL = the usual look
+	const char *name;       // new one: its name, NULL = asked when it is saved
+	bool random;            // new one: starts with some pattern
+	skinStart_t() : key( SKIN_KNIFE ), gunName( "" ), model( "0" ), id( NULL ), copy( NULL ), name( NULL ), random( false ) {}
+};
+// done is called with the id of the saved design, or with NULL; page: SKIN_PAGE_
+void Skin_Design( const skinStart_t &start, void ( *done )( const char *id, int page ));
 
 #endif // PCSKIN_H
