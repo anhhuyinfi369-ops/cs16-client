@@ -1294,6 +1294,13 @@ if os.path.exists(os.path.join(root, 'menus', 'PCWindow.h')):
         sys.exit('mainui patch FAILED: PCGloves.cpp is missing in mainui_patch/menus (PCOptions.cpp needs it)')
     shutil.copyfile(gl_src, os.path.join(root, 'menus', 'PCGloves.cpp'))
     print('copied: menus/PCGloves.cpp')
+    # [cs16-gunskin] gun skin designer, opened from this window
+    for name in ('PCSkin.h', 'PCSkinCore.h', 'PCSkinCore.cpp', 'PCSkinArt.cpp', 'PCSkinStage.cpp', 'PCSkinEditor.cpp'):
+        sk_src = os.path.join(here, 'menus', name)
+        if not os.path.exists(sk_src):
+            sys.exit('mainui patch FAILED: ' + name + ' is missing in mainui_patch/menus (PCGloves.cpp needs it)')
+        shutil.copyfile(sk_src, os.path.join(root, 'menus', name))
+        print('copied: menus/' + name)
 
 # ---- 12. [cs16-studio] map builder: its build screen is drawn from UI_UpdateMenu, over the game
 if pcm_ok:
