@@ -27,6 +27,8 @@ do sang khong duoc dua vao mau tung dinh ma phai lay tu anh (TracerTexture).
 #include "triangleapi.h"
 #include "render_api.h"
 #include "eventscripts.h"
+#include "studio.h"
+#include "r_studioint.h"
 #include "tracer.h"
 
 #include <stdio.h>
@@ -35,7 +37,14 @@ do sang khong duoc dua vao mau tung dinh ma phai lay tu anh (TracerTexture).
 
 extern render_api_t gRenderAPI;
 extern vec3_t v_origin, v_angles;
+extern engine_studio_api_t IEngineStudio;
 int DLLEXPORT CL_IsThirdPerson( void );
+
+// gun_smoke.cpp: khoi dau nong
+void GunSmoke_Init( void );
+void GunSmoke_Reset( void );
+void GunSmoke_Shot( int shooter, const Vector &src, const Vector &end, bool pellet );
+void GunSmoke_Draw( void );
 
 #define TRACER_MAX	96
 
@@ -66,6 +75,7 @@ static cvar_t *cl_tracer_length, *cl_tracer_width, *cl_tracer_alpha, *cl_tracer_
 
 void Tracer_Init( void )
 {
+	GunSmoke_Init();
 	cl_tracer = CVAR_CREATE( "cl_tracer", "1", FCVAR_ARCHIVE );
 	cl_tracer_self = CVAR_CREATE( "cl_tracer_self", "1", FCVAR_ARCHIVE );
 	cl_tracer_freq = CVAR_CREATE( "cl_tracer_freq", "1", FCVAR_ARCHIVE );
@@ -78,6 +88,7 @@ void Tracer_Init( void )
 
 void Tracer_Reset( void )
 {
+	GunSmoke_Reset();
 	memset( g_iShotCount, 0, sizeof( g_iShotCount ));
 	for( int i = 0; i < TRACER_MAX; i++ )
 		g_Tracers[i].used = false;
@@ -90,6 +101,8 @@ static float Clamp( float v, float lo, float hi )
 
 void Tracer_Add( int shooter, const Vector &src, const Vector &end, bool pellet )
 {
+	GunSmoke_Shot( shooter, src, end, pellet );
+
 	if( !cl_tracer || cl_tracer->value < 1.0f )
 		return;
 
@@ -127,12 +140,62 @@ void Tracer_Add( int shooter, const Vector &src, const Vector &end, bool pellet 
 
 // Dau nong sung: attachment cua model. Model khong co attachment, hoac nguoi ban khong duoc
 // ve trong khung hinh nay (so cu) thi uoc luong tu mat nguoi ban.
-static Vector FindMuzzle( const tracer_t *t )
+// Diem gan nao cua sung dang cam la dau nong. Nhieu model (vi du v_m4a1 co lap giam thanh) dat
+// diem 0 o rat xa de giau chop lua, dau nong that nam o diem khac: xem dong tac dang chay goi
+// chop lua o diem nao (su kien 5001, 5011, 5021, 5031), khong co thi lay diem hop le xa nhat.
+static bool ValidMuzzle( const Vector &p, const Vector &eye, const Vector &forward )
+{
+	const Vector d = p - eye;
+	return DotProduct( d, forward ) >= 6.0f && d.Length() <= 80.0f;
+}
+
+static int ViewMuzzleAttachment( cl_entity_t *view, const Vector &eye, const Vector &forward )
+{
+	studiohdr_t *hdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
+	if( !hdr )
+		return 0;
+
+	const int count = min( hdr->numattachments, 4 );
+	const int seq = view->curstate.sequence;
+	if( seq >= 0 && seq < hdr->numseq )
+	{
+		const mstudioseqdesc_t *desc = (const mstudioseqdesc_t *)((const byte *)hdr + hdr->seqindex ) + seq;
+		const mstudioevent_t *ev = (const mstudioevent_t *)((const byte *)hdr + desc->eventindex );
+		for( int i = 0; i < desc->numevents; i++ )
+		{
+			const int e = ev[i].event;
+			if( e != 5001 && e != 5011 && e != 5021 && e != 5031 )
+				continue;
+			const int a = ( e - 5001 ) / 10;
+			if( a < count && ValidMuzzle( view->attachment[a], eye, forward ))
+				return a;
+		}
+	}
+
+	if( count < 1 || ValidMuzzle( view->attachment[0], eye, forward ))
+		return 0;
+
+	int best = 0;
+	float bestAhead = 0.0f;
+	for( int i = 1; i < count; i++ )
+	{
+		const Vector p = view->attachment[i];
+		const float ahead = DotProduct( p - eye, forward );
+		if( ahead > bestAhead && ValidMuzzle( p, eye, forward ))
+		{
+			best = i;
+			bestAhead = ahead;
+		}
+	}
+	return best;
+}
+
+Vector Gun_FindMuzzle( int shooter, bool firstPerson, const Vector &src, const Vector &end )
 {
 	Vector forward, right, up;
-	const Vector dir = ( t->end - t->src ).Normalize();
+	const Vector dir = ( end - src ).Normalize();
 
-	if( t->firstPerson )
+	if( firstPerson )
 	{
 		AngleVectors( v_angles, forward, right, up );
 		const Vector eye = v_origin;
@@ -144,18 +207,18 @@ static Vector FindMuzzle( const tracer_t *t )
 		{
 			// sung doi: sung nao ban thi duong dan lech ve phia do (event_elite.cpp)
 			const bool dual = strstr( view->model->name, "elite" ) != NULL;
-			const float side = DotProduct( t->src - eye, right );
+			const float side = DotProduct( src - eye, right );
 			bool found = false;
 			float bestSide = 0.0f;
 			Vector best;
 
-			for( int i = 0; i < ( dual ? 2 : 1 ); i++ )
+			const int first = dual ? 0 : ViewMuzzleAttachment( view, eye, forward );
+			for( int i = first; i < ( dual ? 2 : first + 1 ); i++ )
 			{
 				const Vector p = view->attachment[i];
-				const Vector d = p - eye;
-				const float ahead = DotProduct( d, forward );
-				if( ahead < 6.0f || d.Length() > 80.0f )
+				if( !ValidMuzzle( p, eye, forward ))
 					continue;
+				const Vector d = p - eye;
 				const float s = DotProduct( d, right ) * ( side < 0.0f ? -1.0f : 1.0f );
 				if( !found || s > bestSide )
 				{
@@ -170,11 +233,11 @@ static Vector FindMuzzle( const tracer_t *t )
 		return eye + forward * 28.0f + right * ( scoped ? 0.0f : 6.0f * hand ) - up * 6.0f;
 	}
 
-	cl_entity_t *ent = gEngfuncs.GetEntityByIndex( t->shooter );
+	cl_entity_t *ent = gEngfuncs.GetEntityByIndex( shooter );
 	if( ent )
 	{
 		const Vector p = ent->attachment[0];
-		const Vector d = p - t->src;
+		const Vector d = p - src;
 		const float ahead = DotProduct( d, dir );
 		if( ahead > 8.0f && ahead < 80.0f && ( d - dir * ahead ).Length() < 40.0f )
 			return p;
@@ -183,7 +246,7 @@ static Vector FindMuzzle( const tracer_t *t )
 	right = CrossProduct( dir, Vector( 0.0f, 0.0f, 1.0f ));
 	const float len = right.Length();
 	right = len > 0.01f ? right / len : Vector( 1.0f, 0.0f, 0.0f ); // ban thang dung
-	return t->src + dir * 28.0f + right * 4.0f - Vector( 0.0f, 0.0f, 5.0f );
+	return src + dir * 28.0f + right * 4.0f - Vector( 0.0f, 0.0f, 5.0f );
 }
 
 // Anh 64x16: ngang = do sang 0..1, doc = giua sang, hai mep tat han
@@ -298,7 +361,7 @@ static void DrawOne( tracer_t *t, float now, float speed )
 {
 	if( !t->started )
 	{
-		t->src = FindMuzzle( t );
+		t->src = Gun_FindMuzzle( t->shooter, t->firstPerson, t->src, t->end );
 		t->dir = t->end - t->src;
 		t->length = t->dir.Length();
 		if( t->length < 24.0f )
@@ -378,7 +441,7 @@ static void DrawOne( tracer_t *t, float now, float speed )
 	}
 }
 
-void Tracer_Draw( void )
+static void DrawTracers( void )
 {
 	if( !cl_tracer || cl_tracer->value < 1.0f || !gRenderAPI.GL_Bind || !gRenderAPI.GL_FindTexture || !gRenderAPI.GL_CreateTexture )
 		return;
@@ -418,4 +481,10 @@ void Tracer_Draw( void )
 		gEngfuncs.pTriAPI->CullFace( TRI_FRONT );
 		gEngfuncs.pTriAPI->RenderMode( kRenderNormal );
 	}
+}
+
+void Tracer_Draw( void )
+{
+	DrawTracers();
+	GunSmoke_Draw();
 }
