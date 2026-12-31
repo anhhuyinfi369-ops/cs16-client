@@ -24,8 +24,24 @@ typedef unsigned char skByte;
 #define SK_MAX_TEXELS ( 1200 * 1024 )
 #define SK_RGB( r, g, b ) ( (unsigned int)( r ) | (unsigned int)( g ) << 8 | (unsigned int)( b ) << 16 | 0xFF000000u )
 
-enum { SKP_NONE = 0, SKP_CAMO, SKP_TIGER, SKP_LAVA, SKP_SUNSET, SKP_GOLD, SKP_SAKURA, SKP_HEX, SKP_ICE, SKP_SOLID, SKP_COUNT };
-extern const char *g_skPatternNames[SKP_COUNT];
+enum
+{
+	SKP_NONE = 0, SKP_CAMO, SKP_TIGER, SKP_LAVA, SKP_SUNSET, SKP_GOLD, SKP_SAKURA, SKP_HEX, SKP_ICE, SKP_SOLID,
+	SKP_SPEED, SKP_MANGA, SKP_AURA, SKP_MAGIC, SKP_EYES, SKP_NIGHT,           // anime
+	SKP_DIGITAL, SKP_DESERT, SKP_SNOW, SKP_OCEAN,                             // camouflage
+	SKP_STEEL, SKP_CARBON, SKP_DAMASCUS, SKP_TITAN,                           // metal
+	SKP_RED, SKP_BLACK, SKP_CHROME, SKP_HOLO,                                 // glossy
+	SKP_GOLDPLATE, SKP_SILVER, SKP_ROSE,                                      // plated
+	SKP_DREAM, SKP_GALAXY,                                                    // purple
+	SKP_DIAMOND, SKP_RUBY, SKP_SAPPHIRE, SKP_EMERALD, SKP_AMETHYST,           // stones
+	SKP_ROTTEN, SKP_SLIME, SKP_BLOOD, SKP_INFECTED,                           // zombie
+	SKP_COUNT
+};
+extern const char *g_skPatternNames[SKP_COUNT]; // also what is written into the files
+// themes: the patterns in the order they are shown, SKP_COUNT ends a list
+#define SK_THEMES 9
+extern const char *g_skThemeNames[SK_THEMES];
+extern const unsigned char g_skThemes[SK_THEMES][SKP_COUNT + 1];
 
 #define SK_STICKERS 8
 extern const char *g_skStickerNames[SK_STICKERS]; // the "src" of a sticker
@@ -170,7 +186,7 @@ private:
 	void TakePaint( const CSkinGun &from );
 	void Bake( void );
 	void Under( int texel, skByte out[3] );
-	void Pattern( int texel, float out[3] ) const;
+	float Pattern( int texel, float out[3] ) const; // PCSkinPattern.cpp; returns how much of the usual light and dark stays
 	void Camera( const skView_t &v, int w, int h, camera_t &c ) const;
 	bool Swap( std::vector<undo_t> &from, std::vector<undo_t> &to );
 	unsigned int *Touch( int run );  // the paint before this stroke
@@ -183,6 +199,7 @@ private:
 	int count;
 	std::vector<float> pos;          // 3 each
 	std::vector<signed char> side;   // normal.y * 127
+	std::vector<signed char> nrm;    // 3 each, * 127
 	std::vector<skByte> cover;       // 1 = used by the gun
 	std::vector<unsigned short> island;
 	std::vector<skByte> base;        // 3 each

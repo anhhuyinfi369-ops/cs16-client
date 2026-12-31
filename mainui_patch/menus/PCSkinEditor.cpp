@@ -104,8 +104,10 @@ private:
 	bool m_bChanged;
 
 	HIMAGE m_card[SKP_COUNT];
-	bool m_bCard[SKP_COUNT];
-	int m_iCards;           // next picture to make
+	bool m_bCard[SKP_COUNT]; // tried
+	int m_iCard;            // the next picture to make, -1 = none is missing on the screen
+	int m_theme;            // shown patterns
+	bool m_bShowSel;        // move the strip to the chosen pattern
 	std::vector<HIMAGE> m_picTex;
 	HIMAGE m_handle[3];
 	std::vector<std::string> m_files;
@@ -136,7 +138,9 @@ void CMenuPCSkin::Reset( void )
 	memset( m_bCard, 0, sizeof( m_bCard ));
 	memset( m_handle, 0, sizeof( m_handle ));
 	memset( &m_info, 0, sizeof( m_info ));
-	m_iCards = 0;
+	m_iCard = -1;
+	m_theme = 0;
+	m_bShowSel = true;
 	m_picTex.clear();
 	m_files.clear();
 	m_filePic.clear();
@@ -327,21 +331,23 @@ void CMenuPCSkin::DrawContents( void )
 		return;
 	}
 
-	// pictures of the patterns, one in each frame
-	if( m_iLoad < 0 && m_iCards < SKP_COUNT && !in.down )
+	// pictures of the patterns that are on the screen, one in each frame
+	if( m_iLoad < 0 && m_iCard >= 0 )
 	{
 		const skDesign_t keep = gun.design;
 		std::vector<skByte> px;
 		char name[32];
 		gun.design.Reset();
-		gun.design.pattern = m_iCards;
+		gun.design.pattern = m_iCard;
 		gun.Changed();
 		gun.Picture( skView_t(), 266, 104, 2, false, px );
-		snprintf( name, sizeof( name ), "#skin_card%d.tga", m_iCards );
-		m_card[m_iCards++] = Skin_Upload( name, &px[0], 266, 104 );
+		snprintf( name, sizeof( name ), "#skin_card%d.tga", m_iCard );
+		m_bCard[m_iCard] = true;
+		m_card[m_iCard] = Skin_Upload( name, &px[0], 266, 104 );
 		gun.design = keep;
 		gun.Changed();
 	}
+	m_iCard = -1;
 
 	Stage();
 	UI_FillRect( X( ED_X ), Y( ED_PANEL ), U( ED_W ), U( ED_H - ED_STAGE ), PackRGBA( 34, 38, 38, 255 ));
@@ -716,8 +722,10 @@ void CMenuPCSkin::DrawCard( int i, int x, int y, int w, int h, bool sel )
 	{
 		if( x >= m_clip0 && x + w <= m_clip1 ) Skin_Background( x, y, w, h - nh );
 		else Fill( x, y, w, h - nh, PackRGBA( 76, 81, 93, 255 ));
-		DrawPicIn( m_card[i], x + U( 2 ), y, w - U( 4 ), h - nh );
-		name = L( g_skPatternNames[i] );
+		const int p = g_skThemes[m_theme][i];
+		if( !m_bCard[p] && m_iCard < 0 ) m_iCard = p;
+		DrawPicIn( m_card[p], x + U( 2 ), y, w - U( 4 ), h - nh );
+		name = L( g_skPatternNames[p] );
 	}
 	else // layers
 	{
@@ -725,6 +733,7 @@ void CMenuPCSkin::DrawCard( int i, int x, int y, int w, int h, bool sel )
 		Fill( x, y, w, h, PackRGBA( 52, 59, 46, 255 ));
 		if( !i )
 		{
+			if( !m_bCard[d.pattern] ) m_iCard = d.pattern;
 			DrawPicIn( m_card[d.pattern], x + U( 4 ), y + U( 2 ), w - U( 8 ), h - nh - U( 4 ));
 			name = L( g_skPatternNames[d.pattern] );
 		}
@@ -787,13 +796,32 @@ bool CMenuPCSkin::Swatches( float fx, float fy, unsigned int &color )
 void CMenuPCSkin::PanelPattern( void )
 {
 	skDesign_t &d = m_stage.gun.design;
-	const int hit = Strip( SKP_COUNT, ED_PANEL + 9, 133, 84, d.pattern, m_patScroll );
-	if( hit >= 0 && hit != d.pattern )
+	const float tw = ( ED_W - 16 + 5 ) / (float)SK_THEMES;
+	for( int i = 0; i < SK_THEMES; i++ )
 	{
-		d.pattern = hit;
+		const float tx = ED_LX + i * tw;
+		if( i == m_theme )
+		{
+			UI_FillRect( X( tx ), Y( ED_PANEL + 6 ), U( tw - 5 ), U( 32 ), g_pcScheme.selBg );
+			PC_Text( Font(), X( tx ), Y( ED_PANEL + 6 ), U( tw - 5 ), U( 32 ), L( g_skThemeNames[i] ), g_pcScheme.textBright, QM_CENTER );
+			continue;
+		}
+		if( !Button( 730 + i, tx, ED_PANEL + 6, tw - 5, 32, g_skThemeNames[i] )) continue;
+		m_theme = i;
+		m_patScroll = 0;
+		m_bShowSel = true;
+	}
+	const unsigned char *list = g_skThemes[m_theme];
+	int count = 0, sel = -1;
+	for( ; list[count] != SKP_COUNT; count++ ) if( list[count] == d.pattern ) sel = count;
+	if( m_bShowSel && sel >= 0 ) m_patScroll = sel * 140 - 350; // Strip keeps it inside
+	m_bShowSel = false;
+	const int hit = Strip( count, ED_PANEL + 45, 133, 88, sel, m_patScroll );
+	if( hit >= 0 && list[hit] != d.pattern )
+	{
+		d.pattern = list[hit];
 		Mark( true );
 	}
-	Label( ED_LX, ED_PANEL + 117, "Swipe to see more. The pattern is the ground, stickers and strokes go on top.", true, ED_W - 16 );
 }
 
 void CMenuPCSkin::PanelColor( void )

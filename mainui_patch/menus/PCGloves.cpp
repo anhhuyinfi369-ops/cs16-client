@@ -1169,7 +1169,7 @@ void CMenuPCGloves::DrawContents( void )
 }
 
 // ---------------------------------------------------------------------------
-static void PCGloves_Precache( void ) { s_pPCGloves = new CMenuPCGloves(); }
+static void PCGloves_Precache( void ) { s_pPCGloves = new CMenuPCGloves(); Skin_WriteList(); }
 static void PCGloves_Shutdown( void ) { delete s_pPCGloves; s_pPCGloves = NULL; }
 
 ADD_MENU4( ui_inventory, PCGloves_Precache, UI_Gloves_Menu, PCGloves_Shutdown );

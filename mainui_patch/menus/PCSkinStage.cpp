@@ -247,6 +247,8 @@ void Skin_List( std::vector<skinInfo_t> &out )
 	}
 }
 
+static void TellClient( void );
+
 void Skin_Delete( const char *id )
 {
 	int n = 0;
@@ -265,6 +267,7 @@ void Skin_Delete( const char *id )
 		if( s_pics.count( path )) { EngFuncs::PIC_Free( path.c_str( )); s_pics.erase( path ); }
 		EngFuncs::DeleteFile( path.c_str( ));
 	}
+	TellClient();
 }
 
 // A model, also one that keeps its pictures in a second file <name>t.mdl: put together the way
@@ -404,8 +407,32 @@ static bool SaveOuter( CSkinGun &gun, const skinInfo_t &info, std::string &txt )
 	return ok;
 }
 
+// The client library cannot look into a folder: the names of the designs, for the guns of the bots.
+void Skin_WriteList( void )
+{
+	int n = 0, size = 0;
+	std::string txt;
+	std::vector<std::string> ids;
+	char **files = EngFuncs::GetFilesList( DESIGN_DIR "*", &n, false );
+	for( int i = 0; files && i < n; i++ )
+	{
+		const char *s = strrchr( files[i], '/' );
+		std::string f( s ? s + 1 : files[i] );
+		if( f.size() < 5 || f.size() > 30 || stricmp( f.c_str() + f.size() - 4, ".txt" )) continue;
+		ids.push_back( f.substr( 0, f.size() - 4 ));
+	}
+	std::sort( ids.begin(), ids.end( ));
+	for( size_t i = 0; i < ids.size(); i++ )
+		if( !i || ids[i] != ids[i - 1] ) txt += ids[i] + "\n";
+	byte *old = EngFuncs::COM_LoadFile( DESIGN_LIST, &size );
+	const bool same = old ? size == (int)txt.size() && !memcmp( old, txt.data(), size ) : txt.empty();
+	if( old ) EngFuncs::COM_FreeFile( old );
+	if( !same ) EngFuncs::COM_SaveFile( DESIGN_LIST, txt.c_str(), (int)txt.size( ));
+}
+
 static void TellClient( void ) // it reads the pictures again
 {
+	Skin_WriteList();
 	EngFuncs::CvarSetValue( "_cl_skin_rev", EngFuncs::GetCvarFloat( "_cl_skin_rev" ) + 1 );
 }
 

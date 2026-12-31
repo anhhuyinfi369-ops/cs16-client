@@ -20,8 +20,6 @@ the Free Software Foundation, either version 3 of the License, or
 #include <string.h>
 #include "PCSkinCore.h"
 
-const char *g_skPatternNames[SKP_COUNT] = { "Usual look", "Camouflage", "Tiger", "Lava", "Sunset", "Pure gold", "Cherry blossom", "Hexagon", "Cracked ice", "One color" };
-
 static inline float Clamp( float v, float a, float b ) { return v < a ? a : ( v > b ? b : v ); }
 static inline float Dot3( const float *a, const float *b ) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -84,7 +82,7 @@ void CSkinGun::Clear( void )
 	tris.clear();
 	std::vector<float>().swap( pos );
 	std::vector<unsigned int>().swap( paint );
-	side.clear(); cover.clear(); island.clear(); base.clear(); det.clear(); hole.clear(); under.clear(); stamp.clear();
+	side.clear(); nrm.clear(); cover.clear(); island.clear(); base.clear(); det.clear(); hole.clear(); under.clear(); stamp.clear();
 	runBox.clear(); undo.clear(); redo.clear(); saved.clear(); mask.clear();
 	count = 0;
 	now = 1;
@@ -838,6 +836,7 @@ void CSkinGun::Bake( void )
 {
 	pos.assign( count * 3, 0 );
 	side.assign( count, 0 );
+	nrm.assign( count * 3, 0 );
 	cover.assign( count, 0 );
 	island.assign( count, 0 );
 
@@ -894,6 +893,7 @@ void CSkinGun::Bake( void )
 				const int k = x.first + (( y % x.h + x.h ) % x.h ) * x.w + ( i % x.w + x.w ) % x.w;
 				for( int q = 0; q < 3; q++ ) pos[k * 3 + q] = u * t.p[0][q] + v * t.p[1][q] + w * t.p[2][q];
 				side[k] = s;
+				for( int q = 0; q < 3; q++ ) nrm[k * 3 + q] = (signed char)Clamp(( u * t.n[0][q] + v * t.n[1][q] + w * t.n[2][q] ) * 127, -127, 127 );
 				cover[k] = 1;
 				island[k] = isl;
 			}
@@ -919,6 +919,7 @@ void CSkinGun::Bake( void )
 					if( cover[t] ) continue;
 					memcpy( &pos[t * 3], &pos[from * 3], 12 );
 					side[t] = side[from];
+					memcpy( &nrm[t * 3], &nrm[from * 3], 3 );
 					island[t] = island[from];
 					cover[t] = 1;
 					next.push_back( k );
@@ -982,170 +983,6 @@ void CSkinGun::Bake( void )
 	stamp.assign( count, 0 );
 }
 
-// ---------------------------------------------------------------------------
-// patterns
-// ---------------------------------------------------------------------------
-static float Hash( int a, int b, int c, int seed )
-{
-	unsigned int h = (unsigned int)a * 374761393u + (unsigned int)b * 668265263u + (unsigned int)c * 2147483647u + (unsigned int)seed * 1274126177u;
-	h = ( h ^ ( h >> 13 )) * 1274126177u;
-	return (( h ^ ( h >> 16 )) & 0xFFFF ) / 65535.0f;
-}
-
-static float Noise( const float *p, float f, int seed )
-{
-	float sum = 0, amp = 1;
-	for( int o = 0; o < 3; o++, amp *= .5f, f *= 2 )
-	{
-		int i[3];
-		float t[3];
-		for( int q = 0; q < 3; q++ )
-		{
-			const float v = p[q] * f + 100;
-			i[q] = (int)v;
-			t[q] = v - i[q];
-		}
-		float v = 0;
-		for( int c = 0; c < 8; c++ )
-			v += Hash( i[0] + ( c & 1 ), i[1] + ( c >> 1 & 1 ), i[2] + ( c >> 2 ), seed + o ) * ( c & 1 ? t[0] : 1 - t[0] ) * ( c & 2 ? t[1] : 1 - t[1] ) * ( c & 4 ? t[2] : 1 - t[2] );
-		sum += v * amp;
-	}
-	return sum / 1.75f;
-}
-
-// distance to the border between two cells, and a number for the cell
-static float Cells( float x, float y, float size, int seed, float &id )
-{
-	x = x / size + 50;
-	y = y / size + 50;
-	const int cx = (int)floor( x ), cy = (int)floor( y );
-	float d0 = 9, d1 = 9;
-	id = 0;
-	for( int j = cy - 1; j <= cy + 1; j++ )
-		for( int i = cx - 1; i <= cx + 1; i++ )
-		{
-			const float dx = i + Hash( i, j, 0, seed ) - x, dy = j + Hash( i, j, 1, seed ) - y, d = sqrt( dx * dx + dy * dy );
-			if( d < d0 ) { d1 = d0; d0 = d; id = Hash( i, j, 2, seed ); }
-			else if( d < d1 ) d1 = d;
-		}
-	return ( d1 - d0 ) * size;
-}
-
-static void Set( float *o, unsigned int c ) { o[0] = (float)( c >> 16 & 255 ); o[1] = (float)( c >> 8 & 255 ); o[2] = (float)( c & 255 ); } // 0xRRGGBB
-static void Mix( float *o, unsigned int c, float k )
-{
-	float v[3];
-	Set( v, c );
-	k = Clamp( k, 0, 1 );
-	for( int i = 0; i < 3; i++ ) o[i] += ( v[i] - o[i] ) * k;
-}
-static void Ramp( float *o, float t, const unsigned int *c, int n )
-{
-	t = Clamp( t, 0, 1 ) * ( n - 1 );
-	const int i = std::min( (int)t, n - 2 );
-	Set( o, c[i] );
-	Mix( o, c[i + 1], t - i );
-}
-
-void CSkinGun::Pattern( int texel, float o[3] ) const
-{
-	const float k = 1 / ( len * Clamp( design.scale, .2f, 5 ));
-	const float *g = &pos[texel * 3];
-	const float p[3] = { ( g[0] - mins[0] ) * k, ( g[1] - mins[1] ) * k, ( g[2] - mins[2] ) * k };
-	const float x = p[0], z = p[2], fx = ( g[0] - mins[0] ) / len, fz = ( g[2] - mins[2] ) / len; // f: over the whole gun
-	float id;
-	switch( design.pattern )
-	{
-	case SKP_CAMO:
-		Set( o, 0x3c4a2c );
-		if( Noise( p, 9, 1 ) > .54f ) Set( o, 0x75794a );
-		if( Noise( p, 11, 11 ) > .58f ) Set( o, 0xa89a6c );
-		if( Noise( p, 13, 21 ) > .60f ) Set( o, 0x23281e );
-		break;
-	case SKP_TIGER:
-		{
-			static const unsigned int c[] = { 0xffb03a, 0xee6a10 };
-			const float w = sin(( x + z * .45f ) * 62 + Noise( p, 10, 31 ) * 9 + sin( z * 40 ) * .9f );
-			Ramp( o, fz * 2.6f, c, 2 );
-			Mix( o, 0x17110d, ( w - .15f ) * 6 );
-		}
-		break;
-	case SKP_LAVA:
-		{
-			static const unsigned int c[] = { 0xc41e08, 0xff6a10, 0xffe070 };
-			const float e = Cells( x, z, .034f, 41, id ), h = Clamp(( .008f - e ) / .007f, 0, 1 );
-			float hot[3];
-			Set( o, 0x2a2322 );
-			Ramp( hot, h, c, 3 );
-			for( int i = 0; i < 3; i++ ) o[i] = o[i] * ( 1 + .7f * id ) * ( 1 - h ) + hot[i] * h;
-		}
-		break;
-	case SKP_SUNSET:
-		{
-			static const unsigned int c[] = { 0xffb347, 0xff5e62, 0xb5338a, 0x3b2a78 };
-			const float s = x * 11 + z * 5;
-			Ramp( o, fx * 1.02f, c, 4 );
-			if( s - floor( s ) > .93f ) Set( o, 0xffe9c9 );
-		}
-		break;
-	case SKP_GOLD:
-		{
-			static const unsigned int c[] = { 0xb67e1c, 0xf0c552, 0xffe9a0 };
-			const float w = fabs( sin( Noise( p, 12, 51 ) * 38 ));
-			Ramp( o, .5f + .5f * sin( x * 22 + z * 30 ), c, 3 );
-			for( int i = 0; i < 3; i++ ) o[i] *= 1 - .6f * Clamp(( w - .9f ) * 12, 0, 1 );
-		}
-		break;
-	case SKP_SAKURA:
-		{
-			static const unsigned int c[] = { 0xf7cfdc, 0xf4a5c0 };
-			const float s = .05f;
-			const int cx = (int)floor( x / s ), cz = (int)floor( z / s );
-			Ramp( o, fz * 2.4f, c, 2 );
-			for( int j = cz - 1; j <= cz + 1; j++ )
-				for( int i = cx - 1; i <= cx + 1; i++ )
-				{
-					const float dx = x - ( i + Hash( i, j, 0, 61 )) * s, dz = z - ( j + Hash( i, j, 1, 61 )) * s;
-					const float R = .013f + .012f * Hash( i, j, 2, 61 ), d = sqrt( dx * dx + dz * dz );
-					if( d > R * 1.1f ) continue;
-					const float e = R * ( .55f + .45f * fabs( cos(( atan2( dz, dx ) + Hash( i, j, 3, 61 ) * 6 ) * 2.5f )));
-					if( d < e * 1.1f ) Set( o, 0xe2588a );
-					if( d < e * .9f ) Set( o, 0xfff4f8 );
-					if( d < R * .24f ) Set( o, 0xf2b632 );
-				}
-		}
-		break;
-	case SKP_HEX:
-		{
-			const float u = x * 52 + 200, v = z * 52 + 173.20508f, rx = 1, ry = 1.7320508f;
-			const float ax = fmod( u, rx ) - .5f, ay = fmod( v, ry ) - ry / 2, bx = fmod( u - .5f, rx ) - .5f, by = fmod( v - ry / 2, ry ) - ry / 2;
-			const bool a = ax * ax + ay * ay < bx * bx + by * by;
-			const float gx = a ? ax : bx, gy = a ? ay : by;
-			const float e = .5f - std::max( fabs( gx ), std::max( fabs( gx * .5f + gy * .8660254f ), fabs( gy * .8660254f - gx * .5f )));
-			const float r = Hash( (int)floor(( u - gx ) * 2 + .5f ), (int)floor(( v - gy ) * 2 + .5f ), 0, 71 );
-			if( r > .82f ) Set( o, 0x1f9fb8 );
-			else
-			{
-				Set( o, 0x1b2838 );
-				for( int i = 0; i < 3; i++ ) o[i] *= 1 + .5f * r;
-			}
-			Mix( o, 0x35e0ff, ( .075f - e ) / .04f );
-		}
-		break;
-	case SKP_ICE:
-		{
-			static const unsigned int c[] = { 0x7cc4ea, 0xd8f2ff, 0x4a90c8 };
-			const float e = Cells( x, z, .032f, 81, id );
-			Ramp( o, id * .7f + fz, c, 3 );
-			Mix( o, 0xffffff, ( .0035f - e ) / .003f );
-		}
-		break;
-	default:
-		for( int i = 0; i < 3; i++ ) o[i] = (float)( design.solid >> ( i * 8 ) & 255 );
-		break;
-	}
-}
-
 void CSkinGun::Changed( void )
 {
 	if( ++now == 0 )
@@ -1174,8 +1011,8 @@ void CSkinGun::Under( int t, skByte out[3] )
 			for( int i = 0; i < 3; i++ ) c[i] = b[i];
 		else
 		{
-			Pattern( t, c );
-			const float d = det[t] / 64.0f;
+			// shiny things show less of the light and dark of the usual picture
+			const float d = 1 + ( det[t] / 64.0f - 1 ) * Pattern( t, c );
 			for( int i = 0; i < 3; i++ ) c[i] = std::min( c[i] * d, 255.0f );
 		}
 		for( int i = 0; i < 3; i++ ) r[i] = tint[i * 3] * c[0] + tint[i * 3 + 1] * c[1] + tint[i * 3 + 2] * c[2];
