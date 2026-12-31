@@ -1107,6 +1107,7 @@ ZH.update({
 "Chrome": "镜面",
 "Rose gold": "玫瑰金",
 "Infected": "感染",
+"Another model: put it into models/skin and write it in skin.txt:": "其他模型：放入 models/skin 并写入 skin.txt：",
 "Sunset": "黄昏",
 "Pure gold": "黄金",
 "Cherry blossom": "花",
