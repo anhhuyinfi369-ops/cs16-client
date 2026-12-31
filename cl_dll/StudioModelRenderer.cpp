@@ -40,6 +40,7 @@
 
 #include "event_api.h"
 #include "pm_defs.h"
+#include "pm_shared.h" // OBS_IN_EYE
 
 #include "com_weapons.h"
 #include "ragdoll.h"
@@ -2059,6 +2060,8 @@ static model_t *StudioKnifeSkin( void )
 // v_name.mdl is seen in the own hands; when p_name.mdl is there too, the own player holds it in
 // the third person, and w_name.mdl is seen on the ground when the own player has dropped the gun.
 // Nothing is sent to the server, other players see the usual gun.
+// Bots carry skins made in the game (see below), and a gun keeps its skin when it is dropped and
+// picked up: "the skin in every pair of hands". This is only seen on this device.
 //
 // Skins made in the game (menu "Inventory", button "New skin"): cl_skin_<gun> = @<name>, files in
 // models/skin/design/: <name>.txt says which model it is made for and which of its textures are
@@ -2084,13 +2087,7 @@ static const int s_gunIds[GUNSKIN_COUNT] =
 
 enum { GUNSKIN_UNKNOWN = 0, GUNSKIN_OK, GUNSKIN_BAD };
 
-static struct
-{
-	cvar_t *cvar;
-	char file[GUNSKIN_FILE];      // the choice the two states below belong to
-	int state[3];                 // v_, p_ and w_ model
-} s_gunSkin[GUNSKIN_COUNT];
-
+static cvar_t *s_gunCvar[GUNSKIN_COUNT];
 static cvar_t *s_pCvarSkinPreview = NULL;
 
 #define GUNDESIGN_DIR  GUNSKIN_DIR "design/"
@@ -2100,6 +2097,7 @@ static cvar_t *s_pCvarSkinPreview = NULL;
 static cvar_t *s_pCvarSkinRev = NULL;   // the menu adds one when it has written a design
 static int s_iSkinRev = 0;
 static int s_iDesignLoad = 0;           // makes the names of the textures new each time
+static cvar_t *s_pCvarSkinBots = NULL;  // cl_skin_bots 0: bots keep the usual guns
 
 enum { GUNVIEW = 0, GUNHELD, GUNWORLD, GUNVIEWS }; // v_, p_, w_
 static const char s_gunKinds[GUNVIEWS + 1] = "vpw";
@@ -2110,17 +2108,23 @@ struct gunLayer_t                 // the pictures for one of the three models
 	int count;
 	int number[GUNDESIGN_TEX];    // in the model
 	int texnum[GUNDESIGN_TEX];
-	char name[GUNDESIGN_TEX][64]; // of the engine texture, to free it
+	int load;                     // number in the names of the engine textures, 0 = not loaded
 };
 
-static struct
+// a skin of a gun, by the text that is in cl_skin_<gun>
+struct gunSlot_t
 {
-	bool read;                    // the .txt was looked at
-	bool found;                   // and was there
+	int gun;                      // + 1, 0 = free
+	char want[GUNSKIN_FILE];
+	bool found;                   // a design whose .txt is there
 	char model[GUNSKIN_FILE];     // of models/skin/ (models/knife/), "0" = the usual gun
-	char texNames[256];           // of the v_ model, with | between
+	char texNames[256];           // design: of the v_ model, with | between
+	int state[GUNVIEWS];          // of the files of the model
 	gunLayer_t layer[GUNVIEWS];
-} s_gunDesign[GUNSKIN_COUNT];
+	double used;
+};
+#define GUNSLOTS 96
+static gunSlot_t s_gunSlots[GUNSLOTS];
 
 static bool s_gunLaid[GUNSKIN_COUNT][GUNVIEWS]; // a design may be on the models now
 
@@ -2130,36 +2134,48 @@ static void StudioInitGunSkins( void )
 	{
 		static char names[GUNSKIN_COUNT][24]; // the engine may keep the pointer
 		snprintf( names[i], sizeof( names[i] ), "cl_skin_%s", s_gunNames[i] );
-		s_gunSkin[i].cvar = CVAR_CREATE( names[i], "0", FCVAR_ARCHIVE );
-		s_gunSkin[i].file[0] = 0;
-		s_gunSkin[i].state[0] = s_gunSkin[i].state[1] = s_gunSkin[i].state[2] = GUNSKIN_UNKNOWN;
+		s_gunCvar[i] = CVAR_CREATE( names[i], "0", FCVAR_ARCHIVE );
 	}
 	s_pCvarSkinPreview = CVAR_CREATE( "_cl_skin_preview", "0", 0 ); // model shown by the menu
 	s_pCvarSkinRev = CVAR_CREATE( "_cl_skin_rev", "0", 0 );
-	memset( s_gunDesign, 0, sizeof( s_gunDesign ));
+	s_pCvarSkinBots = CVAR_CREATE( "cl_skin_bots", "1", FCVAR_ARCHIVE );
+	memset( s_gunSlots, 0, sizeof( s_gunSlots ));
 }
 
-// a design was read before: its textures go away
-static void StudioForgetDesign( int gun )
+static void StudioLayerName( char *out, int size, const gunLayer_t &l, int view, int i )
 {
+	snprintf( out, size, "gundesign/%d_%c%d.tga", l.load, s_gunKinds[view], i ); // the engine keeps 63 letters
+}
+
+static void StudioFreeLayers( gunSlot_t &s )
+{
+	char name[64];
 	for( int k = 0; k < GUNVIEWS; k++ )
 	{
-		gunLayer_t &l = s_gunDesign[gun].layer[k];
-		for( int i = 0; i < l.count; i++ )
-			if( l.texnum[i] && gRenderAPI.GL_FindTexture( l.name[i] ) == l.texnum[i] )
+		gunLayer_t &l = s.layer[k];
+		for( int i = 0; l.load && i < l.count; i++ )
+		{
+			StudioLayerName( name, sizeof( name ), l, k, i );
+			if( l.texnum[i] && gRenderAPI.GL_FindTexture( name ) == l.texnum[i] )
 				gRenderAPI.GL_FreeTexture( l.texnum[i] );
+			l.texnum[i] = 0;
+		}
+		l.load = 0;
 	}
-	memset( &s_gunDesign[gun], 0, sizeof( s_gunDesign[gun] ));
 }
 
-// the .txt and the pictures of the design file (without the @); false = not there
-static bool StudioReadDesign( int gun, const char *file )
+static void StudioForgetSlots( void ) // files may have changed, or the engine has dropped its textures
+{
+	for( int i = 0; i < GUNSLOTS; i++ )
+		if( s_gunSlots[i].gun ) StudioFreeLayers( s_gunSlots[i] );
+	memset( s_gunSlots, 0, sizeof( s_gunSlots ));
+}
+
+// the .txt of a design; false = not there
+static bool StudioReadDesign( gunSlot_t &s, const char *file )
 {
 	char path[128];
 	int len = 0;
-	StudioForgetDesign( gun );
-	s_gunDesign[gun].read = true;
-	strcpy( s_gunDesign[gun].model, "0" );
 	if( strpbrk( file, "/\\:" ) || strstr( file, ".." ))
 		return false;
 	snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s.txt", file );
@@ -2167,7 +2183,6 @@ static bool StudioReadDesign( int gun, const char *file )
 	if( !buf )
 		return false;
 
-	s_gunDesign[gun].found = true;
 	for( const char *p = (const char *)buf, *end = p + len; p < end; )
 	{
 		char line[256];
@@ -2177,44 +2192,99 @@ static bool StudioReadDesign( int gun, const char *file )
 		p++;
 		line[n] = 0;
 		if( !strncmp( line, "model ", 6 ) && strlen( line + 6 ) < GUNSKIN_FILE && !strpbrk( line + 6, "/\\:" ) && !strstr( line, ".." ))
-			strcpy( s_gunDesign[gun].model, line + 6 );
+			strcpy( s.model, line + 6 );
 		else if( !strncmp( line, "names ", 6 ))
-			snprintf( s_gunDesign[gun].texNames, sizeof( s_gunDesign[gun].texNames ), "%s", line + 6 );
+			snprintf( s.texNames, sizeof( s.texNames ), "%s", line + 6 );
 		for( int k = 0; k < GUNVIEWS; k++ )
 		{
 			// "textures 0 2", "p_textures 0", "p_model models/p_ak47.mdl"
-			gunLayer_t &l = s_gunDesign[gun].layer[k];
-			char *s = line;
-			if( k && ( *s++ != s_gunKinds[k] || *s++ != '_' )) continue;
-			if( k && !strncmp( s, "model ", 6 ) && strlen( s + 6 ) < sizeof( l.path )) strcpy( l.path, s + 6 );
-			if( strncmp( s, "textures", 8 )) continue;
-			for( s += 8; *s == ' ' && l.count < GUNDESIGN_TEX; )
+			gunLayer_t &l = s.layer[k];
+			char *t = line;
+			if( k && ( *t++ != s_gunKinds[k] || *t++ != '_' )) continue;
+			if( k && !strncmp( t, "model ", 6 ) && strlen( t + 6 ) < sizeof( l.path )) strcpy( l.path, t + 6 );
+			if( strncmp( t, "textures", 8 )) continue;
+			for( t += 8; *t == ' ' && l.count < GUNDESIGN_TEX; )
 			{
 				char *next;
-				const long v = strtol( s, &next, 10 );
-				if( next == s ) break;
+				const long v = strtol( t, &next, 10 );
+				if( next == t ) break;
 				l.number[l.count++] = (int)v;
-				s = next;
+				t = next;
 			}
 		}
 	}
 	gEngfuncs.COM_FreeFile( buf );
+	return true;
+}
 
-	s_iDesignLoad++;
-	for( int k = 0; k < GUNVIEWS; k++ )
+// The skin with this name; NULL = the usual gun. Read once, then only looked up.
+static gunSlot_t *StudioSlot( int gun, const char *want )
+{
+	if( gun < 0 || !want || !want[0] || !strcmp( want, "0" ))
+		return NULL;
+	if( s_pCvarSkinRev && (int)s_pCvarSkinRev->value != s_iSkinRev )
 	{
-		gunLayer_t &l = s_gunDesign[gun].layer[k];
-		for( int i = 0; i < l.count; i++ )
+		s_iSkinRev = (int)s_pCvarSkinRev->value;
+		StudioForgetSlots();
+	}
+
+	const double now = gEngfuncs.GetAbsoluteTime();
+	gunSlot_t *s = NULL;
+	for( int i = 0; i < GUNSLOTS; i++ )
+	{
+		gunSlot_t &t = s_gunSlots[i];
+		if( t.gun == gun + 1 && !strncmp( t.want, want, GUNSKIN_FILE - 1 ))
 		{
-			snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s_%c%d.tga", file, k ? s_gunKinds[k] : 't', l.number[i] );
-			buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
-			if( !buf )
-				continue;
-			// the engine keeps 63 letters: a short name of our own
-			snprintf( l.name[i], sizeof( l.name[i] ), "gundesign/%d_%d_%c%d.tga", s_iDesignLoad, gun, s_gunKinds[k], i );
-			l.texnum[i] = gRenderAPI.GL_LoadTexture( l.name[i], buf, len, 0 );
-			gEngfuncs.COM_FreeFile( buf );
+			t.used = now;
+			return &t;
 		}
+		if( !s || ( s->gun && ( !t.gun || t.used < s->used ))) s = &t; // free or not used for the longest time
+	}
+	if( s->gun ) StudioFreeLayers( *s );
+	memset( s, 0, sizeof( *s ));
+	s->gun = gun + 1;
+	s->used = now;
+	snprintf( s->want, sizeof( s->want ), "%s", want );
+	if( want[0] != '@' )
+	{
+		strcpy( s->model, s->want );
+		return s;
+	}
+	strcpy( s->model, "0" );
+	s->found = StudioReadDesign( *s, want + 1 );
+	if( !s->found )
+		gEngfuncs.Con_Printf( "gun skin: %s%s.txt not found, using the usual gun\n", GUNDESIGN_DIR, want + 1 );
+	return s;
+}
+
+// The pictures of a design. At most one model in a frame for those that are not our own, so
+// that a group of bots does not make the game stop.
+static bool StudioLoadLayer( gunSlot_t &s, int view, bool own )
+{
+	static double s_flLast = -1;
+	gunLayer_t &l = s.layer[view];
+	if( l.load )
+		return true;
+	if( !s.found || !l.count )
+		return false;
+	if( !own )
+	{
+		if( gEngfuncs.GetClientTime() == s_flLast ) return false;
+		s_flLast = gEngfuncs.GetClientTime();
+	}
+
+	char path[128], name[64];
+	int len = 0;
+	l.load = ++s_iDesignLoad;
+	for( int i = 0; i < l.count; i++ )
+	{
+		snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s_%c%d.tga", s.want + 1, view ? s_gunKinds[view] : 't', l.number[i] );
+		byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+		if( !buf )
+			continue;
+		StudioLayerName( name, sizeof( name ), l, view, i );
+		l.texnum[i] = gRenderAPI.GL_LoadTexture( name, buf, len, 0 );
+		gEngfuncs.COM_FreeFile( buf );
 	}
 	return true;
 }
@@ -2222,9 +2292,10 @@ static bool StudioReadDesign( int gun, const char *file )
 // Lays the design over the model that is about to be drawn, or takes the last one off again.
 // All guns share this: another skin may have been put on the same model before.
 // The p_ and w_ models are shared with the other players: this is called before each one is drawn.
-static void StudioLayDesign( int gun, model_t *mod, bool design, int view = GUNVIEW, bool byName = false )
+// skin NULL: without one.
+static void StudioLayDesign( int gun, model_t *mod, gunSlot_t *skin, int view, bool own, bool byName = false )
 {
-	const gunLayer_t &l = s_gunDesign[gun].layer[view];
+	const bool design = skin && StudioLoadLayer( *skin, view, own );
 	if( view != GUNVIEW )
 	{
 		if( !design && !s_gunLaid[gun][view] ) return;
@@ -2241,9 +2312,10 @@ static void StudioLayDesign( int gun, model_t *mod, bool design, int view = GUNV
 	{
 		mstudiotexture_t *t = &ptex[i];
 		int texnum = 0, orig;
-		const char *names = s_gunDesign[gun].texNames;
-		for( int n = 0; design && n < l.count; n++ )
+		const char *names = design ? skin->texNames : "";
+		for( int n = 0; design && n < skin->layer[view].count; n++ )
 		{
+			const gunLayer_t &l = skin->layer[view];
 			if( byName )
 			{
 				// v_knife_w.mdl: the picture with the same name as in v_knife.mdl
@@ -2297,78 +2369,51 @@ static int StudioGunIndex( const char *name, char kind )
 	return -1;
 }
 
-// Reads the design again when the choice or the files have changed. True: a design is chosen.
-static bool StudioDesign( int gun )
+// the skin chosen in the menu for our own gun
+static const char *StudioOwnChoice( int gun )
 {
-	if( s_pCvarSkinRev && (int)s_pCvarSkinRev->value != s_iSkinRev )
-	{
-		s_iSkinRev = (int)s_pCvarSkinRev->value;
-		for( int i = 0; i < GUNSKIN_COUNT; i++ ) s_gunDesign[i].read = false;
-	}
-	const char *want = s_gunSkin[gun].cvar ? s_gunSkin[gun].cvar->string : NULL;
-	if( !want || want[0] != '@' )
-		return false;
-	if( strcmp( want, s_gunSkin[gun].file ) || !s_gunDesign[gun].read )
-	{
-		strncpy( s_gunSkin[gun].file, want, GUNSKIN_FILE - 1 );
-		s_gunSkin[gun].file[GUNSKIN_FILE - 1] = 0;
-		s_gunSkin[gun].state[0] = s_gunSkin[gun].state[1] = s_gunSkin[gun].state[2] = GUNSKIN_UNKNOWN;
-		if( !StudioReadDesign( gun, want + 1 ))
-			gEngfuncs.Con_Printf( "gun skin: %s%s.txt not found, using the usual gun\n", GUNDESIGN_DIR, want + 1 );
-	}
-	return s_gunDesign[gun].found;
+	const char *want = s_gunCvar[gun] ? s_gunCvar[gun]->string : NULL;
+	return want ? want : "0";
 }
+
+static const char *StudioPlayerSkin( int player, int gun );
+static const char *StudioViewSkin( int gun );
 
 static int StudioKnifeNumber( void )
 {
-	if( StudioDesign( GUNSKIN_KNIFE ))
-	{
-		const char *model = s_gunDesign[GUNSKIN_KNIFE].model;
-		return !strnicmp( model, "v_knife_", 8 ) ? atoi( model + 8 ) : 0;
-	}
+	const char *want = StudioViewSkin( GUNSKIN_KNIFE );
+	gunSlot_t *s = StudioSlot( GUNSKIN_KNIFE, want );
+	if( s && s->found )
+		return !strnicmp( s->model, "v_knife_", 8 ) ? atoi( s->model + 8 ) : 0;
+	if( g_iUser1 == OBS_IN_EYE ) return 0; // the knife of somebody else
 	return s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
 }
 
-// the p_ or w_ model with the design that was made for it, own = false: without one
-static model_t *StudioGunOuter( int gun, model_t *mod, int view, bool own )
+// the p_ or w_ model with the design that was made for it, s = NULL: without one
+static model_t *StudioGunOuter( int gun, model_t *mod, int view, gunSlot_t *s, bool own )
 {
-	StudioLayDesign( gun, mod, own && StudioDesign( gun ) && !stricmp( s_gunDesign[gun].layer[view].path, mod->name ), view );
+	StudioLayDesign( gun, mod, s && s->found && !stricmp( s->layer[view].path, mod->name ) ? s : NULL, view, own );
 	return mod;
 }
 
+// The model file of a skin, NULL = the usual one.
 // A file that is missing or damaged is tried once per choice and map, then the usual gun is kept.
-static model_t *StudioGunSkin( int gun, int view )
+static model_t *StudioSlotModel( gunSlot_t *s, int view )
 {
-	if( gun < 0 || !s_gunSkin[gun].cvar )
+	if( !s || !strcmp( s->model, "0" ))
 		return NULL;
 
-	const char *want = s_gunSkin[gun].cvar->string;
-	if( !want || !want[0] || !strcmp( want, "0" ))
-		return NULL;
-
-	if( want[0] == '@' )
-	{
-		StudioDesign( gun );
-		want = s_gunDesign[gun].model;
-		if( !strcmp( want, "0" )) return NULL; // over the usual model
-	}
-	else if( strncmp( want, s_gunSkin[gun].file, GUNSKIN_FILE - 1 ))
-	{
-		strncpy( s_gunSkin[gun].file, want, GUNSKIN_FILE - 1 );
-		s_gunSkin[gun].file[GUNSKIN_FILE - 1] = 0;
-		s_gunSkin[gun].state[0] = s_gunSkin[gun].state[1] = s_gunSkin[gun].state[2] = GUNSKIN_UNKNOWN;
-	}
-
-	int &state = s_gunSkin[gun].state[view];
+	int &state = s->state[view];
 	if( state == GUNSKIN_BAD )
 		return NULL;
 
-	const char *file = want[0] && s_gunSkin[gun].file[0] == '@' ? want : s_gunSkin[gun].file;
+	const char *file = s->model;
+	const char *dir = s->gun - 1 == GUNSKIN_KNIFE ? "models/knife/" : GUNSKIN_DIR;
 	char path[80];
 	if( view == GUNVIEW )
-		snprintf( path, sizeof( path ), GUNSKIN_DIR "%s.mdl", file );
+		snprintf( path, sizeof( path ), "%s%s.mdl", dir, file );
 	else if( !strnicmp( file, "v_", 2 ))
-		snprintf( path, sizeof( path ), GUNSKIN_DIR "%c_%s.mdl", s_gunKinds[view], file + 2 );
+		snprintf( path, sizeof( path ), "%s%c_%s.mdl", dir, s_gunKinds[view], file + 2 );
 	else
 	{
 		state = GUNSKIN_BAD;
@@ -2378,7 +2423,7 @@ static model_t *StudioGunSkin( int gun, int view )
 	const bool first = state == GUNSKIN_UNKNOWN;
 	if( first )
 	{
-		const bool badName = strlen( want ) >= GUNSKIN_FILE || strpbrk( file, "/\\:" ) || strstr( file, ".." );
+		const bool badName = strlen( file ) >= GUNSKIN_FILE - 1 || strpbrk( file, "/\\:" ) || strstr( file, ".." );
 		byte *buf = badName ? NULL : (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
 		if( !buf )
 		{
@@ -2403,14 +2448,14 @@ static model_t *StudioGunSkin( int gun, int view )
 	return mod;
 }
 
-// the model for the own hands, with its design on it
+// the model for the hands on the screen, with its design on it
 static model_t *StudioGunView( int gun, model_t *usual )
 {
-	const bool have = StudioDesign( gun );
-	model_t *skin = StudioGunSkin( gun, GUNVIEW );
+	gunSlot_t *s = StudioSlot( gun, StudioViewSkin( gun ));
+	model_t *skin = StudioSlotModel( s, GUNVIEW );
 	model_t *mod = skin ? skin : usual;
-	const bool design = have && s_gunDesign[gun].layer[GUNVIEW].count > 0 && ( skin || !strcmp( s_gunDesign[gun].model, "0" )); // not on another model than its own
-	StudioLayDesign( gun, mod, design );
+	const bool its = s && ( skin || !strcmp( s->model, "0" )); // not on another model than its own
+	StudioLayDesign( gun, mod, its ? s : NULL, GUNVIEW, true );
 	return mod;
 }
 
@@ -2420,12 +2465,14 @@ static void StudioTrackGuns( void );
 static void StudioLoadGunSkins( void )
 {
 	StudioForgetDrops();
+	StudioForgetSlots();
 	for( int i = 0; i < GUNSKIN_COUNT; i++ )
 	{
-		s_gunDesign[i].read = false; // the engine may have dropped its textures
-		s_gunSkin[i].state[0] = s_gunSkin[i].state[1] = s_gunSkin[i].state[2] = GUNSKIN_UNKNOWN; // files may be new
-		if( i == GUNSKIN_KNIFE ) { StudioDesign( i ); continue; } // its models: StudioKnifeSkin
-		model_t *mod = StudioGunSkin( i, GUNVIEW );
+		gunSlot_t *s = StudioSlot( i, StudioOwnChoice( i ));
+		if( !s ) continue;
+		for( int k = 0; k < GUNVIEWS; k++ ) StudioLoadLayer( *s, k, true );
+		if( i == GUNSKIN_KNIFE ) continue; // its models: StudioKnifeSkin
+		model_t *mod = StudioSlotModel( s, GUNVIEW );
 		if( mod )
 			StudioCheckExternalTextures( mod, (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ));
 	}
@@ -2478,12 +2525,13 @@ model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 
 	// [gunskin] models/p_ak47.mdl -> models/skin/p_<name of the skin>.mdl, and the design on it
 	const int gun = StudioGunIndex( mod->name, 'p' );
-	if( gun >= 0 && gun != GUNSKIN_KNIFE )
+	gunSlot_t *slot = gun >= 0 ? StudioSlot( gun, StudioPlayerSkin( pplayer->number, gun )) : NULL;
+	if( gun >= 0 && ( gun != GUNSKIN_KNIFE || !own ))
 	{
-		model_t *skin = own ? StudioGunSkin( gun, GUNHELD ) : NULL;
-		return StudioGunOuter( gun, skin ? skin : mod, GUNHELD, own );
+		model_t *skin = StudioSlotModel( slot, GUNHELD );
+		return StudioGunOuter( gun, skin ? skin : mod, GUNHELD, slot, own );
 	}
-	if( gun == GUNSKIN_KNIFE ) StudioGunOuter( gun, mod, GUNHELD, own );
+	if( gun == GUNSKIN_KNIFE ) StudioGunOuter( gun, mod, GUNHELD, slot, own );
 	if( !own )
 		return mod;
 
@@ -2510,81 +2558,436 @@ model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 		return mod;
 
 	model_t *skin = IEngineStudio.Mod_ForName( path, 0 );
-	return skin && skin->type == mod_studio ? StudioGunOuter( GUNSKIN_KNIFE, skin, GUNHELD, true ) : mod;
+	return skin && skin->type == mod_studio ? StudioGunOuter( GUNSKIN_KNIFE, skin, GUNHELD, StudioSlot( GUNSKIN_KNIFE, StudioPlayerSkin( pplayer->number, GUNSKIN_KNIFE )), true ) : mod;
 }
 
-// ---- [gunskin] the gun on the ground ----
-// The server does not say who has dropped a gun. It is ours when a gun of this kind comes up
-// close to us in the moment in which our own one is gone. Such an entity stays ours until it is
-// another gun or lies at another place after it was out of sight.
-struct gunDrop_t
+// ---- [gunskin] every gun keeps its skin ----
+// The server knows nothing about skins, so it is followed here which gun goes from whom to where:
+// - a bot gets one of the skins made in the game for each kind of gun it takes,
+// - a gun that comes up on the ground belongs to us when ours is gone in this moment, otherwise
+//   to the nearest player who has just put his gun away or died,
+// - a gun that goes away from the ground belongs to the one who stands there: to us when we have
+//   got such a gun in this moment.
+// Guns that belong to the map have no skin and take the one chosen in the menu when we get them.
+bool CL_PlayerIsBot( int idx ); // nametags.cpp
+
+#define GUNPLAYERS 33
+#define GUNDROPS   2048
+#define GUNTAKE    130.0f                  // a gun is picked up from here
+
+struct gunHolder_t
 {
-	int gun;            // + 1, 0 = nothing seen yet
-	bool own, near;
-	double first, last;
+	char skin[GUNSKIN_COUNT][GUNSKIN_FILE]; // "" = not decided; our own: the choice in the menu
+	bool here, bot;
+	int held;                              // + 1
+	double changed;                        // time
 	vec3_t org;
 };
-#define GUNDROPS 2048
-static gunDrop_t s_gunDrops[GUNDROPS];    // by entity number
-static double s_gunLost[GUNSKIN_COUNT];   // time the own one was gone, 0 = no
-static int s_iGunBits = 0;
+static gunHolder_t s_gunHolders[GUNPLAYERS];
 
-// once in a frame
-static void StudioTrackGuns( void )
+struct gunDrop_t
 {
-	const int bits = gHUD.m_iWeaponBits;
-	const int gone = s_iGunBits & ~bits;
-	s_iGunBits = bits;
-	if( !gone || g_iUser1 ) // while watching others the bits are theirs
-		return;
-	for( int i = 0; i < GUNSKIN_COUNT; i++ )
-		if( gone & ( 1 << s_gunIds[i] )) s_gunLost[i] = gEngfuncs.GetClientTime();
-}
+	int gun;                    // + 1, 0 = nothing seen yet
+	bool here, decided, taken;
+	double first, last;         // last: when it was seen, and so when it has gone
+	vec3_t org;
+	char skin[GUNSKIN_FILE];    // "" = a gun of the map
+};
+static gunDrop_t s_gunDrops[GUNDROPS];    // by entity number
+static int s_iGunDropTop = 0;
+
+static double s_gunLost[GUNSKIN_COUNT];   // time the own one was gone, 0 = no
+static char s_gunLostSkin[GUNSKIN_COUNT][GUNSKIN_FILE];
+static double s_gunGot[GUNSKIN_COUNT];    // time we have got one
+static char s_gunChoice[GUNSKIN_COUNT][GUNSKIN_FILE];
+static int s_iGunBits = 0;
+static double s_flGunTime = 0;
+static signed char s_gunOfModel[4096];    // w_ and p_ model by number: gun + 1, -1 = not looked at
+
+// models/skin/design.txt, written by the menu
+#define GUNDESIGNS 256
+static char s_gunDesigns[GUNDESIGNS][32];
+static signed char s_gunDesignGun[GUNDESIGNS];
+static int s_iGunDesigns = -1, s_iGunDesignRev = 0;
 
 static void StudioForgetDrops( void ) // new map
 {
 	memset( s_gunDrops, 0, sizeof( s_gunDrops ));
+	memset( s_gunHolders, 0, sizeof( s_gunHolders ));
 	memset( s_gunLost, 0, sizeof( s_gunLost ));
+	memset( s_gunGot, 0, sizeof( s_gunGot ));
 	memset( s_gunLaid, 0, sizeof( s_gunLaid ));
+	memset( s_gunOfModel, -1, sizeof( s_gunOfModel ));
 	s_iGunBits = 0;
+	s_iGunDropTop = 0;
+	s_flGunTime = 0;
+	s_iGunDesigns = -1;
 }
 
-static bool StudioOwnDrop( cl_entity_t *ent, int gun )
+static void StudioReadDesignList( void )
+{
+	s_iGunDesigns = 0;
+	s_iGunDesignRev = s_pCvarSkinRev ? (int)s_pCvarSkinRev->value : 0;
+	int len = 0;
+	byte *buf = (byte *)gEngfuncs.COM_LoadFile( GUNSKIN_DIR "design.txt", 5, &len );
+	if( !buf )
+		return;
+	for( const char *p = (const char *)buf, *end = p + len; p < end && s_iGunDesigns < GUNDESIGNS; p++ )
+	{
+		char line[64];
+		int n = 0;
+		for( ; p < end && *p && *p != '\n'; p++ )
+			if( n < (int)sizeof( line ) - 1 && *p != '\r' ) line[n++] = *p;
+		line[n] = 0;
+		const char *bar = strrchr( line, '_' );
+		if( !bar || n >= (int)sizeof( s_gunDesigns[0] )) continue;
+		for( int i = 0; i < GUNSKIN_COUNT; i++ )
+		{
+			if( strlen( s_gunNames[i] ) != (size_t)( bar - line ) || strnicmp( line, s_gunNames[i], bar - line )) continue;
+			strcpy( s_gunDesigns[s_iGunDesigns], line );
+			s_gunDesignGun[s_iGunDesigns++] = (signed char)i;
+			break;
+		}
+	}
+	gEngfuncs.COM_FreeFile( buf );
+}
+
+// one of the skins made in the game for this gun that can be seen from outside, "0" = there is none
+static void StudioRandomSkin( int gun, char *out )
+{
+	strcpy( out, "0" ); // out may be the place in s_gunHolders
+	if( !s_pCvarSkinBots || !s_pCvarSkinBots->value )
+		return;
+	if( s_iGunDesigns < 0 || ( s_pCvarSkinRev && (int)s_pCvarSkinRev->value != s_iGunDesignRev ))
+		StudioReadDesignList();
+	if( !s_iGunDesigns )
+		return;
+	// from a random place on: the one that the fewest others have now
+	const int start = gEngfuncs.pfnRandomLong( 0, s_iGunDesigns - 1 );
+	int fewest = GUNPLAYERS + 1, tries = 0;
+	for( int i = 0; i < s_iGunDesigns && tries < 32 && fewest > 0; i++ )
+	{
+		const int k = ( start + i ) % s_iGunDesigns;
+		if( s_gunDesignGun[k] != gun ) continue;
+		tries++;
+		char want[GUNSKIN_FILE];
+		snprintf( want, sizeof( want ), "@%s", s_gunDesigns[k] );
+		const gunSlot_t *s = StudioSlot( gun, want );
+		if( !s || !s->found || ( !s->layer[GUNHELD].count && !s->layer[GUNWORLD].count )) continue;
+		int have = 0;
+		for( int p = 1; p < GUNPLAYERS; p++ ) have += !strcmp( s_gunHolders[p].skin[gun], want );
+		if( have >= fewest ) continue;
+		fewest = have;
+		strcpy( out, want );
+	}
+}
+
+static int StudioOwnNumber( void )
 {
 	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
-	if( !local || ent->index <= 0 || ent->index >= GUNDROPS )
-		return false;
-
-	gunDrop_t &d = s_gunDrops[ent->index];
-	const double now = gEngfuncs.GetClientTime();
-	const Vector org( ent->origin );
-	if( d.gun != gun + 1 || now < d.last || ( now - d.last > 0.4 && ( org - Vector( d.org )).Length() > 64.0f ))
-	{
-		d.gun = gun + 1;
-		d.own = false;
-		d.first = now;
-		d.near = ( org - Vector( local->origin )).Length() < 220.0f;
-	}
-	d.last = now;
-	VectorCopy( ent->origin, d.org );
-
-	if( !d.own && d.near && s_gunLost[gun] > 0 && fabs( s_gunLost[gun] - d.first ) < 0.8 )
-	{
-		d.own = true;
-		s_gunLost[gun] = 0; // only one
-	}
-	return d.own;
+	return local ? local->index : 0;
 }
 
-// models/w_ak47.mdl on the ground, with our skin when we have dropped it
+// the skin of this gun in the hands of a player
+static const char *StudioPlayerSkin( int player, int gun )
+{
+	if( player <= 0 || player >= GUNPLAYERS )
+		return "0";
+	char *skin = s_gunHolders[player].skin[gun];
+	if( player == StudioOwnNumber( ))
+		return skin[0] ? skin : StudioOwnChoice( gun );
+	if( !skin[0] )
+	{
+		if( CL_PlayerIsBot( player )) StudioRandomSkin( gun, skin );
+		else strcpy( skin, "0" );
+	}
+	return skin;
+}
+
+// and in the hands on the screen: ours, or those of the one we look through
+static const char *StudioViewSkin( int gun )
+{
+	const int own = StudioOwnNumber();
+	if( g_iUser1 == OBS_IN_EYE && g_iUser2 > 0 && g_iUser2 != own )
+		return StudioPlayerSkin( g_iUser2, gun );
+	return own > 0 && own < GUNPLAYERS ? StudioPlayerSkin( own, gun ) : StudioOwnChoice( gun );
+}
+
+static int StudioGunOfModel( int number ) // of a p_ or w_ model, + 1
+{
+	if( number <= 0 || number >= (int)sizeof( s_gunOfModel ))
+		return 0;
+	if( s_gunOfModel[number] < 0 )
+	{
+		model_t *mod = IEngineStudio.GetModelByIndex( number );
+		if( !mod ) return 0;
+		int gun = StudioGunIndex( mod->name, 'w' );
+		if( gun < 0 ) gun = StudioGunIndex( mod->name, 'p' );
+		s_gunOfModel[number] = (signed char)( gun + 1 );
+	}
+	return s_gunOfModel[number];
+}
+
+// the gun that has just gone from the ground at this place
+static gunDrop_t *StudioGoneDrop( int gun, const Vector &own, double now )
+{
+	gunDrop_t *best = NULL;
+	float bestDist = GUNTAKE;
+	for( int i = 0; i < s_iGunDropTop; i++ )
+	{
+		gunDrop_t &d = s_gunDrops[i];
+		if( d.gun != gun + 1 || d.here || d.taken || now - d.last > 0.5 ) continue;
+		const float dist = ( Vector( d.org ) - own ).Length();
+		if( dist >= bestDist ) continue;
+		bestDist = dist;
+		best = &d;
+	}
+	return best;
+}
+
+// we have got it
+static void StudioTakeDrop( int gun, gunDrop_t &d )
+{
+	d.taken = true;
+	s_gunGot[gun] = 0;
+	strcpy( s_gunHolders[StudioOwnNumber()].skin[gun], d.decided ? d.skin : "" );
+}
+
+// Whose gun is this on the ground? Tried for a short time, the news about it come one by one.
+static void StudioFindOwner( cl_entity_t *ent, gunDrop_t &d, const Vector &own, double now )
+{
+	const int gun = d.gun - 1;
+	const Vector org( d.org );
+	if( ent->baseline.modelindex == ent->curstate.modelindex ) // was there when the map began
+	{
+		d.skin[0] = 0;
+		d.decided = true;
+		return;
+	}
+	if( s_gunLost[gun] > 0 && fabs( s_gunLost[gun] - d.first ) < 0.8 && ( org - own ).Length() < 260.0f )
+	{
+		strcpy( d.skin, s_gunLostSkin[gun] );
+		s_gunLost[gun] = 0; // only one
+		d.decided = true;
+		return;
+	}
+	if(( s_iGunBits & ( 1 << s_gunIds[gun] )) && !g_iUser1 && ( org - own ).Length() < 260.0f )
+	{
+		// thrown away while standing on another one like it: we have never been without such a gun
+		gunDrop_t *other = StudioGoneDrop( gun, own, now );
+		if( other && fabs( other->last - d.first ) < 0.4 )
+		{
+			snprintf( d.skin, sizeof( d.skin ), "%s", StudioPlayerSkin( StudioOwnNumber(), gun ));
+			d.decided = true;
+			StudioTakeDrop( gun, *other );
+			return;
+		}
+	}
+
+	int best = 0;
+	bool bots = false;
+	float bestDist = 200.0f;
+	for( int i = 1; i < GUNPLAYERS; i++ )
+	{
+		const gunHolder_t &p = s_gunHolders[i];
+		bots |= p.bot;
+		if( i == StudioOwnNumber() || p.held == d.gun || !p.changed || fabs( p.changed - d.first ) > 0.8 ) continue;
+		float dist = ( org - Vector( p.org )).Length();
+		if( !p.skin[gun][0] ) dist += 60.0f; // rather somebody whom we have seen with such a gun
+		if( dist >= bestDist ) continue;
+		bestDist = dist;
+		best = i;
+	}
+	if( best )
+	{
+		strcpy( d.skin, StudioPlayerSkin( best, gun ));
+		s_gunHolders[best].skin[gun][0] = 0; // his next one is another gun
+		d.decided = true;
+	}
+	else if( now - d.first > 0.8 )
+	{
+		// dropped where we could not see it
+		if( bots ) StudioRandomSkin( gun, d.skin );
+		else strcpy( d.skin, "0" );
+		d.decided = true;
+	}
+}
+
+// once in a frame
+static void StudioTrackGuns( void )
+{
+	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
+	const double now = gEngfuncs.GetClientTime();
+	if( !local || local->index <= 0 || local->index >= GUNPLAYERS )
+		return;
+	if( now < s_flGunTime ) StudioForgetDrops();
+	if( now == s_flGunTime )
+		return;
+	s_flGunTime = now;
+	const int me = local->index, clients = gEngfuncs.GetMaxClients();
+	const Vector own( local->origin );
+	gunHolder_t &mine = s_gunHolders[me];
+
+	// ---- ours ----
+	const int bits = gHUD.m_iWeaponBits, gone = s_iGunBits & ~bits, got = bits & ~s_iGunBits;
+	s_iGunBits = bits;
+	static int s_iWatched = 0;
+	const bool watching = g_iUser1 && s_iWatched; // when we have just died, the gun is still ours
+	s_iWatched = g_iUser1;
+	for( int i = 0; i < GUNSKIN_COUNT; i++ )
+	{
+		if( strncmp( s_gunChoice[i], StudioOwnChoice( i ), GUNSKIN_FILE - 1 )) // another choice in the menu counts at once
+		{
+			snprintf( s_gunChoice[i], sizeof( s_gunChoice[i] ), "%s", StudioOwnChoice( i ));
+			mine.skin[i][0] = 0;
+		}
+		const int bit = 1 << s_gunIds[i];
+		if( watching ) // while watching others the bits are theirs
+		{
+			mine.skin[i][0] = 0;
+			s_gunGot[i] = 0;
+			continue;
+		}
+		if( gone & bit )
+		{
+			s_gunLost[i] = now;
+			snprintf( s_gunLostSkin[i], sizeof( s_gunLostSkin[i] ), "%s", StudioPlayerSkin( me, i ));
+			mine.skin[i][0] = 0;
+		}
+		if( got & bit )
+		{
+			mine.skin[i][0] = 0;
+			s_gunGot[i] = now;
+		}
+	}
+
+	// ---- the number of the last news from the server ----
+	int news = local->curstate.messagenum;
+	for( int i = 1; i <= clients && i < GUNPLAYERS; i++ )
+	{
+		cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
+		if( ent && ent->curstate.messagenum > news ) news = ent->curstate.messagenum;
+	}
+
+	// ---- the others ----
+	static double s_flBots = 0;
+	const bool look = fabs( now - s_flBots ) > 1.0;
+	if( look ) s_flBots = now;
+	static float s_flBotSkins = 1;
+	static int s_iBotRev = 0;
+	const float want = s_pCvarSkinBots ? s_pCvarSkinBots->value : 0;
+	const int rev = s_pCvarSkinRev ? (int)s_pCvarSkinRev->value : 0;
+	if( want != s_flBotSkins || rev != s_iBotRev ) // switched, or there are other designs now
+		for( int i = 1; i < GUNPLAYERS; i++ )
+			if( s_gunHolders[i].bot ) memset( s_gunHolders[i].skin, 0, sizeof( s_gunHolders[i].skin ));
+	s_flBotSkins = want;
+	s_iBotRev = rev;
+	for( int i = 1; i <= clients && i < GUNPLAYERS; i++ )
+	{
+		gunHolder_t &p = s_gunHolders[i];
+		if( look && p.bot != ( i != me && CL_PlayerIsBot( i )))
+		{
+			p.bot = !p.bot;
+			memset( p.skin, 0, sizeof( p.skin )); // somebody else has this place now
+		}
+		if( i == me ) continue;
+		cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
+		p.here = ent && ent->curstate.messagenum == news && ent->player;
+		const int held = p.here ? StudioGunOfModel( ent->curstate.weaponmodel ) : 0;
+		if( held != p.held )
+		{
+			p.held = held;
+			p.changed = now;
+		}
+		if( p.here ) VectorCopy( ent->origin, p.org );
+	}
+
+	// ---- on the ground ----
+	int top = 0;
+	for( int i = clients + 1; i < GUNDROPS; i++ )
+	{
+		cl_entity_t *ent = gEngfuncs.GetEntityByIndex( i );
+		if( !ent )
+			break;
+		gunDrop_t &d = s_gunDrops[i];
+		const int gun = ent->curstate.messagenum == news && !ent->player ? StudioGunOfModel( ent->curstate.modelindex ) : 0;
+		if( !gun )
+		{
+			if( !d.gun ) continue;
+			top = i + 1;
+			d.here = false;
+			if( d.taken || now - d.last > 0.5 ) continue;
+
+			// it was there a moment ago: who has got it?
+			const float ours = ( Vector( d.org ) - own ).Length();
+			if( ours < GUNTAKE && !g_iUser1 && now - d.last < 0.3 ) continue; // perhaps we, see below
+			int best = 0;
+			float bestDist = GUNTAKE;
+			for( int k = 1; k <= clients && k < GUNPLAYERS; k++ )
+			{
+				const gunHolder_t &p = s_gunHolders[k];
+				if( k == me || !p.here || ( p.held == d.gun && fabs( p.changed - now ) > 0.5 )) continue;
+				const float dist = ( Vector( d.org ) - Vector( p.org )).Length();
+				if( dist >= bestDist ) continue;
+				bestDist = dist;
+				best = k;
+			}
+			if( !best ) continue; // only out of sight
+			d.taken = true;
+			if( d.decided && d.skin[0] ) strcpy( s_gunHolders[best].skin[d.gun - 1], d.skin );
+			continue;
+		}
+
+		top = i + 1;
+		const Vector org( ent->curstate.origin );
+		if( d.gun != gun || d.taken || ( !d.here && ( org - Vector( d.org )).Length() > 64.0f ))
+		{
+			memset( &d, 0, sizeof( d ));
+			d.gun = gun;
+			d.first = now;
+		}
+		d.here = true;
+		d.last = now;
+		VectorCopy( org, d.org );
+		if( !d.decided ) StudioFindOwner( ent, d, own, now );
+	}
+	s_iGunDropTop = top;
+
+	for( int i = 0; i < GUNSKIN_COUNT; i++ )
+	{
+		if( s_gunGot[i] <= 0 ) continue;
+		if( now - s_gunGot[i] > 0.5 ) s_gunGot[i] = 0;
+		else
+		{
+			gunDrop_t *d = StudioGoneDrop( i, own, now );
+			if( d ) StudioTakeDrop( i, *d );
+		}
+	}
+
+	// ---- pictures nobody has needed for a while ----
+	static double s_flSweep = 0;
+	const double real = gEngfuncs.GetAbsoluteTime();
+	if( fabs( real - s_flSweep ) < 5.0 )
+		return;
+	s_flSweep = real;
+	for( int i = 0; i < GUNSLOTS; i++ )
+	{
+		gunSlot_t &s = s_gunSlots[i];
+		if( s.gun && real - s.used > 60.0 && strncmp( s.want, StudioOwnChoice( s.gun - 1 ), GUNSKIN_FILE - 1 ))
+			StudioFreeLayers( s );
+	}
+}
+
+// models/w_ak47.mdl on the ground, with the skin it has
 static model_t *StudioWorldWeaponModel( cl_entity_t *ent, model_t *mod )
 {
 	const int gun = StudioGunIndex( mod->name, 'w' );
 	if( gun < 0 )
 		return mod;
-	const bool own = StudioOwnDrop( ent, gun );
-	model_t *skin = own && gun != GUNSKIN_KNIFE ? StudioGunSkin( gun, GUNWORLD ) : NULL;
-	return StudioGunOuter( gun, skin ? skin : mod, GUNWORLD, own );
+	const gunDrop_t *d = ent->index > 0 && ent->index < GUNDROPS ? &s_gunDrops[ent->index] : NULL;
+	gunSlot_t *s = d && d->gun == gun + 1 && d->decided ? StudioSlot( gun, d->skin ) : NULL;
+	model_t *skin = gun != GUNSKIN_KNIFE ? StudioSlotModel( s, GUNWORLD ) : NULL;
+	return StudioGunOuter( gun, skin ? skin : mod, GUNWORLD, s, false );
 }
 
 // models/v_knife.mdl -> models/v_knife_w.mdl when we look through the eyes of a female
@@ -2607,7 +3010,8 @@ static model_t *StudioFemaleViewModel( model_t *mod )
 		const bool female = base && !stricmp( base, "/v_knife_w.mdl" );
 		char path[64] = "models/v_knife.mdl";
 		if( number > 0 ) snprintf( path, sizeof( path ), "models/knife/v_knife_%d.mdl", number );
-		StudioLayDesign( GUNSKIN_KNIFE, knife, StudioDesign( GUNSKIN_KNIFE ) && ( !stricmp( knife->name, path ) || ( female && number <= 0 )), GUNVIEW, female );
+		const bool its = !stricmp( knife->name, path ) || ( female && number <= 0 );
+		StudioLayDesign( GUNSKIN_KNIFE, knife, its ? StudioSlot( GUNSKIN_KNIFE, StudioViewSkin( GUNSKIN_KNIFE )) : NULL, GUNVIEW, true, female );
 	}
 	return knife;
 }
