@@ -11,7 +11,10 @@ tracer.cpp - tia dan: vet sang bay tu nong sung toi cho trung
   cl_tracer_color   "r g b" = mau rieng cho moi kieu, "" = mau co san
 
 Chi la hinh o may minh, khong doi sat thuong hay duong dan. Ve bang phep cong mau
-(additive), mau dua vao tung dinh nen khong can file anh nao.
+(additive) voi mot anh nho tu tao trong bo nho, khong can file nao.
+
+LUU Y: engine de san glShadeModel( GL_FLAT ), moi tam giac chi co mau cua dinh cuoi. Vi vay
+do sang khong duoc dua vao mau tung dinh ma phai lay tu anh (TracerTexture).
 */
 #include "hud.h"
 #include "cl_util.h"
@@ -183,13 +186,40 @@ static Vector FindMuzzle( const tracer_t *t )
 	return t->src + dir * 28.0f + right * 4.0f - Vector( 0.0f, 0.0f, 5.0f );
 }
 
-static void Vert( const Vector &p, const Vector &color, float bright )
+// Anh 64x16: ngang = do sang 0..1, doc = giua sang, hai mep tat han
+static int TracerTexture( void )
 {
-	bright = Clamp( bright, 0.0f, 1.0f );
+	enum { W = 64, H = 16 };
+	const char *name = "*cl_tracer";
+	int tex = gRenderAPI.GL_FindTexture( name );
+	if( tex > 0 )
+		return tex;
+
+	static byte pixels[W * H * 4];
+	for( int y = 0; y < H; y++ )
+	{
+		const float v = fabsf( y * 2.0f / ( H - 1 ) - 1.0f ); // 0 o giua, 1 o mep
+		const float soft = 1.0f - v;
+		for( int x = 0; x < W; x++ )
+		{
+			byte *p = &pixels[( y * W + x ) * 4];
+			p[0] = p[1] = p[2] = (byte)( 255.0f * soft * x / ( W - 1 ));
+			p[3] = 255;
+		}
+	}
+	return gRenderAPI.GL_CreateTexture( name, W, H, pixels, (texFlags_t)( TF_NOMIPMAP | TF_CLAMP ));
+}
+
+static void SetColor( const Vector &color )
+{
+	gEngfuncs.pTriAPI->Color4ub( (byte)color.x, (byte)color.y, (byte)color.z, 255 );
+}
+
+// edge: 0 = giua dai sang, -1 va 1 = hai mep
+static void Vert( const Vector &p, float bright, float edge )
+{
 	Vector v = p;
-	gEngfuncs.pTriAPI->Color4ub( (byte)Clamp( color.x * bright, 0.0f, 255.0f ),
-		(byte)Clamp( color.y * bright, 0.0f, 255.0f ), (byte)Clamp( color.z * bright, 0.0f, 255.0f ), 255 );
-	gEngfuncs.pTriAPI->TexCoord2f( 0.5f, 0.5f );
+	gEngfuncs.pTriAPI->TexCoord2f( ( 0.5f + 63.0f * Clamp( bright, 0.0f, 1.0f )) / 64.0f, ( 8.0f + 7.5f * edge ) / 16.0f );
 	gEngfuncs.pTriAPI->Vertex3fv( v );
 }
 
@@ -215,17 +245,13 @@ static void Strip( const Vector &a, const Vector &b, const Vector &dir, float wi
 
 	const Vector sa = SideAt( a, dir, width ), sb = SideAt( b, dir, width );
 
-	for( int i = 0; i < 2; i++ )
-	{
-		const float s = i ? 1.0f : -1.0f;
-		const Vector ea = a + sa * s, eb = b + sb * s;
-		Vert( a, color, brightA );
-		Vert( b, color, brightB );
-		Vert( eb, color, 0.0f );
-		Vert( a, color, brightA );
-		Vert( eb, color, 0.0f );
-		Vert( ea, color, 0.0f );
-	}
+	SetColor( color );
+	Vert( a - sa, brightA, -1.0f );
+	Vert( b - sb, brightB, -1.0f );
+	Vert( b + sb, brightB, 1.0f );
+	Vert( a - sa, brightA, -1.0f );
+	Vert( b + sb, brightB, 1.0f );
+	Vert( a + sa, brightA, 1.0f );
 }
 
 // dom sang tron o dau dan
@@ -236,14 +262,15 @@ static void Glow( const Vector &p, float radius, const Vector &color, float brig
 	const float dist = ( v_origin - p ).Length();
 	radius = Clamp( radius, dist * 0.006f, dist * 0.02f ) * max( 0.1f, cl_tracer_width->value );
 
+	SetColor( color );
 	Vector prev = p + right * radius;
 	for( int i = 1; i <= 8; i++ )
 	{
 		const float a = i * ( 2.0f * (float)M_PI / 8.0f );
 		const Vector next = p + right * ( radius * cosf( a )) + up * ( radius * sinf( a ));
-		Vert( p, color, bright );
-		Vert( prev, color, 0.0f );
-		Vert( next, color, 0.0f );
+		Vert( p, bright, 0.0f );
+		Vert( prev, bright, 1.0f );
+		Vert( next, bright, 1.0f );
 		prev = next;
 	}
 }
@@ -353,7 +380,7 @@ static void DrawOne( tracer_t *t, float now, float speed )
 
 void Tracer_Draw( void )
 {
-	if( !cl_tracer || cl_tracer->value < 1.0f || !gHUD.m_WhiteTex || !gRenderAPI.GL_Bind )
+	if( !cl_tracer || cl_tracer->value < 1.0f || !gRenderAPI.GL_Bind || !gRenderAPI.GL_FindTexture || !gRenderAPI.GL_CreateTexture )
 		return;
 
 	const float now = gEngfuncs.GetClientTime();
@@ -372,10 +399,13 @@ void Tracer_Draw( void )
 		}
 		if( !begun )
 		{
+			const int tex = TracerTexture();
+			if( tex <= 0 )
+				return;
 			begun = true;
 			gEngfuncs.pTriAPI->RenderMode( kRenderTransAdd );
 			gEngfuncs.pTriAPI->CullFace( TRI_NONE );
-			gRenderAPI.GL_Bind( 0, gHUD.m_WhiteTex );
+			gRenderAPI.GL_Bind( 0, tex );
 			gEngfuncs.pTriAPI->Begin( TRI_TRIANGLES );
 		}
 		DrawOne( t, now, speed );
