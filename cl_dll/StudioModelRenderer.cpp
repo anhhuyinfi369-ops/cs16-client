@@ -30,6 +30,7 @@
 #include <string.h>
 #include <memory.h>
 #include <math.h>
+#include <ctype.h>
 
 #include "studio_util.h"
 #include "r_studioint.h"
@@ -107,6 +108,8 @@ static cvar_t *s_pCvarExtTextures = NULL;
 static cvar_t *s_pCvarKnifeSkin = NULL;    // models/knife/v_knife_<n>.mdl
 static cvar_t *s_pCvarKnifePreview = NULL;
 static model_t *StudioKnifeSkin( void );
+static void StudioLoadGunSkins( void );     // [gunskin]
+static void StudioInitGunSkins( void );
 static int s_iKnifeSkin = 0;        // skin that was looked for last
 static int s_iKnifeSkinP = 0;       // the same for models/knife/p_knife_<n>.mdl
 static unsigned char s_extGen = 1; // bumped when a shared picture was freed
@@ -446,6 +449,9 @@ void StudioPreloadExternalTextures( void )
 	model_t *knife = StudioKnifeSkin();
 	if( knife )
 		StudioCheckExternalTextures( knife, (studiohdr_t *)IEngineStudio.Mod_Extradata( knife ));
+
+	// [gunskin] and the chosen gun skins
+	StudioLoadGunSkins();
 
 	// hands of cl_viewhand as well
 	model_t *hand = g_StudioRenderer.StudioGetViewHandModel();
@@ -856,6 +862,7 @@ void CStudioModelRenderer::Init(void)
 	s_pCvarGlove[1] = CVAR_CREATE("cl_glove_female", "0", FCVAR_ARCHIVE ); // models/texture/hands/#F_S_<n>
 	s_pCvarKnifeSkin = CVAR_CREATE("cl_knife_skin", "0", FCVAR_ARCHIVE );  // models/knife/v_knife_<n>.mdl, 0 = usual knife
 	s_pCvarKnifePreview = CVAR_CREATE("_cl_knife_preview", "0", 0 );      // set by the menu
+	StudioInitGunSkins(); // [gunskin] cl_skin_ak47 ...
 	s_pCvarHandFemale = CVAR_CREATE("cl_hand_female", "0", FCVAR_ARCHIVE );  // 0 male hands, 1 female hands, -1 as the game sets
 	s_pCvarViewHandHide = CVAR_CREATE("cl_viewhand_hide", "1", FCVAR_ARCHIVE ); // hide the weapon's own hands under cl_viewhand hands
 	s_pCvarViewHandHideTex = CVAR_CREATE("cl_viewhand_hidetex", "hand;arm;glove;finger;sleeve;view_skin", FCVAR_ARCHIVE ); // words of hand texture names
@@ -2044,10 +2051,315 @@ static model_t *StudioKnifeSkin( void )
 	return mod && mod->type == mod_studio ? mod : NULL;
 }
 
+// ---- [gunskin] gun skins ----
+// Models from outside for every gun: models/skin/<any name>.mdl, listed for the menu "Inventory"
+// in models/skin/skin.txt. cl_skin_<gun> = file name without .mdl, 0 = the usual gun.
+// Only the usual models/v_<gun>.mdl is replaced, not a model a plugin has set.
+// v_name.mdl is seen in the own hands; when p_name.mdl is there too, the own player holds it in
+// the third person. Nothing is sent to the server, other players see the usual gun.
+//
+// Skins made in the game (menu "Inventory", button "New skin"): cl_skin_<gun> = @<name>, files in
+// models/skin/design/: <name>.txt says which model it is made for and which of its textures are
+// changed, <name>_t<n>.tga are the pictures laid over texture n. The .mdl itself stays as it is.
+#define GUNSKIN_DIR   "models/skin/"
+#define GUNSKIN_FILE  48          // the engine keeps 64 characters of a model name
+
+static const char *s_gunNames[] =
+{
+	"ak47", "m4a1", "awp", "aug", "sg552", "famas", "galil", "scout", "g3sg1", "sg550",
+	"m249", "mp5", "p90", "ump45", "mac10", "tmp", "m3", "xm1014",
+	"deagle", "usp", "glock18", "p228", "fiveseven", "elite"
+};
+#define GUNSKIN_COUNT (int)( sizeof( s_gunNames ) / sizeof( s_gunNames[0] ))
+
+enum { GUNSKIN_UNKNOWN = 0, GUNSKIN_OK, GUNSKIN_BAD };
+
+static struct
+{
+	cvar_t *cvar;
+	char file[GUNSKIN_FILE];      // the choice the two states below belong to
+	int state[2];                 // v_ model, p_ model
+} s_gunSkin[GUNSKIN_COUNT];
+
+static cvar_t *s_pCvarSkinPreview = NULL;
+
+#define GUNDESIGN_DIR  GUNSKIN_DIR "design/"
+#define GUNDESIGN_TEX  32
+#define GUNDESIGN_KIND 'D'         // EXTTEX_OFS_KIND of a texture under a design, 'd' for one that was 'E'
+
+static cvar_t *s_pCvarSkinRev = NULL;   // the menu adds one when it has written a design
+static int s_iSkinRev = 0;
+static int s_iDesignLoad = 0;           // makes the names of the textures new each time
+
+static struct
+{
+	bool read;                    // the .txt was looked at
+	char model[GUNSKIN_FILE];     // of models/skin/, "0" = the usual gun
+	int count;
+	int number[GUNDESIGN_TEX];    // in the model
+	int texnum[GUNDESIGN_TEX];
+	char name[GUNDESIGN_TEX][64]; // of the engine texture, to free it
+} s_gunDesign[GUNSKIN_COUNT];
+
+static void StudioInitGunSkins( void )
+{
+	for( int i = 0; i < GUNSKIN_COUNT; i++ )
+	{
+		static char names[GUNSKIN_COUNT][24]; // the engine may keep the pointer
+		snprintf( names[i], sizeof( names[i] ), "cl_skin_%s", s_gunNames[i] );
+		s_gunSkin[i].cvar = CVAR_CREATE( names[i], "0", FCVAR_ARCHIVE );
+		s_gunSkin[i].file[0] = 0;
+		s_gunSkin[i].state[0] = s_gunSkin[i].state[1] = GUNSKIN_UNKNOWN;
+	}
+	s_pCvarSkinPreview = CVAR_CREATE( "_cl_skin_preview", "0", 0 ); // model shown by the menu
+	s_pCvarSkinRev = CVAR_CREATE( "_cl_skin_rev", "0", 0 );
+	memset( s_gunDesign, 0, sizeof( s_gunDesign ));
+}
+
+// a design was read before: its textures go away
+static void StudioForgetDesign( int gun )
+{
+	for( int i = 0; i < s_gunDesign[gun].count; i++ )
+		if( s_gunDesign[gun].texnum[i] && gRenderAPI.GL_FindTexture( s_gunDesign[gun].name[i] ) == s_gunDesign[gun].texnum[i] )
+			gRenderAPI.GL_FreeTexture( s_gunDesign[gun].texnum[i] );
+	memset( &s_gunDesign[gun], 0, sizeof( s_gunDesign[gun] ));
+}
+
+// the .txt and the pictures of the design file (without the @); false = not there
+static bool StudioReadDesign( int gun, const char *file )
+{
+	char path[128];
+	int len = 0;
+	StudioForgetDesign( gun );
+	s_gunDesign[gun].read = true;
+	strcpy( s_gunDesign[gun].model, "0" );
+	if( strpbrk( file, "/\\:" ) || strstr( file, ".." ))
+		return false;
+	snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s.txt", file );
+	byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+	if( !buf )
+		return false;
+
+	int count = 0;
+	for( const char *p = (const char *)buf, *end = p + len; p < end; )
+	{
+		char line[256];
+		int n = 0;
+		for( ; p < end && *p && *p != '\n'; p++ )
+			if( n < (int)sizeof( line ) - 1 && *p != '\r' ) line[n++] = *p;
+		p++;
+		line[n] = 0;
+		if( !strncmp( line, "model ", 6 ) && strlen( line + 6 ) < GUNSKIN_FILE && !strpbrk( line + 6, "/\\:" ) && !strstr( line, ".." ))
+			strcpy( s_gunDesign[gun].model, line + 6 );
+		else if( !strncmp( line, "textures", 8 ))
+			for( char *s = line + 8; *s == ' ' && count < GUNDESIGN_TEX; )
+			{
+				char *next;
+				const long v = strtol( s, &next, 10 );
+				if( next == s ) break;
+				s_gunDesign[gun].number[count++] = (int)v;
+				s = next;
+			}
+	}
+	gEngfuncs.COM_FreeFile( buf );
+
+	s_iDesignLoad++;
+	for( int i = 0; i < count; i++ )
+	{
+		snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s_t%d.tga", file, s_gunDesign[gun].number[i] );
+		buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+		if( !buf )
+			continue;
+		// the engine keeps 63 letters: a short name of our own
+		snprintf( s_gunDesign[gun].name[i], sizeof( s_gunDesign[gun].name[i] ), "gundesign/%d_%d_%d.tga", s_iDesignLoad, gun, i );
+		s_gunDesign[gun].texnum[i] = gRenderAPI.GL_LoadTexture( s_gunDesign[gun].name[i], buf, len, 0 );
+		gEngfuncs.COM_FreeFile( buf );
+	}
+	s_gunDesign[gun].count = count;
+	return true;
+}
+
+// Lays the design over the model that is about to be drawn, or takes the last one off again.
+// All guns share this: another skin may have been put on the same model before.
+static void StudioLayDesign( int gun, model_t *mod, bool design )
+{
+	studiohdr_t *hdr = mod && mod->type == mod_studio ? (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ) : NULL;
+	if( !hdr || hdr->numtextures <= 0 || hdr->textureindex <= 0 )
+		return;
+	StudioCheckExternalTextures( mod, hdr ); // sets the marks and the usual pictures
+
+	mstudiotexture_t *ptex = (mstudiotexture_t *)((byte *)hdr + hdr->textureindex );
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		mstudiotexture_t *t = &ptex[i];
+		int texnum = 0, orig;
+		for( int n = 0; design && n < s_gunDesign[gun].count; n++ )
+			if( s_gunDesign[gun].number[n] == i ) texnum = s_gunDesign[gun].texnum[n];
+
+		char &kind = t->name[EXTTEX_OFS_KIND];
+		const bool on = kind == GUNDESIGN_KIND || kind == 'd';
+		if( texnum && on )
+			t->index = texnum;
+		else if( texnum )
+		{
+			if( (unsigned char)t->name[EXTTEX_OFS_MARK] != EXTTEX_MARK || ( kind && kind != 'E' ))
+				continue; // a hand, or cl_exttextures 0
+			// the picture inside the model is kept here for later, 'E' textures have it there already
+			if( !kind ) memcpy( t->name + EXTTEX_OFS_ORIG, &t->index, sizeof( int ));
+			kind = kind == 'E' ? 'd' : GUNDESIGN_KIND;
+			t->index = texnum;
+		}
+		else if( on )
+		{
+			memcpy( &orig, t->name + EXTTEX_OFS_ORIG, sizeof( int ));
+			t->index = orig;
+			if( kind == 'd' )
+			{
+				t->name[EXTTEX_OFS_GEN] = (char)( s_extGen - 1 ); // looked for again
+				kind = 'E';
+			}
+			else kind = 0;
+		}
+	}
+}
+
+// "models/v_ak47.mdl" -> 0, other models -> -1
+static int StudioGunIndex( const char *name, char kind )
+{
+	if( strnicmp( name, "models/", 7 ) || tolower( (unsigned char)name[7] ) != kind || name[8] != '_' )
+		return -1;
+	name += 9;
+	for( int i = 0; i < GUNSKIN_COUNT; i++ )
+	{
+		const size_t len = strlen( s_gunNames[i] );
+		if( !strnicmp( name, s_gunNames[i], len ) && !stricmp( name + len, ".mdl" ))
+			return i;
+	}
+	return -1;
+}
+
+// A file that is missing or damaged is tried once per choice and map, then the usual gun is kept.
+static model_t *StudioGunSkin( int gun, bool third )
+{
+	if( gun < 0 || !s_gunSkin[gun].cvar )
+		return NULL;
+
+	const char *want = s_gunSkin[gun].cvar->string;
+	if( !want || !want[0] || !strcmp( want, "0" ))
+		return NULL;
+
+	if( want[0] == '@' )
+	{
+		if( strcmp( want, s_gunSkin[gun].file ) || !s_gunDesign[gun].read )
+		{
+			strncpy( s_gunSkin[gun].file, want, GUNSKIN_FILE - 1 );
+			s_gunSkin[gun].file[GUNSKIN_FILE - 1] = 0;
+			s_gunSkin[gun].state[0] = s_gunSkin[gun].state[1] = GUNSKIN_UNKNOWN;
+			if( !StudioReadDesign( gun, want + 1 ))
+				gEngfuncs.Con_Printf( "gun skin: %s%s.txt not found, using the usual gun\n", GUNDESIGN_DIR, want + 1 );
+		}
+		want = s_gunDesign[gun].model;
+		if( !strcmp( want, "0" )) return NULL; // over the usual model
+	}
+	else if( strncmp( want, s_gunSkin[gun].file, GUNSKIN_FILE - 1 ))
+	{
+		strncpy( s_gunSkin[gun].file, want, GUNSKIN_FILE - 1 );
+		s_gunSkin[gun].file[GUNSKIN_FILE - 1] = 0;
+		s_gunSkin[gun].state[0] = s_gunSkin[gun].state[1] = GUNSKIN_UNKNOWN;
+	}
+
+	int &state = s_gunSkin[gun].state[third ? 1 : 0];
+	if( state == GUNSKIN_BAD )
+		return NULL;
+
+	const char *file = want[0] && s_gunSkin[gun].file[0] == '@' ? want : s_gunSkin[gun].file;
+	char path[80];
+	if( !third )
+		snprintf( path, sizeof( path ), GUNSKIN_DIR "%s.mdl", file );
+	else if( !strnicmp( file, "v_", 2 ))
+		snprintf( path, sizeof( path ), GUNSKIN_DIR "p_%s.mdl", file + 2 );
+	else
+	{
+		state = GUNSKIN_BAD;
+		return NULL;
+	}
+
+	const bool first = state == GUNSKIN_UNKNOWN;
+	if( first )
+	{
+		const bool badName = strlen( want ) >= GUNSKIN_FILE || strpbrk( file, "/\\:" ) || strstr( file, ".." );
+		byte *buf = badName ? NULL : (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
+		if( !buf )
+		{
+			state = GUNSKIN_BAD;
+			if( !third )
+				gEngfuncs.Con_Printf( "gun skin: %s not found, using the usual gun\n", path );
+			return NULL;
+		}
+		gEngfuncs.COM_FreeFile( buf );
+	}
+
+	// only a lookup after the first time
+	model_t *mod = IEngineStudio.Mod_ForName( path, 0 );
+	studiohdr_t *hdr = mod && mod->type == mod_studio ? (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ) : NULL;
+	if( !hdr || hdr->numbones <= 0 || hdr->numseq <= 0 )
+	{
+		state = GUNSKIN_BAD;
+		gEngfuncs.Con_Printf( "gun skin: %s is damaged or not a CS 1.6 model, using the usual one\n", path );
+		return NULL;
+	}
+	state = GUNSKIN_OK;
+	return mod;
+}
+
+// the model for the own hands, with its design on it
+static model_t *StudioGunView( int gun, model_t *usual )
+{
+	if( s_pCvarSkinRev && (int)s_pCvarSkinRev->value != s_iSkinRev )
+	{
+		s_iSkinRev = (int)s_pCvarSkinRev->value;
+		for( int i = 0; i < GUNSKIN_COUNT; i++ ) s_gunDesign[i].read = false;
+	}
+	model_t *skin = StudioGunSkin( gun, false );
+	model_t *mod = skin ? skin : usual;
+	const char *want = s_gunSkin[gun].cvar ? s_gunSkin[gun].cvar->string : NULL;
+	const bool design = want && want[0] == '@' && s_gunDesign[gun].count > 0
+		&& ( skin || !strcmp( s_gunDesign[gun].model, "0" )); // not on another model than its own
+	StudioLayDesign( gun, mod, design );
+	return mod;
+}
+
+// while the map is loading: load the chosen ones now, not when the gun is taken out
+static void StudioLoadGunSkins( void )
+{
+	for( int i = 0; i < GUNSKIN_COUNT; i++ )
+	{
+		s_gunDesign[i].read = false; // the engine may have dropped its textures
+		s_gunSkin[i].state[0] = s_gunSkin[i].state[1] = GUNSKIN_UNKNOWN; // files may be new
+		model_t *mod = StudioGunSkin( i, false );
+		if( mod )
+			StudioCheckExternalTextures( mod, (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ));
+	}
+}
+
+// The menu shows a gun in 3D: _cl_skin_preview is its model, "0" = none. The engine draws it by
+// itself, so only its hand textures are made ready here.
+static void StudioSkinPreview( void )
+{
+	const char *path = s_pCvarSkinPreview ? s_pCvarSkinPreview->string : NULL;
+	if( !path || strnicmp( path, "models/", 7 ))
+		return;
+	model_t *mod = IEngineStudio.Mod_ForName( path, 0 );
+	if( mod && mod->type == mod_studio )
+		StudioCheckExternalTextures( mod, (studiohdr_t *)IEngineStudio.Mod_Extradata( mod ));
+}
+
 // The engine draws the knife preview of the menu by itself. The menu changes _cl_knife_preview
 // in every frame in which it shows the preview: get the hand textures of that model ready.
 void StudioKnifePreview( void )
 {
+	StudioSkinPreview(); // [gunskin]
+
 	static float s_flLast = 0.0f;
 	if( !s_pCvarKnifePreview || s_pCvarKnifePreview->value == s_flLast )
 		return;
@@ -2068,12 +2380,23 @@ static bool s_bKnifeSkinPOk = false; // its file is there
 model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 {
 	model_t *mod = IEngineStudio.GetModelByIndex( pplayer->weaponmodel );
-	const int n = s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
-	if( !mod || n <= 0 )
+	if( !mod )
 		return mod;
 
 	cl_entity_t *local = gEngfuncs.GetLocalPlayer();
 	if( !local || pplayer->number != local->index )
+		return mod;
+
+	// [gunskin] models/p_ak47.mdl -> models/skin/p_<name of the skin>.mdl
+	const int gun = StudioGunIndex( mod->name, 'p' );
+	if( gun >= 0 )
+	{
+		model_t *skin = StudioGunSkin( gun, true );
+		return skin ? skin : mod;
+	}
+
+	const int n = s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
+	if( n <= 0 )
 		return mod;
 
 	const size_t len = strlen( mod->name );
@@ -2102,6 +2425,11 @@ model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 // character (model *_w). The male model is kept if v_knife_w.mdl is missing.
 static model_t *StudioFemaleViewModel( model_t *mod )
 {
+	// [gunskin] the skin of a gun
+	const int gun = StudioGunIndex( mod->name, 'v' );
+	if( gun >= 0 )
+		return StudioGunView( gun, mod );
+
 	// a knife skin chosen in the menu "Inventory" goes before both of them
 	const size_t nameLen = strlen( mod->name );
 	if( nameLen >= 11 && !stricmp( mod->name + nameLen - 11, "v_knife.mdl" ))

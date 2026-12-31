@@ -38,6 +38,7 @@ do sang khong duoc dua vao mau tung dinh ma phai lay tu anh (TracerTexture).
 extern render_api_t gRenderAPI;
 extern vec3_t v_origin, v_angles;
 extern engine_studio_api_t IEngineStudio;
+studiohdr_t *StudioViewModelHeader( void ); // StudioModelRenderer.cpp
 int DLLEXPORT CL_IsThirdPerson( void );
 
 // gun_smoke.cpp: khoi dau nong
@@ -151,7 +152,7 @@ static bool ValidMuzzle( const Vector &p, const Vector &eye, const Vector &forwa
 
 static int ViewMuzzleAttachment( cl_entity_t *view, const Vector &eye, const Vector &forward )
 {
-	studiohdr_t *hdr = (studiohdr_t *)IEngineStudio.Mod_Extradata( view->model );
+	studiohdr_t *hdr = StudioViewModelHeader(); // [gunskin] model that is really drawn (gun skin)
 	if( !hdr )
 		return 0;
 
