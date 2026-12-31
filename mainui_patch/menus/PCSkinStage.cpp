@@ -757,7 +757,7 @@ bool CSkinStage::ToScreen( const float p[3], float &sx, float &sy ) const
 void CSkinStage::Turn( int dx, int dy )
 {
 	if( view.hand || ( !dx && !dy )) return;
-	view.yaw -= dx * 200.0f / m_w;
+	view.yaw += dx * 200.0f / m_w; // the side that is seen goes with the finger
 	view.pitch += dy * 160.0f / m_h;
 	while( view.yaw > 180 ) view.yaw -= 360;
 	while( view.yaw < -180 ) view.yaw += 360;

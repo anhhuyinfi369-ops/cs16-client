@@ -31,7 +31,10 @@ models/knife/knife.txt
 Guns: any .mdl from outside in models/skin/, written in models/skin/skin.txt
   v_ak47_beast.mdl AK-47 Beast        the gun is found in the name of the file
   m4a1 dragon.mdl M4A1 Dragon         gun first, when the name of the file does not tell it
+  v_ak47_1 AK-47 Beast                without .mdl, like in knife.txt
   // comment
+They take the place of the usual v_<gun>.mdl and are shown in the list under their gun, each one
+with its own skins. p_ak47_1.mdl and w_ak47_1.mdl next to v_ak47_1.mdl are used as well.
 Pictures (optional): models/skin/icon/<name of the file>.bmp, .tga or .png. Without one a picture
 is made from the .mdl once and kept in models/skin/pic/.
 Skins made in the game (button "New skin") are in models/skin/design/, see PCSkin.h.
@@ -111,7 +114,8 @@ static const struct { const char *key, *name, *alt; } s_guns[] =
 };
 #define GUN_COUNT (int)( sizeof( s_guns ) / sizeof( s_guns[0] ))
 #define KNIFE( number ) ( GUN_COUNT + ( number )) // the knives go on after the guns, 0 = the usual one
-#define ALL_COUNT KNIFE( INV_MAX + 1 )
+#define MODEL( n ) ( KNIFE( INV_MAX + 1 ) + ( n ))     // then the models from outside, n = line in m_model
+#define ALL_COUNT MODEL( SKIN_MAX )
 
 // some engines give NULL for a cvar that is not there
 static bool HasCvar( const char *name )
@@ -132,7 +136,9 @@ public:
 		memset( m_skin, 0, sizeof( m_skin ));
 		memset( m_gunPick, 0, sizeof( m_gunPick ));
 		m_fScaleRefH = 370; // a large window, there are pictures to look at
-		m_iSkins = m_iGunRow = 0;
+		m_iSkins = m_iModels = m_iGunRow = 0;
+		memset( m_model, 0, sizeof( m_model ));
+		for( int i = 0; i < GUN_COUNT; i++ ) m_gunModel[i] = i;
 		m_szMissing[0] = m_szPics[0] = m_szLook[0] = m_szOuter[0] = 0;
 		m_iOuter = 0;
 		m_cardScroll = m_cardFrom = 0;
@@ -173,17 +179,21 @@ private:
 	// guns
 	struct skin_t
 	{
-		int gun;               // or KNIFE( number )
-		char file[SKIN_FILE];  // without .mdl, "@<name>" = made in the game
+		int gun;               // gun, KNIFE( number ) or MODEL( n ); of a model: its gun
+		char file[SKIN_FILE];  // "@<name>" = made in the game; of a model: without .mdl
 		char name[48];
 		char icon[80];         // picture, empty = none
 	};
 	void ReadSkins( void );
 	void AddDesigns( void );
 	int FindGun( const char *file ) const;
-	static const char *Key( int gun ) { return gun < GUN_COUNT ? s_guns[gun].key : SKIN_KNIFE; }
+	bool IsModel( int gun ) const { return gun >= MODEL( 0 ) && gun < MODEL( m_iModels ); }
+	const char *Key( int gun ) const { return gun < GUN_COUNT ? s_guns[gun].key : ( IsModel( gun ) ? s_guns[m_model[gun - MODEL( 0 )].gun].key : SKIN_KNIFE ); }
+	int FindModel( int gun, const char *file ) const; // -1 = not in the list
+	void ChosenGuns( void );
+	void GunRows( void );
 	const char *Name( int gun );
-	static std::string Base( int gun ); // the model without a skin
+	std::string Base( int gun ) const; // the model without a skin
 	int Current( void );                // chosen gun or knife of this page
 	void ChosenKnife( void );
 	void PageGuns( void );
@@ -195,6 +205,10 @@ private:
 
 	skin_t m_skin[SKIN_MAX];
 	int m_iSkins;
+	skin_t m_model[SKIN_MAX];             // of skin.txt
+	int m_iModels;
+	int m_gunModel[GUN_COUNT];            // the model each gun has: the gun itself or MODEL( n )
+	std::vector<std::pair<int, int> > m_rows; // the list: gun, its model or -1 = the line of the gun
 	int m_iGunRow;
 	char m_gunPick[ALL_COUNT][SKIN_FILE]; // chosen here, goes to the cvars with OK
 	char m_szMissing[SKIN_FILE + 8];      // first file of the list that is not there
@@ -532,14 +546,7 @@ void CMenuPCGloves::ReadSkins( void )
 	m_szOuter[0] = 0;
 	m_iOuter = 0;
 
-	for( int i = GUN_COUNT; i < ALL_COUNT; i++ ) Q_strncpy( m_gunPick[i], "0", sizeof( m_gunPick[i] ));
-	for( int i = 0; i < GUN_COUNT; i++ )
-	{
-		char cvar[32];
-		snprintf( cvar, sizeof( cvar ), "cl_skin_%s", s_guns[i].key );
-		const char *now = EngFuncs::GetCvarString( cvar );
-		Q_strncpy( m_gunPick[i], now && now[0] ? now : "0", sizeof( m_gunPick[i] ));
-	}
+	m_iModels = 0;
 
 	// one look at the folder, see FindFiles
 	int numFiles = 0;
@@ -567,6 +574,7 @@ void CMenuPCGloves::ReadSkins( void )
 	if( !file )
 	{
 		AddDesigns();
+		ChosenGuns();
 		return;
 	}
 
@@ -629,11 +637,11 @@ void CMenuPCGloves::ReadSkins( void )
 		}
 
 		bool twice = false;
-		for( int i = 0; i < m_iSkins; i++ )
-			if( m_skin[i].gun == gun && !stricmp( m_skin[i].file, mdl[found] )) twice = true;
-		if( twice || m_iSkins >= SKIN_MAX ) continue;
+		for( int i = 0; i < m_iModels; i++ )
+			if( m_model[i].gun == gun && !stricmp( m_model[i].file, mdl[found] )) twice = true;
+		if( twice || m_iModels >= SKIN_MAX ) continue;
 
-		skin_t &k = m_skin[m_iSkins++];
+		skin_t &k = m_model[m_iModels++];
 		k.gun = gun;
 		k.icon[0] = 0;
 		Q_strncpy( k.file, mdl[found], sizeof( k.file ));
@@ -645,6 +653,54 @@ void CMenuPCGloves::ReadSkins( void )
 	}
 	EngFuncs::COM_FreeFile( file );
 	AddDesigns();
+	ChosenGuns();
+}
+
+int CMenuPCGloves::FindModel( int gun, const char *file ) const
+{
+	for( int i = 0; i < m_iModels; i++ )
+		if( m_model[i].gun == gun && !stricmp( m_model[i].file, file )) return MODEL( i );
+	return -1;
+}
+
+// what the cvars say: the model of each gun and the skin on it
+void CMenuPCGloves::ChosenGuns( void )
+{
+	for( int i = 0; i < ALL_COUNT; i++ ) Q_strncpy( m_gunPick[i], "0", sizeof( m_gunPick[i] ));
+	for( int i = 0; i < GUN_COUNT; i++ )
+	{
+		char cvar[32];
+		snprintf( cvar, sizeof( cvar ), "cl_skin_%s", s_guns[i].key );
+		const char *now = EngFuncs::GetCvarString( cvar );
+		m_gunModel[i] = i;
+		if( !now || !now[0] ) continue;
+		const int model = now[0] == '@' ? -1 : FindModel( i, now );
+		if( model >= 0 )
+		{
+			m_gunModel[i] = model;
+			continue;
+		}
+		for( int n = 0; now[0] == '@' && n < m_iSkins; n++ )
+			if( !stricmp( m_skin[n].file, now )) m_gunModel[i] = m_skin[n].gun;
+		Q_strncpy( m_gunPick[m_gunModel[i]], now, sizeof( m_gunPick[0] )); // also one that is not in the list: OK leaves it alone
+	}
+}
+
+// The guns, and under the open one its models when there are some.
+void CMenuPCGloves::GunRows( void )
+{
+	m_rows.clear();
+	for( int g = 0; g < GUN_COUNT; g++ )
+	{
+		m_rows.push_back( std::make_pair( g, -1 ));
+		if( g != m_iGunRow ) continue;
+		for( int i = 0; i < m_iModels; i++ )
+		{
+			if( m_model[i].gun != g ) continue;
+			if( m_rows.back().second < 0 ) m_rows.push_back( std::make_pair( g, g ));
+			m_rows.push_back( std::make_pair( g, MODEL( i )));
+		}
+	}
 }
 
 // "v_knife_5" -> 5
@@ -664,9 +720,10 @@ void CMenuPCGloves::ChosenKnife( void )
 	Q_strncpy( m_gunPick[KNIFE( m_iPick[INV_KNIFE] )], now, sizeof( m_gunPick[0] ));
 }
 
-std::string CMenuPCGloves::Base( int gun )
+std::string CMenuPCGloves::Base( int gun ) const
 {
 	char name[32] = "0";
+	if( IsModel( gun )) return m_model[gun - MODEL( 0 )].file;
 	if( gun > KNIFE( 0 )) snprintf( name, sizeof( name ), "v_knife_%d", gun - KNIFE( 0 ));
 	return name;
 }
@@ -674,6 +731,7 @@ std::string CMenuPCGloves::Base( int gun )
 const char *CMenuPCGloves::Name( int gun )
 {
 	if( gun < GUN_COUNT ) return s_guns[gun].name;
+	if( IsModel( gun )) return m_model[gun - MODEL( 0 )].name;
 	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
 		if( KNIFE( m_list[INV_KNIFE][i].number ) == gun ) return m_list[INV_KNIFE][i].name;
 	return m_usual[INV_KNIFE].name;
@@ -681,7 +739,7 @@ const char *CMenuPCGloves::Name( int gun )
 
 int CMenuPCGloves::Current( void )
 {
-	if( m_iTab == INV_GUN ) return m_iGunRow;
+	if( m_iTab == INV_GUN ) return m_gunModel[m_iGunRow];
 	for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
 		if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) return KNIFE( m_iPick[INV_KNIFE] );
 	return KNIFE( 0 );
@@ -696,7 +754,8 @@ void CMenuPCGloves::AddDesigns( void )
 		{
 			if( stricmp( list[i].gun, Key( g ))) continue;
 			skin_t &k = m_skin[m_iSkins++];
-			k.gun = g < GUN_COUNT ? g : KNIFE( KnifeNumber( list[i].model ));
+			const int model = g < GUN_COUNT ? FindModel( g, list[i].model ) : -1;
+			k.gun = g == GUN_COUNT ? KNIFE( KnifeNumber( list[i].model )) : ( model >= 0 ? model : g );
 			snprintf( k.file, sizeof( k.file ), "@%s", list[i].id );
 			CopyName( k.name, list[i].name, sizeof( k.name ));
 			Skin_PicName( list[i].gun, list[i].model, list[i].id, false, k.icon, sizeof( k.icon ));
@@ -719,14 +778,14 @@ void CMenuPCGloves::GunPicture( int gun, const skin_t *k, bool card, int x, int 
 {
 	char path[128];
 	const std::string base = Base( gun );
-	const char *model = k ? k->file : base.c_str();
+	const char *model = k ? k->file : base.c_str(), *icon = k ? k->icon : ( IsModel( gun ) ? m_model[gun - MODEL( 0 )].icon : "" );
 	bool usual = false;
 	if( k && k->file[0] == '@' ) Skin_PicName( Key( gun ), "0", k->file + 1, card, path, sizeof( path ));
-	else if( k && k->icon[0] ) Q_strncpy( path, k->icon, sizeof( path ));
+	else if( icon[0] ) Q_strncpy( path, icon, sizeof( path ));
 	else
 	{
 		const std::string id = strcmp( model, "0" ) ? model : std::string( "0" ) + Key( gun );
-		const int knife = gun - KNIFE( 0 );
+		const int knife = IsModel( gun ) ? -1 : gun - KNIFE( 0 );
 		bool none = false;
 		for( size_t i = 0; i < m_noPics.size(); i++ )
 			if( m_noPics[i] == id )
@@ -864,9 +923,16 @@ static void GunDesigned( const char *id ) { if( s_pPCGloves ) s_pPCGloves->Desig
 void CMenuPCGloves::Designed( const char *id )
 {
 	static char keep[ALL_COUNT][SKIN_FILE];
+	int models[GUN_COUNT];
 	memcpy( keep, m_gunPick, sizeof( keep ));
+	memcpy( models, m_gunModel, sizeof( models ));
+	const int count = m_iModels;
 	ReadSkins();
-	memcpy( m_gunPick, keep, sizeof( keep ));
+	if( m_iModels == count ) // else skin.txt has been changed: what is saved counts
+	{
+		memcpy( m_gunPick, keep, sizeof( keep ));
+		memcpy( m_gunModel, models, sizeof( models ));
+	}
 	m_szLook[0] = 0;
 	if( id ) snprintf( m_gunPick[Current()], sizeof( m_gunPick[0] ), "@%s", id );
 }
@@ -878,7 +944,7 @@ void CMenuPCGloves::OnMessage( int id, int button )
 	char cvar[32];
 	snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( Current( )));
 	if( HasCvar( cvar ) && !strcmp( EngFuncs::GetCvarString( cvar ), pick ))
-		EngFuncs::CvarSetString( cvar, "0" ); // its files are gone, also when Cancel is pressed after this
+		EngFuncs::CvarSetString( cvar, m_iTab == INV_GUN ? Base( Current( )).c_str() : "0" ); // its files are gone, also when Cancel is pressed after this
 	Skin_Delete( pick + 1 );
 	Q_strncpy( pick, "0", sizeof( m_gunPick[0] ));
 	Designed( NULL );
@@ -890,14 +956,31 @@ void CMenuPCGloves::PageGuns( void )
 	const int x = X( INV_BOX_X ), y = Y( INV_TOP ), w = X( INV_BOX_X + INV_BOX_W ) - x, h = U( INV_H );
 
 	const bool knives = m_iTab == INV_KNIFE;
-	m_iRow = knives ? 0 : m_iGunRow; // DrawListRow marks it
-	for( int i = 0; knives && i < m_iCount[INV_KNIFE]; i++ )
-		if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) m_iRow = i + 1;
-	const int row = DarkList( INV_ID_LIST + m_iTab, INV_LIST_X, INV_LIST_W, knives ? m_iCount[INV_KNIFE] + 1 : GUN_COUNT, INV_ROW_H, knives ? m_scroll[INV_KNIFE] : m_gunScroll );
+	m_iRow = 0; // DrawListRow marks it
+	if( knives )
+	{
+		for( int i = 0; i < m_iCount[INV_KNIFE]; i++ )
+			if( m_list[INV_KNIFE][i].number == m_iPick[INV_KNIFE] ) m_iRow = i + 1;
+	}
+	else
+	{
+		GunRows();
+		for( size_t i = 0; i < m_rows.size(); i++ )
+			if( m_rows[i].first == m_iGunRow && ( m_rows[i].second < 0 || m_rows[i].second == m_gunModel[m_iGunRow] )) m_iRow = (int)i;
+	}
+	const int row = DarkList( INV_ID_LIST + m_iTab, INV_LIST_X, INV_LIST_W, knives ? m_iCount[INV_KNIFE] + 1 : (int)m_rows.size(), INV_ROW_H, knives ? m_scroll[INV_KNIFE] : m_gunScroll );
 	if( row >= 0 && row != m_iRow )
 	{
 		if( knives ) m_iPick[INV_KNIFE] = Item( row ).number;
-		else m_iGunRow = row;
+		else if( m_rows[row].second >= 0 ) m_gunModel[m_iGunRow] = m_rows[row].second;
+		else if( m_rows[row].first != m_iGunRow )
+		{
+			// the models of the last one go away: the line that was touched stays where it is
+			const int lines = (int)m_rows.size() - GUN_COUNT;
+			if( m_rows[row].first > m_iGunRow ) m_gunScroll.scroll = Q_max( 0.0f, m_gunScroll.scroll - lines * U( INV_ROW_H ));
+			m_iGunRow = m_rows[row].first;
+			GunRows();
+		}
 		m_bToCard = true;
 		m_b3D = false;
 	}
@@ -945,12 +1028,18 @@ void CMenuPCGloves::PageGuns( void )
 		snprintf( txt, sizeof( txt ), "%s %s", L( "In the list but not found:" ), m_szMissing );
 		PC_Text( Font(), x + U( 12 ), y + U( 8 ), w - U( 150 ), U( 22 ), txt, s.textDim, QM_LEFT );
 	}
+	else if( !knives && (int)m_rows.size() == GUN_COUNT ) // no models for this gun
+	{
+		char txt[160];
+		snprintf( txt, sizeof( txt ), "%s v_%s_1.mdl", L( "Another model: put it into models/skin and write it in skin.txt:" ), Key( gun ));
+		PC_Text( Font(), x + U( 12 ), y + U( 8 ), w - U( 136 ), U( 22 ), txt, s.textDim, QM_LEFT );
+	}
 
 	// ---- strip ----
 	char txt[128];
 	UI_FillRect( x, ty, w, th, PackRGBA( 38, 42, 46, 255 ));
 	const bool own = skin && skin->file[0] == '@';
-	snprintf( txt, sizeof( txt ), own ? "%s: %s (%s)" : "%s: %s", Name( gun ), skin ? skin->name : L( knives ? "Usual look" : "Usual gun" ), L( "own work" ));
+	snprintf( txt, sizeof( txt ), own ? "%s: %s (%s)" : "%s: %s", Name( gun ), skin ? skin->name : L( gun < GUN_COUNT ? "Usual gun" : "Usual look" ), L( "own work" ));
 	PC_Text( m_fName.GetPx( s.titleFont, U( 16 )), x + U( 14 ), ty, w - U( 90 ), th, txt, s.textBright, QM_LEFT );
 	snprintf( txt, sizeof( txt ), "%d / %d", sel + 1, count + 1 );
 	PC_Text( Font(), x + w - U( 80 ), ty, U( 68 ), th, txt, s.textDim, QM_RIGHT );
@@ -964,7 +1053,7 @@ void CMenuPCGloves::PageGuns( void )
 		// starts from the gun that is chosen, a design from the model it was made on
 		char model[SKIN_FILE];
 		skinInfo_t info;
-		Q_strncpy( model, skin && !own ? skin->file : Base( gun ).c_str(), sizeof( model ));
+		Q_strncpy( model, Base( gun ).c_str(), sizeof( model ));
 		if( own && Skin_Info( id, info )) Q_strncpy( model, info.model, sizeof( model ));
 		m_b3D = false;
 		Skin_Design( Key( gun ), Name( gun ), model, NULL, GunDesigned );
@@ -1022,7 +1111,19 @@ void CMenuPCGloves::DrawListRow( int listId, int row, int x, int y, int w, int h
 	}
 	selected = row == m_iRow;
 	if( selected ) ListFill( x, y, w, h, s.selBg );
-	PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, m_iTab == INV_GUN ? s_guns[row].name : Item( row ).name, selected ? s.textBright : s.text, QM_LEFT );
+	if( m_iTab == INV_GUN )
+	{
+		if( row >= (int)m_rows.size( )) return;
+		const int gun = m_rows[row].first, model = m_rows[row].second;
+		if( model >= 0 )
+		{
+			if( !selected ) ListFill( x, y, w - U( 16 ), h, PackRGBA( 44, 50, 40, 255 ));
+			PC_Text( Font(), x + U( 26 ), y, w - U( 43 ), h, model < GUN_COUNT ? L( "Usual gun" ) : Name( model ), selected ? s.textBright : s.textDim, QM_LEFT );
+		}
+		else PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, s_guns[gun].name, gun == m_iGunRow ? s.textBright : s.text, QM_LEFT );
+		return;
+	}
+	PC_Text( Font(), x + U( 12 ), y, w - U( 13 ), h, Item( row ).name, selected ? s.textBright : s.text, QM_LEFT );
 }
 
 // List() on a dark column, with a thin bar in place of its wide one
@@ -1156,8 +1257,10 @@ void CMenuPCGloves::DrawContents( void )
 		for( int i = 0; i <= GUN_COUNT; i++ )
 		{
 			char cvar[32];
-			const char *pick = m_gunPick[i < GUN_COUNT ? i : KNIFE( Q_max( 0, Q_min( INV_MAX, m_iPick[INV_KNIFE] )))];
-			snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( i ));
+			const int on = i < GUN_COUNT ? m_gunModel[i] : KNIFE( Q_max( 0, Q_min( INV_MAX, m_iPick[INV_KNIFE] )));
+			const std::string base = i < GUN_COUNT ? Base( on ) : std::string( "0" );
+			const char *pick = strcmp( m_gunPick[on], "0" ) ? m_gunPick[on] : base.c_str();
+			snprintf( cvar, sizeof( cvar ), "cl_skin_%s", Key( i )); // KNIFE( 0 ) comes after the guns
 			if( HasCvar( cvar ) && strcmp( EngFuncs::GetCvarString( cvar ), pick ))
 				EngFuncs::CvarSetString( cvar, pick );
 		}
