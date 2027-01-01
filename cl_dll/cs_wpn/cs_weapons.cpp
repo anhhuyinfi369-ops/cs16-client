@@ -41,6 +41,7 @@
 
 #include "hud_iface.h"
 #include "com_weapons.h"
+#include "sniper_hold.h" // [sniperhold]
 #include "demo.h"
 
 #include "cl_entity.h"
@@ -572,6 +573,9 @@ void CBasePlayerWeapon::ItemPostFrame( void )
 
 	if (m_flNextPrimaryAttack <= UTIL_WeaponTimeBase() )
 	{
+		if (SniperHold_On()) // [sniperhold] the scope stays closed after the shot
+			m_pPlayer->m_bResumeZoom = false;
+
 		if (m_pPlayer->m_bResumeZoom)
 		{
 			m_pPlayer->pev->fov = m_pPlayer->m_iFOV = m_pPlayer->m_iLastZoom;
