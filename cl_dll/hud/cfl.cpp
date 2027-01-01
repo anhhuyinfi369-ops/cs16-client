@@ -8,6 +8,7 @@ Console:
   hud_cfl 1/0          enable / disable the new HUD (stock HUD comes back when 0)
   hud_cfl_toggle       switch hud_cfl on/off
   hud_cfl_scale 1      size multiplier for both parts
+  hud_zscore_x, _y, _scale, _alpha   place, size and opacity of the board, as for zscore_hud.cpp
   hud_cfl_hp_x 0.09    left edge of the AC/HP panel, fraction of screen width
   hud_cfl_hp_y 0.005   gap under the AC/HP panel, fraction of screen height
 
@@ -198,11 +199,26 @@ bool CHudCFL::IsActive( void )
 	return m_bLoaded;
 }
 
+static float s_flAlpha = 1.0f; // of the part that is drawn now
+
+static void CFL_Color( int r, int g, int b, int a )
+{
+	// Color4ub ignores the alpha in Xash, Color4f does not (kRenderTransAlpha)
+	gEngfuncs.pTriAPI->Color4f( r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f * s_flAlpha );
+}
+
+// the board of the other modes and this one share the cvars of zscore_hud.cpp
+static float CFL_Cvar( const char *name, float def )
+{
+	const cvar_t *c = gEngfuncs.pfnGetCvarPointer( name );
+	return c ? c->value : def;
+}
+
 // draws a whole texture into a rectangle, coordinates in real screen pixels
 void CHudCFL::DrawTex( int tex, float x, float y, float w, float h, int r, int g, int b, int a )
 {
 	gRenderAPI.GL_Bind( 0, tex );
-	gEngfuncs.pTriAPI->Color4ub( r, g, b, a );
+	CFL_Color( r, g, b, a );
 	gEngfuncs.pTriAPI->Begin( TRI_QUADS );
 		gEngfuncs.pTriAPI->TexCoord2f( 0, 0 ); gEngfuncs.pTriAPI->Vertex3f( x, y, 0 );
 		gEngfuncs.pTriAPI->TexCoord2f( 0, 1 ); gEngfuncs.pTriAPI->Vertex3f( x, y + h, 0 );
@@ -250,7 +266,7 @@ void CHudCFL::DrawNum( const char *str, float x, float y, float h, int align, in
 	const float t0 = NUM_ROW_Y0 / NUM_TEX_H, t1 = NUM_ROW_Y1 / NUM_TEX_H;
 
 	gRenderAPI.GL_Bind( 0, m_hNum );
-	gEngfuncs.pTriAPI->Color4ub( r, g, b, a );
+	CFL_Color( r, g, b, a );
 	gEngfuncs.pTriAPI->Begin( TRI_QUADS );
 	for( ; *str; str++ )
 	{
@@ -274,9 +290,10 @@ void CHudCFL::DrawNum( const char *str, float x, float y, float h, int align, in
 void CHudCFL::DrawScoreboard( void )
 {
 	const float scale = hud_cfl_scale->value > 0.1f ? hud_cfl_scale->value : 1.0f;
-	const float k = TrueWidth * SB_SCREEN_W * scale / SB_BAR_W;
-	const float ox = TrueWidth * 0.5f - SB_CENTER_X * k;
-	const float oy = 0;
+	const float k = TrueWidth * SB_SCREEN_W * scale * max( 0.3f, min( CFL_Cvar( "hud_zscore_scale", 1.0f ), 3.0f )) / SB_BAR_W;
+	const float half = min( SB_BAR_W * 0.5f * k, TrueWidth * 0.5f );
+	const float ox = max( half, min( TrueWidth * CFL_Cvar( "hud_zscore_x", 0.5f ), TrueWidth - half )) - SB_CENTER_X * k;
+	const float oy = max( 0.0f, min( TrueHeight * CFL_Cvar( "hud_zscore_y", 0.0f ), TrueHeight - ( SB_TAB_Y + SB_TAB_H ) * k ));
 	char buf[32];
 
 	// count players of each team, alive first
@@ -397,13 +414,15 @@ int CHudCFL::Draw( float flTime )
 	if( gHUD.m_iHideHUDDisplay & HIDEHUD_ALL )
 		return 1;
 
-	gEngfuncs.pTriAPI->RenderMode( kRenderTransTexture );
+	gEngfuncs.pTriAPI->RenderMode( kRenderTransAlpha );
 	gEngfuncs.pTriAPI->CullFace( TRI_NONE );
 	gEngfuncs.pTriAPI->Brightness( 1 );
 	gRenderAPI.GL_SelectTexture( 0 );
 
-	if( !ZScoreHud_Active( )) // [zscore] has its own board
+	s_flAlpha = max( 0.0f, min( CFL_Cvar( "hud_zscore_alpha", 1.0f ), 1.0f ));
+	if( !ZScoreHud_Active( ) && s_flAlpha > 0.0f ) // [zscore] has its own board
 		DrawScoreboard();
+	s_flAlpha = 1.0f;
 
 	if( !( gHUD.m_iHideHUDDisplay & HIDEHUD_HEALTH ) && !ZVital_Active( ))
 		DrawHealthPanel();
