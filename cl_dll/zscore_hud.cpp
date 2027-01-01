@@ -28,7 +28,8 @@ Console:
   hud_zscore_alpha 1   1 = solid, 0 = not visible
   hud_zscore_back 1    dark shade behind it, 0 = none
   hud_zvital 1         health, armor and ammo in this look, 0 = the old ones
-  hud_zvital_scale 1   their size
+  hud_zvital_scale 1   size of both
+  hud_zvital_hp_scale 1, hud_zvital_ammo_scale 1   size of each, on top of hud_zvital_scale
   hud_zvital_hp_x 0.01, _hp_y 0.985      lower left corner of health + armor
   hud_zvital_ammo_x 0.99, _ammo_y 0.985  lower right corner of the ammo
   hud_zmoney 1          money under the minimap in the same look, 0 = the old one
@@ -71,7 +72,7 @@ enum { MODE_ZOMBIE, MODE_TEAM, MODE_SOLO, MODE_ROUNDS };
 static cvar_t *s_pMoney, *s_pMoneyX, *s_pMoneyY, *s_pMoneyScale, *s_pMoneyAlpha;
 static int     s_iMoneyTex, s_iMoneyIcon;
 static float   s_flMoneyAspect = 1.0f;
-static cvar_t *s_pVital, *s_pVitalScale, *s_pHpX, *s_pHpY, *s_pHpAlpha, *s_pAmmoX, *s_pAmmoY, *s_pAmmoAlpha;
+static cvar_t *s_pVital, *s_pVitalScale, *s_pHpX, *s_pHpY, *s_pHpAlpha, *s_pHpScale, *s_pAmmoX, *s_pAmmoY, *s_pAmmoAlpha, *s_pAmmoScale;
 // of the server, NULL when it runs on another device
 static cvar_t *s_pFFA, *s_pInfinite, *s_pTeamFrags, *s_pFragLimit, *s_pTimeLimit, *s_pTimeLeft, *s_pKnives, *s_pRandomGuns;
 static float   s_flMatch;               // start of the deathmatch, for the clock that counts up
@@ -152,9 +153,11 @@ void ZScoreHud_Init( void )
 	s_pHpX        = CVAR_CREATE( "hud_zvital_hp_x", "0.01", FCVAR_ARCHIVE );
 	s_pHpY        = CVAR_CREATE( "hud_zvital_hp_y", "0.985", FCVAR_ARCHIVE );
 	s_pHpAlpha    = CVAR_CREATE( "hud_zvital_hp_alpha", "1", FCVAR_ARCHIVE );
+	s_pHpScale    = CVAR_CREATE( "hud_zvital_hp_scale", "1", FCVAR_ARCHIVE );
 	s_pAmmoX      = CVAR_CREATE( "hud_zvital_ammo_x", "0.99", FCVAR_ARCHIVE );
 	s_pAmmoY      = CVAR_CREATE( "hud_zvital_ammo_y", "0.985", FCVAR_ARCHIVE );
 	s_pAmmoAlpha  = CVAR_CREATE( "hud_zvital_ammo_alpha", "1", FCVAR_ARCHIVE );
+	s_pAmmoScale  = CVAR_CREATE( "hud_zvital_ammo_scale", "1", FCVAR_ARCHIVE );
 	s_pMoney      = CVAR_CREATE( "hud_zmoney", "1", FCVAR_ARCHIVE );
 	s_pMoneyX     = CVAR_CREATE( "hud_zmoney_x", "0.01", FCVAR_ARCHIVE );
 	s_pMoneyY     = CVAR_CREATE( "hud_zmoney_y", "-1", FCVAR_ARCHIVE );
@@ -772,10 +775,10 @@ static float ZVital_Pop( zvnum_t *n, int value )
 }
 
 // width of the whole drawing; the corner is a fraction of the screen
-static void ZVital_Place( const cvar_t *x, const cvar_t *y, const cvar_t *alpha, float width, bool right )
+static void ZVital_Place( const cvar_t *x, const cvar_t *y, const cvar_t *alpha, const cvar_t *scale, float width, bool right )
 {
 	s_flAlpha = max( 0.0f, min( alpha->value, 1.0f ));
-	s_flK = min( TrueWidth * 0.38f, TrueHeight * 0.83f ) / ZS_W * max( 0.3f, min( s_pVitalScale->value, 3.0f ));
+	s_flK = min( TrueWidth * 0.38f, TrueHeight * 0.83f ) / ZS_W * max( 0.3f, min( s_pVitalScale->value * scale->value, 3.0f ));
 	width *= s_flK;
 	s_flX = TrueWidth * x->value - ( right ? width : 0.0f );
 	s_flX = max( 0.0f, min( s_flX, TrueWidth - width ));
@@ -873,7 +876,7 @@ void ZVital_DrawHealth( void )
 
 	const int armor = max( 0, min( s_iArmor, 9999 ));
 	const float w0 = ZVital_PartWidth( hp ), w1 = ZVital_PartWidth( armor ), width = w0 + 64.0f + w1;
-	ZVital_Place( s_pHpX, s_pHpY, s_pHpAlpha, width, false );
+	ZVital_Place( s_pHpX, s_pHpY, s_pHpAlpha, s_pHpScale, width, false );
 	s_flHpTop = s_flY;
 	s_flHpRight = s_flX + width * s_flK;
 	s_flHpDown = s_flY + ZV_H * s_flK;
@@ -933,7 +936,7 @@ void ZVital_DrawAmmo( const char *weapon, int clip, int ammo )
 
 	const float numW = max( ZScore_NumWidth( text, 96.0f ), ZScore_NumWidth( "00", 96.0f )), restW = clip >= 0 ? max( ZScore_NumWidth( rest, 58.0f ), ZScore_NumWidth( "00", 58.0f )) : 0.0f;
 	const float textX = 116.0f, width = max( textX + numW + ( clip >= 0 ? 62.0f + restW : 0.0f ), textX + s_art[name].w * 1.12f ) + 6.0f;
-	ZVital_Place( s_pAmmoX, s_pAmmoY, s_pAmmoAlpha, width, true );
+	ZVital_Place( s_pAmmoX, s_pAmmoY, s_pAmmoAlpha, s_pAmmoScale, width, true );
 	if( s_flAlpha <= 0.0f )
 		return;
 
