@@ -587,6 +587,13 @@ int CHudAmmo::MsgFunc_HideWeapon( const char *pszName, int iSize, void *pbuf )
 //  counts are updated with AmmoX. Server assures that the Weapon ammo type 
 //  numbers match a real ammo type.
 //
+// [sniperhold] weapon in the hand as the server says, 0 = not known yet (sniper_hold.cpp)
+static int s_iServerWeapon;
+int HUD_ServerWeapon( void )
+{
+	return s_iServerWeapon;
+}
+
 int CHudAmmo::MsgFunc_CurWeapon(const char *pszName, int iSize, void *pbuf )
 {
 	int fOnTarget = FALSE;
@@ -636,6 +643,7 @@ int CHudAmmo::MsgFunc_CurWeapon(const char *pszName, int iSize, void *pbuf )
 		return 1;
 
 	m_pWeapon = pWeapon;
+	s_iServerWeapon = iId;
 
 	if( gHUD.m_iFOV >= 90 )
 	{ // normal crosshairs

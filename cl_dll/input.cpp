@@ -30,6 +30,7 @@
 float Giant_InputScale( void ); // view.cpp
 #include "gyro.h" // [gyro] con quay hoi chuyen
 #include "aim_assist.h" // [aimassist]
+#include "sniper_hold.h" // [sniperhold]
 
 extern int g_weaponselect;
 extern cl_enginefunc_t gEngfuncs;
@@ -832,6 +833,9 @@ void DLLEXPORT CL_CreateMove ( float frametime, struct usercmd_s *cmd, int activ
 	if ( GetClientVoice()->IsInSquelchMode() )
 		cmd->buttons &= ~IN_ATTACK;
 
+	// [sniperhold] hold +attack to aim, let go to fire (sniper_hold.cpp)
+	cmd->buttons = SniperHold_Buttons( cmd->buttons );
+
 	// Using joystick?
 	if ( in_joystick->value )
 	{
@@ -1112,6 +1116,7 @@ void InitInput (void)
 	IN_Init();
 	Gyro_Init(); // [gyro]
 	AimAssist_Init(); // [aimassist]
+	SniperHold_Init(); // [sniperhold]
 	// Initialize keyboard
 	KB_Init();
 	// Initialize view system
