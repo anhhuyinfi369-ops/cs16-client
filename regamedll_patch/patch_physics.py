@@ -109,6 +109,7 @@ extern cvar_t grab_dist;
 extern cvar_t grab_throw;
 extern cvar_t grab_hold;
 extern cvar_t phys_lifetime;
+extern cvar_t phys_max;
 extern cvar_t phys_bullet;
 extern cvar_t phys_hit;
 
@@ -293,6 +294,31 @@ static void Phys_Adopt(edict_t *ed, int type)
 		// (0 = gone right away, 1, 2, ... seconds; below 0 = keep mp_item_staytime)
 		if (pBox && !pBox->m_bIsBomb && PV(phys_lifetime) >= 0.0f)
 			pev->nextthink = gpGlobals->time + Q_max(PV(phys_lifetime), 0.05f);
+
+		// too many guns on the floor (long matches where they never disappear): the oldest ones go,
+		// otherwise the engine runs out of entities. g_phys is in the order the guns were dropped
+		if (PV(phys_max) > 0.0f)
+		{
+			int extra = -(int)PV(phys_max);
+			for (int pass = 0; pass < 2; pass++)
+			{
+				for (int i = 0; i < g_physCount; i++)
+				{
+					PhysObj_t &q = g_phys[i];
+					if (q.type != PHYS_WEAPON || q.state == PHYS_HELD || !Phys_Valid(q))
+						continue;
+
+					CWeaponBox *pOld = (CWeaponBox *)CBaseEntity::Instance(q.ed);
+					if (!pOld || pOld->m_bIsBomb)
+						continue;
+
+					if (pass == 0)
+						extra++;
+					else if (extra-- > 0)
+						q.ed->v.nextthink = gpGlobals->time + 0.05f;
+				}
+			}
+		}
 
 		if (PV(phys_spin) > 0.0f)
 		{
@@ -1367,6 +1393,7 @@ if s is not None:
               ('phys_push', 'mp_phys_push', '1', 'objects push each other'),
               ('phys_playerpush', 'mp_phys_playerpush', '0.35', 'players walking over objects nudge them (0 = no push)'),
               ('phys_lifetime', 'mp_phys_lifetime', '300', 'seconds a dropped weapon stays (0 = gone right away, -1 = mp_item_staytime)'),
+              ('phys_max', 'mp_phys_max', '64', 'most dropped weapons on the floor, the oldest disappear first (0 = no limit)'),
               ('phys_bullet', 'mp_phys_bullet', '1', 'bullets knock objects (multiplier, 0 = off)'),
               ('phys_hit', 'mp_phys_hit', '1', 'bullets + explosions knock objects (multiplier, menu slider)'),
               ('phys_blast', 'mp_phys_blast', '1', 'explosions throw objects (multiplier)'),
