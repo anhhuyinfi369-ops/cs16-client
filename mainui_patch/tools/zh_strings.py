@@ -1140,6 +1140,8 @@ ZH.update({
 "Nothing on it": "无",
 "Random pattern": "随机",
 "+ Add": "+ 添加",
+"Submachine guns": "冲锋枪",
+"Shotguns": "霰弹枪",
 "Edit": "编辑",
 "Delete this skin? It cannot be brought back.": "删除这个外观？删除后无法恢复。",
 "This model cannot be shown": "该模型不能显示（文件已坏）",
