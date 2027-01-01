@@ -2060,7 +2060,7 @@ static model_t *StudioKnifeSkin( void )
 // v_name.mdl is seen in the own hands; when p_name.mdl is there too, the own player holds it in
 // the third person, and w_name.mdl is seen on the ground when the own player has dropped the gun.
 // Nothing is sent to the server, other players see the usual gun.
-// Bots carry skins made in the game (see below), and a gun keeps its skin when it is dropped and
+// Bots carry the usual guns, models from outside and skins made in the game (see below), and a gun keeps its skin when it is dropped and
 // picked up: "the skin in every pair of hands". This is only seen on this device.
 //
 // Skins made in the game (menu "Inventory", button "New skin"): cl_skin_<gun> = @<name>, files in
@@ -2383,7 +2383,7 @@ static int StudioKnifeNumber( void )
 {
 	const char *want = StudioViewSkin( GUNSKIN_KNIFE );
 	gunSlot_t *s = StudioSlot( GUNSKIN_KNIFE, want );
-	if( s && s->found )
+	if( s && ( s->found || want[0] != '@' ))
 		return !strnicmp( s->model, "v_knife_", 8 ) ? atoi( s->model + 8 ) : 0;
 	if( g_iUser1 == OBS_IN_EYE ) return 0; // the knife of somebody else
 	return s_pCvarKnifeSkin ? (int)s_pCvarKnifeSkin->value : 0;
@@ -2398,7 +2398,9 @@ static model_t *StudioGunOuter( int gun, model_t *mod, int view, gunSlot_t *s, b
 
 // The model file of a skin, NULL = the usual one.
 // A file that is missing or damaged is tried once per choice and map, then the usual gun is kept.
-static model_t *StudioSlotModel( gunSlot_t *s, int view )
+// own false: at most one new file in a moment, so that a group of bots does not make the game stop;
+// the usual model is drawn until then.
+static model_t *StudioSlotModel( gunSlot_t *s, int view, bool own = true )
 {
 	if( !s || !strcmp( s->model, "0" ))
 		return NULL;
@@ -2423,6 +2425,11 @@ static model_t *StudioSlotModel( gunSlot_t *s, int view )
 	const bool first = state == GUNSKIN_UNKNOWN;
 	if( first )
 	{
+		static double s_flLast = 0;
+		const double now = gEngfuncs.GetAbsoluteTime();
+		if( !own && fabs( now - s_flLast ) < 0.1 )
+			return NULL;
+		s_flLast = now;
 		const bool badName = strlen( file ) >= GUNSKIN_FILE - 1 || strpbrk( file, "/\\:" ) || strstr( file, ".." );
 		byte *buf = badName ? NULL : (byte *)gEngfuncs.COM_LoadFile( path, 5, NULL );
 		if( !buf )
@@ -2528,7 +2535,7 @@ model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 	gunSlot_t *slot = gun >= 0 ? StudioSlot( gun, StudioPlayerSkin( pplayer->number, gun )) : NULL;
 	if( gun >= 0 && ( gun != GUNSKIN_KNIFE || !own ))
 	{
-		model_t *skin = StudioSlotModel( slot, GUNHELD );
+		model_t *skin = StudioSlotModel( slot, GUNHELD, own );
 		return StudioGunOuter( gun, skin ? skin : mod, GUNHELD, slot, own );
 	}
 	if( gun == GUNSKIN_KNIFE ) StudioGunOuter( gun, mod, GUNHELD, slot, own );
@@ -2563,7 +2570,7 @@ model_t *StudioPlayerWeaponModel( entity_state_t *pplayer )
 
 // ---- [gunskin] every gun keeps its skin ----
 // The server knows nothing about skins, so it is followed here which gun goes from whom to where:
-// - a bot gets one of the skins made in the game for each kind of gun it takes,
+// - a bot gets the usual gun or one of its skins for each kind of gun it takes,
 // - a gun that comes up on the ground belongs to us when ours is gone in this moment, otherwise
 //   to the nearest player who has just put his gun away or died,
 // - a gun that goes away from the ground belongs to the one who stands there: to us when we have
@@ -2604,9 +2611,11 @@ static int s_iGunBits = 0;
 static double s_flGunTime = 0;
 static signed char s_gunOfModel[4096];    // w_ and p_ model by number: gun + 1, -1 = not looked at
 
-// models/skin/design.txt, written by the menu
+// models/skin/design.txt, written by the menu, one in a line:
+// "ak47_1" = a skin made in the game, "ak47 v_ak47_beast" = a model from outside,
+// "knife v_knife_5" = a knife of knife.txt
 #define GUNDESIGNS 256
-static char s_gunDesigns[GUNDESIGNS][32];
+static char s_gunDesigns[GUNDESIGNS][GUNSKIN_FILE]; // as in cl_skin_<gun>
 static signed char s_gunDesignGun[GUNDESIGNS];
 static int s_iGunDesigns = -1, s_iGunDesignRev = 0;
 
@@ -2634,17 +2643,18 @@ static void StudioReadDesignList( void )
 		return;
 	for( const char *p = (const char *)buf, *end = p + len; p < end && s_iGunDesigns < GUNDESIGNS; p++ )
 	{
-		char line[64];
+		char line[96];
 		int n = 0;
 		for( ; p < end && *p && *p != '\n'; p++ )
 			if( n < (int)sizeof( line ) - 1 && *p != '\r' ) line[n++] = *p;
 		line[n] = 0;
-		const char *bar = strrchr( line, '_' );
-		if( !bar || n >= (int)sizeof( s_gunDesigns[0] )) continue;
+		const char *space = strchr( line, ' ' ), *bar = space ? space : strrchr( line, '_' );
+		if( !bar || strlen( space ? space + 1 : line ) >= GUNSKIN_FILE - 1 ) continue;
 		for( int i = 0; i < GUNSKIN_COUNT; i++ )
 		{
 			if( strlen( s_gunNames[i] ) != (size_t)( bar - line ) || strnicmp( line, s_gunNames[i], bar - line )) continue;
-			strcpy( s_gunDesigns[s_iGunDesigns], line );
+			if( space ) strcpy( s_gunDesigns[s_iGunDesigns], space + 1 );
+			else snprintf( s_gunDesigns[s_iGunDesigns], GUNSKIN_FILE, "@%s", line );
 			s_gunDesignGun[s_iGunDesigns++] = (signed char)i;
 			break;
 		}
@@ -2652,7 +2662,8 @@ static void StudioReadDesignList( void )
 	gEngfuncs.COM_FreeFile( buf );
 }
 
-// one of the skins made in the game for this gun that can be seen from outside, "0" = there is none
+// What a bot has for this gun: a skin made in the game, a model from outside or "0" = the usual
+// one, all with the same chance; first those that the fewest other bots have now.
 static void StudioRandomSkin( int gun, char *out )
 {
 	strcpy( out, "0" ); // out may be the place in s_gunHolders
@@ -2660,25 +2671,42 @@ static void StudioRandomSkin( int gun, char *out )
 		return;
 	if( s_iGunDesigns < 0 || ( s_pCvarSkinRev && (int)s_pCvarSkinRev->value != s_iGunDesignRev ))
 		StudioReadDesignList();
-	if( !s_iGunDesigns )
-		return;
-	// from a random place on: the one that the fewest others have now
-	const int start = gEngfuncs.pfnRandomLong( 0, s_iGunDesigns - 1 );
-	int fewest = GUNPLAYERS + 1, tries = 0;
-	for( int i = 0; i < s_iGunDesigns && tries < 32 && fewest > 0; i++ )
+
+	static unsigned char have[GUNDESIGNS + 1]; // the last one = the usual gun, 255 = not this one
+	for( int k = 0; k <= s_iGunDesigns; k++ )
 	{
-		const int k = ( start + i ) % s_iGunDesigns;
-		if( s_gunDesignGun[k] != gun ) continue;
-		tries++;
-		char want[GUNSKIN_FILE];
-		snprintf( want, sizeof( want ), "@%s", s_gunDesigns[k] );
-		const gunSlot_t *s = StudioSlot( gun, want );
-		if( !s || !s->found || ( !s->layer[GUNHELD].count && !s->layer[GUNWORLD].count )) continue;
-		int have = 0;
-		for( int p = 1; p < GUNPLAYERS; p++ ) have += !strcmp( s_gunHolders[p].skin[gun], want );
-		if( have >= fewest ) continue;
-		fewest = have;
+		const bool usual = k == s_iGunDesigns;
+		have[k] = 255;
+		if( !usual && s_gunDesignGun[k] != gun ) continue;
+		have[k] = 0;
+		for( int p = 1; p < GUNPLAYERS; p++ )
+			if( s_gunHolders[p].bot && s_gunHolders[p].skin[gun] != out )
+				have[k] += !strcmp( s_gunHolders[p].skin[gun], usual ? "0" : s_gunDesigns[k] );
+	}
+	for( int tries = 0; tries < 16; tries++ )
+	{
+		int fewest = 255, count = 0, take = s_iGunDesigns;
+		for( int k = 0; k <= s_iGunDesigns; k++ )
+		{
+			if( have[k] == 255 || have[k] > fewest ) continue;
+			if( have[k] < fewest ) { fewest = have[k]; count = 0; }
+			if( gEngfuncs.pfnRandomLong( 0, count++ ) == 0 ) take = k;
+		}
+		if( take == s_iGunDesigns )
+			return;
+		const char *want = s_gunDesigns[take];
+		if( want[0] == '@' )
+		{
+			// one that can be seen from outside
+			const gunSlot_t *s = StudioSlot( gun, want );
+			if( !s || !s->found || ( !s->layer[GUNHELD].count && !s->layer[GUNWORLD].count ))
+			{
+				have[take] = 255;
+				continue;
+			}
+		}
 		strcpy( out, want );
+		return;
 	}
 }
 
@@ -2986,7 +3014,7 @@ static model_t *StudioWorldWeaponModel( cl_entity_t *ent, model_t *mod )
 		return mod;
 	const gunDrop_t *d = ent->index > 0 && ent->index < GUNDROPS ? &s_gunDrops[ent->index] : NULL;
 	gunSlot_t *s = d && d->gun == gun + 1 && d->decided ? StudioSlot( gun, d->skin ) : NULL;
-	model_t *skin = gun != GUNSKIN_KNIFE ? StudioSlotModel( s, GUNWORLD ) : NULL;
+	model_t *skin = gun != GUNSKIN_KNIFE ? StudioSlotModel( s, GUNWORLD, false ) : NULL;
 	return StudioGunOuter( gun, skin ? skin : mod, GUNWORLD, s, false );
 }
 
