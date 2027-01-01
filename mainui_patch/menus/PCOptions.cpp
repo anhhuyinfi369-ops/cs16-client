@@ -690,14 +690,19 @@ void CMenuPCOptions::TabVideo( void )
 	SliderCvar( 83, 28, 260, 300, "Screen size", "viewsize", 30.0f, 120.0f, 10.0f, 0 );
 	DropCvar( 84, 28, 318, 120, "FPS limit", s_fpsL, s_fpsV, 10, "fps_max" );
 
-	CheckCvar( 85, 360, 76, "Detail textures", "r_detailtextures" );
-	CheckCvar( 86, 360, 100, "Use VBO", "gl_vbo" );
-	CheckCvar( 87, 360, 124, "Water ripples", "r_ripple" );
-	CheckCvar( 88, 360, 148, "Overbrights", "gl_overbright" );
-	CheckCvar( 89, 360, 172, "Texture filtering", "gl_texture_nearest", true );
-	CheckCvar( 90, 360, 196, "Auto scale HUD", "hud_scale" );
-	CheckCvar( 91, 360, 220, "Vertical sync", "gl_vsync" );
-	CheckCvar( 92, 360, 244, "Show FPS", "cl_showfps" );
+	// [cs16-quickmenu] cl_dll/mapdetail.cpp: it switches r_detailtextures itself, so this replaces that check box
+	static const char *grainL[] = { "Off", "Faint", "Medium", "Strong" }, *shapeL[] = { "Like the screen", "4:3", "16:9" }, *values[] = { "0", "1", "2", "3" };
+	DropCvar( 85, 170, 318, 158, "Sharper map textures", grainL, values, 4, "cl_map_detail" );
+	DropCvar( 97, 28, 376, 130, "Picture shape", shapeL, values, 3, "cl_aspect" );
+	CheckCvar( 98, 28, 410, "Stretch over the whole screen", "cl_aspect_stretch" );
+
+	CheckCvar( 86, 360, 76, "Use VBO", "gl_vbo" );
+	CheckCvar( 87, 360, 100, "Water ripples", "r_ripple" );
+	CheckCvar( 88, 360, 124, "Overbrights", "gl_overbright" );
+	CheckCvar( 89, 360, 148, "Texture filtering", "gl_texture_nearest", true );
+	CheckCvar( 90, 360, 172, "Auto scale HUD", "hud_scale" );
+	CheckCvar( 91, 360, 196, "Vertical sync", "gl_vsync" );
+	CheckCvar( 92, 360, 220, "Show FPS", "cl_showfps" );
 
 	// menu language (mainui strings are loaded when the game starts)
 	// ui_vietnamese: 0 = English, 1 = Tieng Viet, 2 = Simplified Chinese ([cs16-zh], "Chinese" is translated by L())

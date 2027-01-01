@@ -1369,6 +1369,16 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Hold to aim (sniper)", "Giữ ngắm, thả bắn" }, // [cs16-quickmenu]
 	{ "Old client library: hold to aim is missing", "File client còn cũ: chưa có giữ ngắm, thả bắn" }, // [cs16-quickmenu]
 	{ "Adjust the HUD", "Chỉnh HUD" }, // [cs16-quickmenu]
+	{ "Picture and textures", "Hình ảnh và texture" }, // [cs16-quickmenu]
+	{ "Sharper map textures", "Làm nét texture map" }, // [cs16-quickmenu]
+	{ "Picture shape", "Tỉ lệ hình" }, // [cs16-quickmenu]
+	{ "Like the screen", "Gốc" }, // [cs16-quickmenu]
+	{ "Faint", "Nhẹ" }, // [cs16-quickmenu]
+	{ "Strong", "Đậm" }, // [cs16-quickmenu]
+	{ "Stretch over the whole screen", "Kéo giãn đầy màn hình" }, // [cs16-quickmenu]
+	{ "Off: black bars at the sides", "Tắt kéo giãn: viền đen hai bên" }, // [cs16-quickmenu]
+	{ "Win banner", "Bảng YOU WIN" }, // [cs16-quickmenu]
+	{ "Old client library: this does nothing", "File client còn cũ: chưa có tác dụng" }, // [cs16-quickmenu]
 	{ "Score board", "Bảng điểm" }, // [cs16-quickmenu]
 	{ "Health and armor", "Máu và giáp" }, // [cs16-quickmenu]
 	{ "Ammo count", "Đạn" }, // [cs16-quickmenu]
@@ -2677,6 +2687,16 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Shoot to see the change", "射击后可看到变化" },
 	{ "Hold to aim (sniper)", "按住瞄准松开射击" },
 	{ "Adjust the HUD", "调整HUD" },
+	{ "Picture and textures", "画面和纹理" },
+	{ "Sharper map textures", "地图纹理细节" },
+	{ "Picture shape", "画面尺寸" },
+	{ "Like the screen", "原始" },
+	{ "Faint", "低" },
+	{ "Strong", "高" },
+	{ "Stretch over the whole screen", "拉宽填满全屏" },
+	{ "Off: black bars at the sides", "关：两边黑边" },
+	{ "Win banner", "YOU WIN 标题" },
+	{ "Old client library: this does nothing", "客户端无效" },
 	{ "Score board", "计分板" },
 	{ "Health and armor", "生命和护具" },
 	{ "Ammo count", "弹药" },

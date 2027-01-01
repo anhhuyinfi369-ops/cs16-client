@@ -4,7 +4,8 @@ PCQuickMenu.cpp -- [cs16-quickmenu] quick menu for the match (console: ui_quickm
 One window over the running game:
   left    1 change team, 2 bot menu, 3 command menu, 4 edit touch buttons, 5 crosshair, 6 iron sight,
           7 second page: bullet tracers (cl_tracer...) and smoke of the barrel (cl_muzzle_smoke...),
-          8 small window for the HUD: score board, health + armor, ammo (cl_dll/zscore_hud.cpp)
+          8 small window for the HUD: score board, health + armor, ammo (cl_dll/zscore_hud.cpp), YOU WIN (zskill_hud.cpp)
+          9 small window for the picture: sharper map textures, 4:3 / 16:9 (cl_dll/mapdetail.cpp)
   middle  sliders: sensitivity, map light, gamma, sound effects, music, time of dropped guns
   right   switches: aim assist, gyroscope, noclip, gun sway, ragdoll, dropped guns disappear,
           sniper rifles: hold the fire button to aim, let go to fire (cl_sniper_hold)
@@ -36,9 +37,10 @@ the Free Software Foundation, either version 3 of the License, or
 void UI_QuickMenu( void );
 
 #define QM_GUN_FOREVER 99999.0f // mp_phys_lifetime: the gun stays until the next round
-#define QM_NUM_KEYS 8
+#define QM_NUM_KEYS 9
 #define QM_KEY_SHOTS 6 // the key of the second page
 #define QM_KEY_HUD 7   // the key of the HUD window
+#define QM_KEY_PIC 8   // the key of the picture window
 #define QM_ID_DRAG -100 // PCW_ID_DRAG of PCWindow.cpp: CPCWindow::DrawAll moves the window
 #define QM_ID_CLOSE 34
 
@@ -63,25 +65,29 @@ static const struct { const char *label, *pic; } s_keys[QM_NUM_KEYS] =
 	{ "Adjust iron sight", "touch/ads/ads.png" },
 	{ "Tracers and smoke", "touch/gfx/tracer.png" },
 	{ "Adjust the HUD", "touch/gfx/hud_edit.png" },
+	{ "Picture and textures", "touch/gfx/picture.png" },
 };
 
 enum { QS_SENS = 40, QS_LIGHT, QS_GAMMA, QS_SOUND, QS_MUSIC, QS_GUNS, QS_TR_ALPHA, QS_TR_WIDTH, QS_TR_LENGTH, QS_SM_SIZE, QS_SM_ALPHA, QS_SM_TIME, QS_HUD_SIZE, QS_HUD_X, QS_HUD_Y, QS_HUD_ALPHA };
 enum { QA_NONE = -1, QA_MAIN = QM_NUM_KEYS, QA_QUIT, QA_BACK, QA_CLOSE }; // after the keys 0..5, see Run
 
 // the parts of the HUD that can be changed, and their usual places
-static const struct { const char *label, *scale, *x, *y, *alpha; float defX, defY; } s_hud[] =
+static const struct { const char *label, *scale, *x, *y, *alpha; float defX, defY, defSize; } s_hud[] =
 {
-	{ "Score board", "hud_zscore_scale", "hud_zscore_x", "hud_zscore_y", "hud_zscore_alpha", 0.5f, 0.0f },
-	{ "Health and armor", "hud_zvital_hp_scale", "hud_zvital_hp_x", "hud_zvital_hp_y", "hud_zvital_hp_alpha", 0.01f, 0.985f },
-	{ "Ammo count", "hud_zvital_ammo_scale", "hud_zvital_ammo_x", "hud_zvital_ammo_y", "hud_zvital_ammo_alpha", 0.99f, 0.985f },
+	{ "Score board", "hud_zscore_scale", "hud_zscore_x", "hud_zscore_y", "hud_zscore_alpha", 0.5f, 0.0f, 1 },
+	{ "Health and armor", "hud_zvital_hp_scale", "hud_zvital_hp_x", "hud_zvital_hp_y", "hud_zvital_hp_alpha", 0.01f, 0.985f, 1 },
+	{ "Ammo count", "hud_zvital_ammo_scale", "hud_zvital_ammo_x", "hud_zvital_ammo_y", "hud_zvital_ammo_alpha", 0.99f, 0.985f, 1 },
+	{ "Win banner", "hud_zresult_size", "hud_zresult_x", "hud_zresult_y", "hud_zresult_alpha", 0.5f, 0.31f, 0.7f },
 };
-#define QM_HUD_PARTS 3
+#define QM_HUD_PARTS 4
+#define QM_HUD_WIN 3 // YOU WIN
 
 // its window: small, so the parts of the HUD around it can be seen
 #define QH_X 120.0f
 #define QH_Y 56.0f
 #define QH_W 520.0f
 #define QH_H 278.0f
+#define QP_H 176.0f // the picture window
 
 static float QM_Cvar( const char *name, float def )
 {
@@ -104,7 +110,7 @@ public:
 		m_iShade = -1;
 		m_bPics = false;
 		m_bCheats = false;
-		m_bShots = m_bHud = false;
+		m_bShots = m_bHud = m_bPicture = false;
 		m_iHud = 0;
 		m_flBarX = 228;
 		for( int i = 0; i < QM_HUD_PARTS; i++ )
@@ -135,6 +141,8 @@ private:
 	void HudOpen( void );
 	void HudSliders( int only );
 	int Hud( void );
+	int Picture( void );
+	void DragTitle( void );
 	void Settings( void );
 	void Shots( void );
 	bool Cell( int id, float x, float y, float w, const char *label, bool on );
@@ -145,6 +153,7 @@ private:
 	bool m_bCheats;       // sv_cheats was switched on by the noclip switch
 	bool m_bShots;        // second page: tracers and smoke
 	bool m_bHud;          // small window for the HUD
+	bool m_bPicture;      // small window for the picture
 	int m_iHud;           // the part of it, s_hud
 	float m_flSeen[QM_HUD_PARTS]; // opacity that comes back when the part is shown again
 	float m_flBarX;       // left edge of the sliders
@@ -179,7 +188,7 @@ void CMenuPCQuick::Show( void )
 			m_hPics[i] = EngFuncs::FileExists( s_keys[i].pic ) ? EngFuncs::PIC_Load( s_keys[i].pic ) : 0;
 	}
 	m_iDragX = m_iDragY = 0;
-	m_bShots = m_bHud = false;
+	m_bShots = m_bHud = m_bPicture = false;
 
 	// the sway and the usual bob (cl_bob) must not be added up
 	const bool first = !EngFuncs::GetCvarString( "ui_quick_bob" )[0];
@@ -209,6 +218,7 @@ void CMenuPCQuick::Layout( void )
 	wh = U( m_dh );
 	wx = ( (int)ScreenWidth - ww ) / 2 + m_iDragX;
 	wy = ( (int)ScreenHeight - wh ) / 2 + m_iDragY;
+	if( m_bPicture || ( m_bHud && m_iHud == QM_HUD_WIN )) wy += U( 70 ); // lower: the map or YOU WIN is above it
 	if( wx > ScreenWidth - U( 60 )) wx = (int)ScreenWidth - U( 60 );
 	if( wx + ww < U( 60 )) wx = U( 60 ) - ww;
 	if( wy > ScreenHeight - U( 26 )) wy = (int)ScreenHeight - U( 26 );
@@ -248,6 +258,7 @@ void CMenuPCQuick::Run( int key )
 	case 4: UI_Crosshair_Menu(); break;
 	case 5: Game( "ads_tune 1\n" ); break;
 	case QM_KEY_SHOTS: m_bShots = !m_bShots; m_bHud = false; break;
+	case QM_KEY_PIC: m_bPicture = !m_bPicture; m_bHud = false; break;
 	case QM_KEY_HUD: HudOpen(); break;
 	case QA_MAIN: Hide(); UI_Main_Menu(); break;
 	case QA_BACK: Hide(); UI_CloseMenu(); break;
@@ -394,15 +405,24 @@ bool CMenuPCQuick::Switch( int id, int row, const char *label, bool on, bool ena
 bool CMenuPCQuick::DrawFrame( void )
 {
 	// while the light is changed only its slider stays, so the map can be seen
-	// the HUD window has no shade at all
-	Light( m_bHud || (( m_iActive == QS_LIGHT || m_iActive == QS_GAMMA ) && ( in.down || in.released )));
+	// the small windows have no shade at all
+	Light( m_bHud || m_bPicture || (( m_iActive == QS_LIGHT || m_iActive == QS_GAMMA ) && ( in.down || in.released )));
 	return true;
 }
 
 void CMenuPCQuick::Frame( void )
 {
+	if( m_bPicture )
+	{
+		PC_Box( X( QH_X ), Y( QH_Y ), U( QH_W ), U( QP_H ), QM_BACK, false );
+		PC_Text( TitleFont(), X( QH_X + 12 ), Y( QH_Y ), U( 300 ), U( 32 ), "Picture and textures", QM_WHITE, QM_LEFT );
+		return;
+	}
 	if( m_bHud )
 	{
+		// YOU WIN is shown while it is changed; the client library takes the 1 away after every frame
+		if( m_iHud == QM_HUD_WIN ) EngFuncs::CvarSetString( "_hud_zresult_test", "1" );
+
 		// only the slider stays while it is moved
 		if( m_iActive >= QS_HUD_SIZE && m_iActive <= QS_HUD_ALPHA )
 			PC_Box( X( QH_X + 4 ), Y( 133.0f + ( m_iActive - QS_HUD_SIZE ) * 48.0f ), U( 308 ), U( 52 ), QM_BACK, false );
@@ -555,6 +575,7 @@ void CMenuPCQuick::Shots( void )
 void CMenuPCQuick::HudOpen( void )
 {
 	m_bHud = !m_bHud;
+	m_bPicture = false;
 	if( !m_bHud )
 		return;
 
@@ -572,7 +593,7 @@ void CMenuPCQuick::HudSliders( int only )
 {
 	const float y = 138, step = 48;
 	m_flBarX = QH_X + 12;
-	if( !only || only == QS_HUD_SIZE ) DrawBar( QS_HUD_SIZE, y, "Size", s_hud[m_iHud].scale, 1, 0.3f, 3, 0.05f, 0, true );
+	if( !only || only == QS_HUD_SIZE ) DrawBar( QS_HUD_SIZE, y, "Size", s_hud[m_iHud].scale, s_hud[m_iHud].defSize, 0.3f, m_iHud == QM_HUD_WIN ? 1.5f : 3, 0.05f, 0, true );
 	if( !only || only == QS_HUD_X ) DrawBar( QS_HUD_X, y + step, "Left - right", s_hud[m_iHud].x, s_hud[m_iHud].defX, 0, 1, 0.01f, 0, true );
 	if( !only || only == QS_HUD_Y ) DrawBar( QS_HUD_Y, y + step * 2, "Up - down", s_hud[m_iHud].y, s_hud[m_iHud].defY, 0, 1, 0.01f, 0, true );
 	if( !only || only == QS_HUD_ALPHA ) DrawBar( QS_HUD_ALPHA, y + step * 3, "Opacity", s_hud[m_iHud].alpha, 1, 0, 1, 0.05f, 0, true );
@@ -591,13 +612,13 @@ int CMenuPCQuick::Hud( void )
 	int what = QA_NONE;
 	if( Button( QM_ID_CLOSE, QH_X + QH_W - 32, QH_Y + 4, 24, 24, "X" )) what = QM_KEY_HUD;
 	for( int i = 0; i < QM_HUD_PARTS; i++ )
-		if( Cell( 90 + i, QH_X + 12 + i * 167.0f, 90, 162, s_hud[i].label, m_iHud == i ))
+		if( Cell( 90 + i, QH_X + 12 + i * 125.0f, 90, 121, s_hud[i].label, m_iHud == i ))
 			m_iHud = i;
 
 	const pcScheme_t &s = g_pcScheme;
 	const float x0 = QH_X + 316, w = 192;
-	const bool board = m_iHud == 0;
-	const char *style = board ? "hud_zscore" : "hud_zvital";
+	const bool board = m_iHud == 0, win = m_iHud == QM_HUD_WIN;
+	const char *style = board ? "hud_zscore" : win ? "hud_zresult" : "hud_zvital";
 	int now = (int)QM_Cvar( style, 1 );
 	if( now < 0 ) now = 0;
 	if( now > ( board ? 2 : 1 )) now = board ? 2 : 1;
@@ -626,31 +647,66 @@ int CMenuPCQuick::Hud( void )
 	if( SwitchAt( 98, x0, 198, w, "Show", alpha > 0 || fixed, !fixed ))
 		QM_Set( s_hud[m_iHud].alpha, alpha > 0 ? 0 : m_flSeen[m_iHud] );
 	const bool back = QM_Cvar( "hud_zscore_back", 1 ) > 0;
-	if( SwitchAt( 99, x0, 238, w, "Dark shade", back )) QM_Set( "hud_zscore_back", !back );
+	if( !win && SwitchAt( 99, x0, 238, w, "Dark shade", back )) QM_Set( "hud_zscore_back", !back );
 
 	if( Button( 100, x0, 284, 94, 38, "Default" ))
 	{
 		QM_Set( style, 1 );
-		QM_Set( s_hud[m_iHud].scale, 1 );
+		QM_Set( s_hud[m_iHud].scale, s_hud[m_iHud].defSize );
 		QM_Set( s_hud[m_iHud].x, s_hud[m_iHud].defX );
 		QM_Set( s_hud[m_iHud].y, s_hud[m_iHud].defY );
 		QM_Set( s_hud[m_iHud].alpha, 1 );
 	}
 	if( Button( 101, x0 + 98, 284, 94, 38, "Back", true )) what = QM_KEY_HUD;
 
-	// moving the window by its title
-	if( what == QA_NONE && !Modal() && !InRect( X( QH_X + QH_W - 32 ), Y( QH_Y + 4 ), U( 24 ), U( 24 )) && PressedIn( X( QH_X ), Y( QH_Y ), U( QH_W ), U( 30 )))
-	{
-		m_iActive = QM_ID_DRAG;
-		m_iDragStartX = m_iDragX;
-		m_iDragStartY = m_iDragY;
-	}
+	if( what == QA_NONE ) DragTitle();
+	return what;
+}
+
+// moving a small window by its title
+void CMenuPCQuick::DragTitle( void )
+{
+	if( Modal() || InRect( X( QH_X + QH_W - 32 ), Y( QH_Y + 4 ), U( 24 ), U( 24 )) || !PressedIn( X( QH_X ), Y( QH_Y ), U( QH_W ), U( 30 )))
+		return;
+	m_iActive = QM_ID_DRAG;
+	m_iDragStartX = m_iDragX;
+	m_iDragStartY = m_iDragY;
+}
+
+// small window: grain on the walls and the shape of the picture. Both can be seen at once behind it
+int CMenuPCQuick::Picture( void )
+{
+	int what = QA_NONE;
+	if( Button( QM_ID_CLOSE, QH_X + QH_W - 32, QH_Y + 4, 24, 24, "X" )) what = QM_KEY_PIC;
+
+	static const char *grain[] = { "Off", "Faint", "Medium", "Strong" }, *shapes[] = { "Like the screen", "4:3", "16:9" };
+	const pcScheme_t &s = g_pcScheme;
+	const float x0 = QH_X + 12, x1 = QH_X + 268, w = 240, y = QH_Y + 36;
+	const int level = (int)QM_Cvar( "cl_map_detail", 2 ), shape = (int)QM_Cvar( "cl_aspect", 0 );
+	PC_Text( Font(), X( x0 ), Y( y ), U( w ), U( 16 ), "Sharper map textures", s.text, QM_LEFT );
+	for( int i = 0; i < 4; i++ )
+		if( Cell( 110 + i, x0 + i * 61.0f, y + 18, 57, grain[i], level == i ))
+			QM_Set( "cl_map_detail", (float)i );
+	PC_Text( Font(), X( x1 ), Y( y ), U( w ), U( 16 ), "Picture shape", s.text, QM_LEFT );
+	for( int i = 0; i < 3; i++ )
+		if( Cell( 114 + i, x1 + i * 81.0f, y + 18, 78, shapes[i], shape == i ))
+			QM_Set( "cl_aspect", (float)i );
+
+	const bool stretch = QM_Cvar( "cl_aspect_stretch", 1 ) != 0, ready = QM_Cvar( "_cl_picture_ready", 0 ) != 0;
+	if( SwitchAt( 118, x1, y + 62, w, "Stretch over the whole screen", stretch, shape == 1 || shape == 2 ))
+		QM_Set( "cl_aspect_stretch", !stretch );
+	LabelWrap( x0 + 4, y + 62, w - 8, 36, ready ? "Off: black bars at the sides" : "Old client library: this does nothing" );
+	if( Button( 119, x1 + w - 120, y + 102, 120, 32, "Back", true )) what = QM_KEY_PIC;
+
+	if( what == QA_NONE ) DragTitle();
 	return what;
 }
 
 // returns what was tapped (QA_ or the number of the key)
 int CMenuPCQuick::Contents( void )
 {
+	if( m_bPicture )
+		return Picture();
 	if( m_bHud )
 		return Hud();
 	if( m_iShade >= 0 )
@@ -670,7 +726,7 @@ int CMenuPCQuick::Contents( void )
 	}
 
 	for( int i = 0; i < QM_NUM_KEYS; i++ )
-		if( Key( i, 12, 36.0f + i * 39.0f, 198, 35 ))
+		if( Key( i, 12, 36.0f + i * 34.6f, 198, 31 ))
 			what = i;
 
 	if( m_bShots ) Shots();
@@ -795,6 +851,52 @@ static const unsigned char s_quickmenuPng[] =
 	249,159,212,148,255,0,71,162,207,167,197,201,176,27,0,0,0,0,73,69,78,68,174,66,96,130,
 };
 
+static const unsigned char s_picturePng[] =
+{
+	137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,64,0,0,0,64,8,6,0,0,0,170,105,113,
+	222,0,0,4,235,73,68,65,84,120,218,237,155,75,136,28,85,20,134,191,123,171,102,84,52,9,201,160,81,23,162,198,
+	133,193,100,84,112,196,173,24,37,138,110,226,99,33,110,140,137,179,8,4,93,169,49,11,55,146,133,226,194,17,153,49,
+	26,16,141,136,123,21,221,168,27,23,190,64,34,42,146,141,43,65,97,8,100,124,204,116,119,149,139,254,47,185,150,93,
+	53,245,234,71,205,212,221,116,85,247,237,219,247,252,231,156,255,60,110,181,137,227,152,205,60,44,155,124,180,0,180,0,
+	180,0,180,0,180,0,108,230,17,230,152,99,26,46,99,92,5,128,0,232,53,28,128,0,136,210,128,8,215,209,124,79,
+	11,108,213,2,166,97,90,95,3,254,242,228,137,243,0,96,188,69,142,3,143,2,59,27,232,10,49,176,2,124,10,60,
+	3,44,139,243,162,255,8,59,160,22,112,196,184,8,28,222,32,92,247,53,112,159,64,136,125,75,176,41,254,242,172,132,
+	95,75,34,214,176,17,73,134,57,224,180,238,77,154,5,184,15,46,6,126,0,174,21,82,129,252,104,53,205,143,38,108,
+	184,61,90,96,155,222,115,68,62,11,252,232,187,66,56,192,111,46,1,102,52,41,6,206,3,119,0,191,53,4,0,7,
+	130,5,62,6,110,147,176,83,192,213,2,192,100,145,96,236,33,102,128,14,240,43,240,103,3,93,224,92,226,190,155,55,
+	12,154,196,245,69,114,131,113,90,64,40,101,248,247,105,241,221,153,120,184,94,82,23,230,252,113,159,57,227,49,153,116,
+	71,130,109,21,31,253,157,17,223,227,36,219,55,181,22,48,158,128,199,129,51,192,89,224,39,224,36,176,195,35,188,161,
+	213,2,227,6,0,96,41,145,147,204,0,135,128,155,189,248,94,202,61,39,217,2,210,114,18,103,218,153,241,125,35,0,
+	16,41,39,57,232,17,154,245,220,98,90,209,234,46,96,183,230,216,141,2,128,51,231,75,129,203,61,193,7,205,11,128,
+	107,202,150,238,118,68,194,148,45,164,86,149,127,68,25,209,41,18,7,76,100,71,200,120,62,91,4,4,151,130,175,0,
+	31,105,159,157,196,156,142,230,156,5,190,247,202,247,137,1,32,144,32,7,128,23,117,29,22,228,0,11,60,167,106,110,
+	218,211,184,75,109,151,129,199,68,136,19,69,130,110,51,91,128,151,128,99,192,157,74,69,131,130,201,215,31,192,126,229,
+	245,61,237,217,42,39,184,87,224,216,178,85,235,176,242,0,171,205,158,0,174,215,245,73,133,173,115,5,98,182,75,114,
+	150,21,239,111,4,174,82,129,246,157,103,37,209,36,113,128,235,35,222,10,204,235,58,6,118,9,132,184,128,21,224,197,
+	120,3,252,12,124,6,124,83,135,240,195,0,192,153,254,20,240,150,44,204,232,181,11,60,8,28,209,117,152,115,127,214,
+	115,7,43,240,2,173,27,213,97,170,195,208,254,243,178,128,174,247,27,129,231,22,179,137,207,200,168,232,252,4,39,210,
+	26,189,186,138,50,91,179,223,119,37,248,49,46,116,148,7,17,227,219,158,22,77,10,55,69,192,211,192,41,93,7,195,
+	34,171,58,147,157,80,166,63,149,146,153,5,2,233,22,224,229,1,32,57,247,113,238,242,10,240,56,240,164,230,134,147,
+	10,128,99,253,121,89,64,47,67,99,161,62,127,10,184,59,17,26,93,211,99,78,132,217,211,253,18,176,175,0,119,140,
+	20,0,231,171,187,228,223,189,28,235,186,48,248,14,253,51,135,200,211,252,28,240,9,176,221,179,170,8,120,31,216,91,
+	48,151,24,9,0,78,152,37,249,119,158,162,196,129,182,19,120,215,75,109,103,61,225,35,175,8,138,213,3,56,173,215,
+	184,46,235,173,186,136,99,246,35,42,75,139,104,199,241,193,62,125,127,11,240,158,132,79,90,145,155,187,87,150,16,101,
+	84,136,35,3,192,105,241,6,153,126,25,166,118,245,194,9,224,75,224,166,140,117,66,15,176,197,186,92,193,214,96,250,
+	175,75,123,101,14,79,93,244,184,12,216,147,163,169,17,122,100,59,95,7,41,218,138,166,255,136,152,188,87,81,27,113,
+	129,142,142,203,55,22,129,135,170,130,96,75,126,39,6,174,0,22,168,231,216,220,20,216,139,241,220,239,13,250,39,63,
+	165,221,193,150,220,108,4,188,38,16,34,70,223,90,115,191,183,29,248,128,10,237,113,91,193,244,31,174,59,38,151,76,
+	190,174,3,62,244,106,3,51,76,0,34,161,190,80,103,44,174,24,134,187,244,15,111,151,188,8,146,27,132,176,4,0,
+	47,200,244,215,152,140,103,136,12,253,230,233,97,117,137,22,148,85,246,234,4,192,153,249,1,224,168,174,167,153,156,225,
+	246,247,42,253,46,242,169,170,22,16,15,32,189,41,224,126,224,139,49,17,95,158,80,10,240,0,253,78,242,239,235,200,
+	149,10,192,160,144,180,170,92,253,32,205,26,54,197,82,50,1,232,0,255,120,237,166,109,192,231,244,27,145,85,14,57,
+	70,105,9,238,40,237,246,68,238,114,254,127,218,78,60,37,230,72,237,77,224,9,17,221,52,205,30,29,185,239,47,42,
+	166,58,190,43,36,1,112,26,158,81,108,157,211,228,110,67,133,15,184,208,86,223,207,128,51,132,65,207,9,186,34,103,
+	135,106,245,123,198,152,236,212,49,206,208,127,150,224,43,114,62,40,73,98,226,110,224,202,134,10,191,2,124,75,198,25,
+	130,201,248,215,152,73,11,29,13,28,169,7,40,97,142,184,90,75,231,101,140,35,34,227,0,37,204,185,192,134,29,237,
+	95,102,90,0,90,0,90,0,90,0,90,0,54,241,248,23,85,122,93,112,197,116,3,103,0,0,0,0,73,69,78,68,
+	174,66,96,130,
+};
+
 static void QM_WritePic( const char *path, const unsigned char *png, int size )
 {
 	if( !EngFuncs::FileExists( path ))
@@ -805,6 +907,7 @@ static void PCQuick_Precache( void )
 {
 	QM_WritePic( "touch/gfx/tracer.png", s_tracerPng, sizeof( s_tracerPng ));
 	QM_WritePic( "touch/gfx/quickmenu.png", s_quickmenuPng, sizeof( s_quickmenuPng ));
+	QM_WritePic( "touch/gfx/picture.png", s_picturePng, sizeof( s_picturePng ));
 	// here, before config.cfg: registered later the saved values would be lost
 	EngFuncs::CvarRegister( "ui_quickmenu_btn", "0", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_quick_bob", "", FCVAR_ARCHIVE );
