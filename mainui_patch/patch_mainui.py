@@ -306,7 +306,8 @@ else:
 PCM = '[cs16-pcmenu]'
 pcm_files = ['PCScheme.h', 'PCScheme.cpp', 'PCMainMenu.cpp', 'PCWindow.h', 'PCWindow.cpp',
              'PCConsole.cpp',  # [cs16-console] console window (ui_console)
-             'PCStudio.h', 'PCStudio.cpp', 'PCStudioBuild.cpp', 'PCStudioMap.h', 'PCStudioMap.cpp']  # [cs16-studio] map builder (ui_studio)
+             'PCStudio.h', 'PCStudio.cpp', 'PCStudioBuild.cpp', 'PCStudioMap.h', 'PCStudioMap.cpp',
+             'PCStudioArt.cpp', 'PCStudioModels.cpp']  # [cs16-studio] map builder (ui_studio)
 pcm_ok = all(os.path.exists(os.path.join(here, 'menus', f)) for f in pcm_files)
 
 main_path = os.path.join(root, 'menus', 'Main.cpp')
