@@ -37,7 +37,8 @@ Console:
   hud_zskill_smoke 0.6 how thick the black smoke is for the zombies, 0-1 (for humans always 1)
   hud_zskill_vm 150    the claws while invisible, 0-255
   hud_zresult 1        YOU WIN / YOU LOSE at the end of a round, 0 = off
-  hud_zresult_scale 1  its size, 0.3 to 2
+                       _x, _y place, _alpha opacity; _hud_zresult_test 1 = shown all the time (quick menu)
+  hud_zresult_size 0.7 its size, 0.3 to 3
   hud_zresult_y 0.31   its middle, fraction of the screen height
 
 This program is free software; you can redistribute it and/or modify it
@@ -97,7 +98,7 @@ static const struct { const char *name, *text; } s_skill[ZSKILL_COUNT] =
 	{ "PORTAL",      "Unseen and fast. Press again: out" },
 };
 
-static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pSmoke, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultY, *s_pResultScale;
+static cvar_t *s_pChoice, *s_pOn, *s_pButton, *s_pSmoke, *s_pX, *s_pY, *s_pScale, *s_pAlpha, *s_pBox, *s_pFov, *s_pVm, *s_pResult, *s_pResultX, *s_pResultY, *s_pResultScale, *s_pResultAlpha, *s_pResultTest;
 
 // state from the plugin
 static struct { int skill; float wait, waitAll, active, activeAll; } s_slot[2];
@@ -554,7 +555,10 @@ void ZSkillHud_Init( void )
 	s_pVm      = CVAR_CREATE( "hud_zskill_vm", "150", FCVAR_ARCHIVE );
 	s_pResult  = CVAR_CREATE( "hud_zresult", "1", FCVAR_ARCHIVE );
 	s_pResultY = CVAR_CREATE( "hud_zresult_y", "0.31", FCVAR_ARCHIVE );
-	s_pResultScale = CVAR_CREATE( "hud_zresult_scale", "1", FCVAR_ARCHIVE );
+	s_pResultScale = CVAR_CREATE( "hud_zresult_size", "0.7", FCVAR_ARCHIVE );
+	s_pResultX = CVAR_CREATE( "hud_zresult_x", "0.5", FCVAR_ARCHIVE );
+	s_pResultAlpha = CVAR_CREATE( "hud_zresult_alpha", "1", FCVAR_ARCHIVE );
+	s_pResultTest = CVAR_CREATE( "_hud_zresult_test", "0", 0 );
 	if( s_pChoice->string[0] != '1' ) // the first letter tells the plugin that we have this HUD
 		gEngfuncs.Cvar_Set( "cl_zskill", "1" );
 	gEngfuncs.pfnAddCommand( "zskill_use", ZSkill_Use_f );
@@ -1092,17 +1096,33 @@ bool ZResult_Text( const char *msg )
 
 static void ZResult_Draw( void )
 {
-	const float age = gEngfuncs.GetClientTime() - s_flResult;
-	if( !s_pResult->value || age < 0.0f || age >= ZK_SHOW )
+	float age = gEngfuncs.GetClientTime() - s_flResult;
+	int result = s_iResult, winner = s_iWinner;
+	const bool over = age < 0.0f || age >= ZK_SHOW;
+	const bool test = s_pResultTest->value != 0;
+	if( test ) gEngfuncs.Cvar_SetValue( "_hud_zresult_test", 0 ); // the quick menu sets it in every frame
+	if( test && ( over || age > 1.0f ))
+	{
+		age = 1.0f; // the quick menu is changing it
+		if( over )
+		{
+			result = 1;
+			winner = ZScoreHud_ZombieMode() ? ZK_ZWIN : ZK_CTWIN;
+		}
+	}
+	else if( !s_pResult->value || over )
+		return;
+	const float solid = ZK_Clamp( s_pResultAlpha->value, 0.0f, 1.0f );
+	if( solid <= 0.0f )
 		return;
 
-	const float in = ZK_Clamp( age / 0.28f, 0.0f, 1.0f ), out = ZK_Clamp(( ZK_SHOW - age ) / 0.4f, 0.0f, 1.0f );
+	const float in = ZK_Clamp( age / 0.28f, 0.0f, 1.0f ), out = ZK_Clamp(( ZK_SHOW - age ) / 0.4f, 0.0f, 1.0f ) * solid;
 	const float ease = 1.0f - ( 1.0f - in ) * ( 1.0f - in ) * ( 1.0f - in );
-	const float cx = TrueWidth * 0.5f, cy = TrueHeight * ZK_Clamp( s_pResultY->value, 0.1f, 0.9f );
-	const float u = min( TrueHeight * 0.01f, TrueWidth * 0.0055f ) * ZK_Clamp( s_pResultScale->value, 0.3f, 2.0f );
-	const zkcolor_t &c = s_iResult == 1 ? s_amber : s_iResult == 2 ? s_red : s_white;
-	const int big = s_iResult == 1 ? ZK_YOUWIN : s_iResult == 2 ? ZK_YOULOSE : ZK_DRAWN;
-	const bool only = s_iResult == 4; // a spectator
+	const float cx = TrueWidth * ZK_Clamp( s_pResultX->value, 0.0f, 1.0f ), cy = TrueHeight * ZK_Clamp( s_pResultY->value, 0.0f, 1.0f );
+	const float u = min( TrueHeight * 0.01f, TrueWidth * 0.0055f ) * ZK_Clamp( s_pResultScale->value, 0.3f, 3.0f );
+	const zkcolor_t &c = result == 1 ? s_amber : result == 2 ? s_red : s_white;
+	const int big = result == 1 ? ZK_YOUWIN : result == 2 ? ZK_YOULOSE : ZK_DRAWN;
+	const bool only = result == 4; // a spectator
 
 	ZK_Begin( kRenderTransAlpha );
 	// dark band, two lines that run to the sides
@@ -1114,16 +1134,16 @@ static void ZResult_Draw( void )
 	ZK_Quad( ZK_STRIP, cx - half * 0.8f, cy + high * 0.5f - u * 0.4f, half * 1.6f, u * 0.4f );
 
 	if( only )
-		ZK_Icon( s_iWinner, cx, cy, u * 80.0f, u * 5.4f, s_white, in * out, u * 0.25f );
+		ZK_Icon( winner, cx, cy, u * 80.0f, u * 5.4f, s_white, in * out, u * 0.25f );
 	else
 	{
 		const float zoom = 1.0f + 0.9f * ( 1.0f - ease ); // comes from the front
 		ZK_Icon( big, cx, cy - u * 3.4f, u * 90.0f * zoom, u * 13.0f * zoom, c, in * out, u * 0.4f );
 		const float late = ZK_Clamp(( age - 0.25f ) / 0.25f, 0.0f, 1.0f );
-		ZK_Icon( s_iWinner, cx, cy + u * 7.6f, u * 80.0f, u * 3.6f, s_white, late * out, u * 0.2f );
-		if( s_iResult == 1 && age > 0.28f && age < 0.75f ) // a flash over the word
+		ZK_Icon( winner, cx, cy + u * 7.6f, u * 80.0f, u * 3.6f, s_white, late * out, u * 0.2f );
+		if( result == 1 && age > 0.28f && age < 0.75f ) // a flash over the word
 		{
-			ZK_Color( s_white, 0.55f * ( 1.0f - ( age - 0.28f ) / 0.47f ));
+			ZK_Color( s_white, solid * 0.55f * ( 1.0f - ( age - 0.28f ) / 0.47f ));
 			ZK_Quad( ZK_STRIP, cx - half, cy - high * 0.5f, half * 2.0f, high );
 		}
 	}

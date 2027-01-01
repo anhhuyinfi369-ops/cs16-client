@@ -35,6 +35,7 @@ extern engine_studio_api_t IEngineStudio;
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include "mapdetail.h"
 
 extern render_api_t gRenderAPI;
 bool Studio_View(struct ref_params_s *pp); // [cs16-studio] studio_build.cpp
@@ -557,7 +558,7 @@ static void RestoreMain(struct ref_params_s *pp)
 void ZClassHud_View(struct ref_params_s *pp); // [zclass] zclass_hud.cpp
 
 // the exported V_CalcRefdef now lives here (engine finds it by the table in cdll_int.cpp or by name)
-void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
+static void CalcRefdef(struct ref_params_s *pp)
 {
 	if (pp->nextView == 0)
 	{
@@ -654,6 +655,17 @@ void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
 		SetupJob(pp, s_jobIdx + 1);
 	else
 		RestoreMain(pp);
+}
+
+void DLLEXPORT V_CalcRefdef(struct ref_params_s *pp)
+{
+	if (pp->nextView == 0)
+		Aspect_Begin(); // [mapdetail] 4:3, 16:9
+
+	CalcRefdef(pp);
+
+	if (pp->nextView == 0)
+		Aspect_View(pp);
 }
 
 // end of an extra view (HUD_DrawTransparentTriangles): copy the picture into a texture

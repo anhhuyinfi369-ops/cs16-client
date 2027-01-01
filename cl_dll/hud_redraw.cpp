@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "draw_util.h"
+#include "mapdetail.h" // [mapdetail]
 
 #define MAX_LOGO_FRAMES 56
 
@@ -122,6 +123,8 @@ int CHud :: Redraw( float flTime, int intermission )
 
 	if( Studio_Active( ))
 		return 1; // [cs16-studio] no HUD, the map builder draws its own buttons
+
+	Aspect_DrawBars(); // [mapdetail] black bars of 4:3, 16:9
 
 	UpdateDefaultHUDColor();
 

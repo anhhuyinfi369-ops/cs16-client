@@ -309,6 +309,7 @@ int __MsgFunc_ReceiveW(const char *pszName, int iSize, void *pbuf)
 void Grab_Init(void); // [grab]
 
 #include "tracer.h" // [tracer]
+#include "mapdetail.h" // [mapdetail]
 
 void ZHeroHud_Init( void ); // [zhero] zhero_hud.cpp
 void ZClassHud_Init( void );    // [zclass] zclass_hud.cpp
@@ -357,6 +358,7 @@ void CHud :: Init( void )
 	CVAR_CREATE( "_cl_autowepswitch", "1", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	CVAR_CREATE( "_ah", "0", FCVAR_ARCHIVE | FCVAR_USERINFO );
 	ZHeroHud_Init(); // [zhero] cl_zhud: thanh LV + ATK cua plugin Zombie Hero
+	MapDetail_Init(); // [mapdetail] grain on the walls, 4:3 / 16:9
 	ZClassHud_Init(); // [zclass] bang chon class zombie thay menu bam so cua plugin
 	ZDmgHud_Init(); // [zdmg] so sat thuong bat ra khi ban trung zombie
 

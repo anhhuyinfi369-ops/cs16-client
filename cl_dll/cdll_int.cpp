@@ -37,6 +37,7 @@
 
 #include "cl_util.h"
 #include "inspect.h"
+#include "mapdetail.h" // [mapdetail]
 
 void StudioKnifePreview( void ); // StudioModelRenderer.cpp
 
@@ -370,6 +371,7 @@ void DLLEXPORT HUD_Frame( double time )
 
 	GetClientVoice()->Frame( time );
 	Inspect_Frame(); // [inspect]
+	MapDetail_Frame(); // [mapdetail]
 	StudioKnifePreview(); // [inventory]
 }
 

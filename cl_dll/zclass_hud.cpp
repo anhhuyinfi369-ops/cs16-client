@@ -1027,6 +1027,8 @@ bool ZClassHud_Key( int key, int down )
 /* ---------------------------------------------------------------- 3D preview */
 
 // from HUD_CreateEntities (entity.cpp)
+float Aspect_Wide( void ); // mapdetail.cpp
+
 void ZClassHud_AddEntity( void )
 {
 	if( s_bOpen && s_bEnt )
@@ -1050,6 +1052,7 @@ void ZClassHud_View( struct ref_params_s *pp )
 	if(( !adjust || adjust->value != 0.0f ) && aspect > 4.0f / 3.0f )
 		tx *= aspect * 0.75f; // wide screens see more at the sides
 	const float ty = tx / aspect;
+	tx /= Aspect_Wide(); // [mapdetail] 4:3 pulled over the screen: the sides are not seen
 
 	const zrect_t &q = s_rPreview;
 
