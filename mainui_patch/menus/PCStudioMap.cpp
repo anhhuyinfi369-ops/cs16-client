@@ -78,6 +78,8 @@ static const char *const s_glyphT[7] = { "#####", "..#..", "..#..", "..#..", "..
 static const char *const s_glyphS[7] = { "..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.." };
 static const char *const s_glyphH[7] = { ".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#." };
 
+static const char *const s_glyphQ[7] = { ".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.." };
+
 struct stuTexture_t
 {
 	int w;
@@ -437,6 +439,7 @@ static void Studio_DrawArt( int t, stuArt_t &a )
 	case STUT_DEV_B: a.Noise( 180, 90, 40, 3 ); a.Glyph( 6, 5, s_glyphB, 255, 255, 255 ); break;
 	case STUT_DEV_BUY: a.Noise( 60, 115, 65, 3 ); a.Glyph( 6, 5, s_glyphS, 255, 255, 255 ); break;
 	case STUT_DEV_LADDER: a.Noise( 115, 92, 56, 3 ); a.Glyph( 6, 5, s_glyphH, 255, 255, 255 ); break;
+	case STUT_DEV_RANDOM: a.Noise( 126, 62, 150, 3 ); a.Glyph( 6, 5, s_glyphQ, 255, 255, 255 ); break;
 	}
 	if( t >= STUT_DEV_CT )
 		a.Frame( 0, 0, 15, 15, 235, 235, 235 );
@@ -447,6 +450,7 @@ static void Studio_BuiltIn( int t )
 	stuTexture_t &q = s_tex[t];
 	q.own = false;
 	if( t == STUT_WATER || t == STUT_FALL ) { q.w = STU_WATERTEX; Studio_DrawWater( q.rgba ); return; }
+	if( Studio_DrawArt2( t, q.rgba, q.w )) return;
 	stuArt_t a;
 	memset( a.p, 0, sizeof( a.p ));
 	a.seed = 7919u * ( t + 1 );
@@ -479,7 +483,7 @@ static inline const uint8_t *Studio_Texel( int tex, float u, float v )
 }
 
 // pictures with holes: only fully open or fully closed
-static bool Studio_HasHoles( int t ) { return t == STUT_LADDER || Studio_IsPlantTexture( t ); }
+static bool Studio_HasHoles( int t ) { return t == STUT_LADDER || Studio_IsCutTexture( t ); }
 
 static void Studio_Average( int tex, float c[3] )
 {
@@ -490,7 +494,7 @@ static void Studio_Average( int tex, float c[3] )
 
 // the letter after "stu_" is the surface sound (PM_FindTextureType: C concrete, D dirt, M metal,
 // W wood, T tile, S water, N snow)
-static const char *const s_texName[STUT_COUNT] =
+static const char *const s_texName[STUT_ART] =
 {
 	"stu_D_grass", "stu_D_grass2", "stu_D_dirt", "stu_C_stone", "stu_C_brick", "stu_W_plank", "stu_W_crate", "stu_M_metal",
 	"stu_C_sandst", "stu_D_sand", "stu_W_logtop", "stu_W_log", "stu_D_leaves", "stu_C_concr", "stu_T_lamp", "stu_C_gbrick",
@@ -501,11 +505,10 @@ static const char *const s_texName[STUT_COUNT] =
 	"{stu_D_rose", "{stu_D_daisy", "{stu_D_grass3", "{stu_D_bush", "{stu_D_reed",
 	"{stu_D_highgr", "{stu_D_highgr2", "stu_W_door", "stu_M_door",
 	"scroll_stu_S", // sides of water: the engine moves the picture (name: "scroll...")
-	"", "", "", "", "", ""
 };
 
 // own pictures: gfx/studio/<name>.tga
-static const char *const s_texFile[STUT_COUNT] =
+static const char *const s_texFile[STUT_ART] =
 {
 	"grass_top", "grass_side", "dirt", "stone", "brick", "plank", "crate", "metal",
 	"sandstone", "sand", "log_top", "log_side", "leaves", "concrete", "lamp", "gray_brick",
@@ -516,10 +519,10 @@ static const char *const s_texFile[STUT_COUNT] =
 	"rose", "daisy", "tall_grass", "bush", "reed",
 	"high_grass_top", "high_grass", "door_wood", "door_iron",
 	NULL, // the water picture
-	NULL, NULL, NULL, NULL, NULL, NULL
 };
 
-const char *Studio_TextureFile( int t ) { return t >= 0 && t < STUT_COUNT ? s_texFile[t] : NULL; }
+const char *Studio_TextureFile( int t ) { return t < 0 || t > STUT_ARTEND ? NULL : ( t < STUT_ART ? s_texFile[t] : Studio_ArtName( t, true )); }
+static const char *Studio_LevelName( int t ) { return t < 0 || t > STUT_ARTEND ? "" : ( t < STUT_ART ? s_texName[t] : Studio_ArtName( t, false )); }
 
 uint32_t Studio_TextureHash( void )
 {
@@ -680,7 +683,7 @@ static const struct { const char *name; uint8_t top, side; } s_decor[STU_LASTDEC
 	{ "Iron door", STUT_DOORIRON, STUT_DOORIRON },
 	{ "High grass", STUT_HIGHGRASS, STUT_HIGHGRASS },
 };
-static const char *const s_devName[] = { "CT spawn", "T spawn", "Bomb site A", "Bomb site B", "Buy zone", "Ladder block" };
+static const char *const s_devName[STU_NUM_DEVS] = { "CT spawn", "T spawn", "Bomb site A", "Bomb site B", "Buy zone", "Ladder block", "Random spawn" };
 
 // ---------------------------------------------------------------------------
 // stairs, slopes, half blocks
@@ -693,28 +696,28 @@ static const uint8_t s_shapeMat[STU_SHAPE_MATS] =
 static const int s_dirX[4] = { 1, 0, -1, 0 }, s_dirY[4] = { 0, 1, 0, -1 };
 
 // contents of the divided blocks, by number. Only grows, like the numbers in the cells of the open map
-typedef std::array<uint8_t, 8> stuMini_t;
+typedef std::array<studioPart_t, 8> stuMini_t;
 static std::vector<stuMini_t> s_mini;
 static std::map<stuMini_t, int> s_miniIndex;
 
 // blocks with a picture that is one thing (a crate, a lamp): a small one shows all of it
 static bool Studio_FinePicture( int b )
 {
-	return b == STU_CRATE || b == STU_AMMO || b == STU_LAMP || b == STU_NEON || b == STU_BOOKS || b == STU_HAY || b == STU_LOG || b == STU_METAL || b == STU_SANDBAG;
+	return b == STU_CRATE || b == STU_AMMO || b == STU_LAMP || b == STU_NEON || b == STU_BOOKS || b == STU_HAY || b == STU_LOG || b == STU_METAL || b == STU_SANDBAG || ( Studio_IsBlock2( b ) && s_blocks2[b - STU_BLOCK2_FIRST].fine );
 }
 
-int Studio_MiniCell( const uint8_t part[8] )
+int Studio_MiniCell( const studioPart_t part[8] )
 {
 	bool same = true, low = true;
 	stuMini_t m;
 	for( int i = 0; i < 8; i++ )
 	{
-		m[i] = Studio_CanBeSmall( part[i] ) ? part[i] : (uint8_t)STU_AIR;
+		m[i] = Studio_CanBeSmall( part[i] ) ? part[i] : (studioPart_t)STU_AIR;
 		same &= m[i] == m[0];
 		low &= i < 4 ? m[i] == m[0] : !m[i];
 	}
 	if( same && ( !m[0] || ( Studio_IsSolid( m[0] ) && !Studio_FinePicture( m[0] )))) return m[0];
-	if( low && Studio_IsSolid( m[0] ) && !Studio_FinePicture( m[0] ) && Studio_MakeShape( m[0], STU_HALF, 0 )) return Studio_MakeShape( m[0], STU_HALF, 0 );
+	if( low && Studio_IsSolid( m[0] ) && !Studio_FinePicture( m[0] ) && Studio_IsShape1( Studio_MakeShape( m[0], STU_HALF, 0 ))) return Studio_MakeShape( m[0], STU_HALF, 0 );
 	std::map<stuMini_t, int>::const_iterator i = s_miniIndex.find( m );
 	if( i != s_miniIndex.end( )) return i->second;
 	if( s_mini.size() + STU_MINI_FIRST > 65535 ) return -1;
@@ -722,25 +725,28 @@ int Studio_MiniCell( const uint8_t part[8] )
 	return s_miniIndex[m] = STU_MINI_FIRST + (int)s_mini.size() - 1;
 }
 
-bool Studio_MiniParts( int b, uint8_t part[8] )
+bool Studio_MiniParts( int b, studioPart_t part[8] )
 {
-	memset( part, 0, 8 );
+	memset( part, 0, 8 * sizeof( part[0] ));
 	if( Studio_IsMini( b ))
 	{
-		if( b - STU_MINI_FIRST < (int)s_mini.size( )) memcpy( part, &s_mini[b - STU_MINI_FIRST][0], 8 );
+		if( b - STU_MINI_FIRST < (int)s_mini.size( )) memcpy( part, &s_mini[b - STU_MINI_FIRST][0], 8 * sizeof( part[0] ));
 		return true;
 	}
 	if( b == STU_AIR || b == STU_WATER || Studio_IsPlant( b )) return true; // the small blocks take the place
-	if( Studio_IsSolid( b )) { memset( part, b, 8 ); return true; }
-	if( !Studio_IsShape( b ) || Studio_ShapeKind( b ) != STU_HALF ) return false;
-	memset( part, Studio_ShapeMaterial( b ), 4 );
+	if( Studio_IsSolid( b )) { for( int i = 0; i < 8; i++ ) part[i] = (studioPart_t)b; return true; }
+	if( !Studio_IsShape( b )) return false;
+	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
+	if( kind != STU_HALF && kind != STU_UPRIGHT ) return false;
+	for( int i = 0; i < 8; i++ )
+		if( kind == STU_HALF ? ( i >> 2 ) == (int)Studio_ShapeFlipped( b ) : ( i >> ( dir & 1 ) & 1 ) == ( dir < 2 )) part[i] = (studioPart_t)Studio_ShapeMaterial( b );
 	return true;
 }
 
 // whole block that stands for the small ones (the highest)
 static int Studio_MiniMain( int b )
 {
-	uint8_t part[8];
+	studioPart_t part[8];
 	Studio_MiniParts( b, part );
 	for( int i = 7; i >= 0; i-- ) if( part[i] ) return Studio_ShapeMaterial( part[i] );
 	return STU_AIR;
@@ -749,15 +755,85 @@ static int Studio_MiniMain( int b )
 int Studio_ShapeMaterial( int b )
 {
 	if( Studio_IsMini( b )) return Studio_MiniMain( b );
+	if( Studio_IsShape2( b )) { const int m = ( b - STU_SHAPE2_FIRST ) / STU_VARIANTS2; return m < 32 ? m : STU_BLOCK2_FIRST + m - 32; }
 	return Studio_IsShape( b ) ? s_shapeMat[( b - STU_SHAPE_FIRST ) / STU_VARIANTS] : b;
 }
 
-int Studio_MakeShape( int block, int kind, int dir )
+bool Studio_IsValid( int b )
+{
+	if( Studio_IsShape2( b ))
+	{
+		const int v = Studio_Variant( b );
+		return Studio_IsSolid( Studio_ShapeMaterial( b )) && ( v < 36 || ( v >= STU_FLIPPED && v < STU_FLIPPED + STU_VARIANTS ));
+	}
+	if( Studio_Item( b ) >= 0 ) return Studio_ItemInfo( Studio_Item( b )) && ( !Studio_ItemDir( b ) || Studio_Turns( b ));
+	return b == STU_AIR || b == STU_WATER || b == STU_GLASS || Studio_IsSolid( b ) || Studio_IsDevice( b ) || Studio_IsDecor( b ) || Studio_IsShape1( b );
+}
+
+int Studio_MakeShape( int block, int kind, int dir, bool flip )
 {
 	block = Studio_ShapeMaterial( block );
-	for( int i = 0; i < STU_SHAPE_MATS; i++ )
+	if( !flip && kind <= STU_HALF ) for( int i = 0; i < STU_SHAPE_MATS; i++ )
 		if( s_shapeMat[i] == block ) return STU_SHAPE_FIRST + i * STU_VARIANTS + kind * 4 + ( kind == STU_HALF ? 0 : ( dir & 3 ));
-	return 0;
+	if( !Studio_IsSolid( block )) return 0;
+	int v = 0;
+	switch( kind )
+	{
+	case STU_UPRIGHT: v = 17 + ( dir & 3 ); break;
+	case STU_ROUND: v = 21 + dir % 3; break;
+	case STU_QUARTER: v = 24 + dir % 12; break;
+	case STU_HALF: v = 16 + ( flip ? STU_FLIPPED : 0 ); break;
+	default: v = kind * 4 + ( dir & 3 ) + ( flip ? STU_FLIPPED : 0 ); break;
+	}
+	return STU_SHAPE2_FIRST + ( block < STU_BLOCK2_FIRST ? block : 32 + block - STU_BLOCK2_FIRST ) * STU_VARIANTS2 + v;
+}
+
+int Studio_Transform( int b, int turn, int mirror )
+{
+	turn &= 3;
+	if( !b || ( !turn && !mirror )) return b;
+	if( Studio_IsMini( b ))
+	{
+		studioPart_t from[8], to[8];
+		Studio_MiniParts( b, from );
+		memset( to, 0, sizeof( to ));
+		for( int i = 0; i < 8; i++ )
+		{
+			int x = i & 1, y = i >> 1 & 1, z = i >> 2;
+			for( int k = 0; k < turn; k++ ) { const int t = x; x = 1 - y; y = t; }
+			if( mirror & 1 ) x = 1 - x;
+			if( mirror & 2 ) y = 1 - y;
+			if( mirror & 4 ) z = 1 - z;
+			to[x + 2 * y + 4 * z] = (studioPart_t)Studio_Transform( from[i], turn, mirror );
+		}
+		return std::max( Studio_MiniCell( to ), 0 );
+	}
+	// pictures with a direction
+	static const int pair[3] = { STU_LANEX, STU_YELLOWX, STU_ZEBRAX };
+	const int mat = Studio_ShapeMaterial( b );
+	int m = mat;
+	if( turn & 1 ) for( int i = 0; i < 3; i++ )
+		if( mat == pair[i] || mat == pair[i] + 1 ) m = pair[i] * 2 + 1 - mat;
+	// a direction: turned, then mirrored when it lies on that axis
+	const auto side = [turn, mirror]( int d ) { d = ( d + turn ) & 3; return ( mirror >> ( d & 1 ) & 1 ) ? d ^ 2 : d; };
+	if( Studio_Turns( b )) return ( b & ~3 ) | side( Studio_ItemDir( b ));
+	if( !Studio_IsShape( b )) return m;
+	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
+	const bool flip = Studio_ShapeFlipped( b );
+	if( kind == STU_ROUND ) return Studio_MakeShape( m, kind, dir < 2 && ( turn & 1 ) ? 1 - dir : dir );
+	if( kind == STU_QUARTER )
+	{
+		// the corner as a place in the cell; the axis does not matter for it
+		int a = dir >> 2, c[3] = { 0, 0, 0 };
+		const int u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
+		c[u] = dir & 1; c[v] = dir >> 1 & 1;
+		for( int k = 0; k < turn; k++ ) { const int t = c[0]; c[0] = 1 - c[1]; c[1] = t; }
+		if( a < 2 && ( turn & 1 )) a = 1 - a;
+		for( int k = 0; k < 3; k++ ) if( mirror >> k & 1 ) c[k] = 1 - c[k];
+		return Studio_MakeShape( m, kind, a * 4 + c[a == 0 ? 1 : 0] + 2 * c[a == 2 ? 1 : 2] );
+	}
+	if( kind == STU_UPRIGHT ) return Studio_MakeShape( m, kind, side( dir ));
+	return Studio_MakeShape( m, kind, side( dir ), flip != (( mirror & 4 ) != 0 ));
 }
 
 static void Studio_Piece( studioPiece_t &p, int x0, int y0, int z0, int x1, int y1, int z1, int tex = -1 )
@@ -765,9 +841,62 @@ static void Studio_Piece( studioPiece_t &p, int x0, int y0, int z0, int x1, int 
 	memset( &p, 0, sizeof( p ));
 	p.lo[0] = x0; p.lo[1] = y0; p.lo[2] = z0; p.hi[0] = x1; p.hi[1] = y1; p.hi[2] = z1;
 	p.tex = tex;
+	p.end = -1;
+}
+static void Studio_AddCut( studioPiece_t &p, int a, int na, int b, int nb, int d )
+{
+	if( p.cuts >= STU_CUTS ) return;
+	studioCut_t &c = p.cut[p.cuts++];
+	memset( &c, 0, sizeof( c ));
+	c.n[a] = na; c.n[b] = nb; c.d = d;
+}
+// 12 sides along an axis, every corner on the grid of 1/8 block
+static void Studio_RoundPiece( studioPiece_t &p, int axis, int from, int to, int tex )
+{
+	const int u = axis == 0 ? 1 : 0, v = axis == 2 ? 1 : 2;
+	Studio_Piece( p, 0, 0, 0, 8, 8, 8, tex );
+	p.lo[axis] = from; p.hi[axis] = to;
+	for( int k = 0; k < 4; k++ )
+	{
+		const int su = ( k & 1 ) ? -1 : 1, sv = ( k & 2 ) ? -1 : 1;
+		Studio_AddCut( p, u, su, v, 2 * sv, 21 - ( su < 0 ? 8 : 0 ) - ( sv < 0 ? 16 : 0 ));
+		Studio_AddCut( p, u, 2 * su, v, sv, 21 - ( su < 0 ? 16 : 0 ) - ( sv < 0 ? 8 : 0 ));
+	}
+}
+static void Studio_FlipPiece( studioPiece_t &p )
+{
+	const int lo = p.lo[2];
+	p.lo[2] = 8 - p.hi[2]; p.hi[2] = 8 - lo;
+	if( p.n[2] )
+	{
+		p.cuts = 1;
+		for( int k = 0; k < 3; k++ ) p.cut[0].n[k] = p.n[k];
+		p.cut[0].d = p.d;
+		memset( p.n, 0, sizeof( p.n )); p.d = 0;
+	}
+	for( int i = 0; i < p.cuts; i++ ) { p.cut[i].d -= 8 * p.cut[i].n[2]; p.cut[i].n[2] = -p.cut[i].n[2]; }
+}
+// from +x to +y
+static void Studio_TurnPiece( studioPiece_t &p, int turn )
+{
+	for( int t = 0; t < ( turn & 3 ); t++ )
+	{
+		const int x0 = p.lo[0], x1 = p.hi[0];
+		p.lo[0] = 8 - p.hi[1]; p.hi[0] = 8 - p.lo[1];
+		p.lo[1] = x0; p.hi[1] = x1;
+		for( int i = 0; i < p.cuts; i++ )
+		{
+			studioCut_t &c = p.cut[i];
+			const int nx = c.n[0], ny = c.n[1];
+			c.n[0] = -ny; c.n[1] = nx; c.d -= 8 * ny;
+		}
+		if( p.end == 0 || p.end == 1 ) p.end = 1 - p.end;
+	}
 }
 
-static bool Studio_Joins( int b ) { return b == STU_FENCE || b == STU_RAILING || b == STU_WINDOW; }
+static int Studio_ItemTexture( int item ) { const studioItem_t *i = Studio_ItemInfo( item ); return i ? i->side : 0; }
+
+static bool Studio_Joins( int b ) { return b == STU_FENCE || b == STU_RAILING || b == STU_WINDOW || Studio_IsBars( b ); }
 
 static int Studio_DecorPieces( int b, int arms, studioPiece_t *out )
 {
@@ -808,6 +937,7 @@ static int Studio_DecorPieces( int b, int arms, studioPiece_t *out )
 	case STU_CARPETRED:
 	case STU_CARPETBLUE: Studio_Piece( out[0], 0, 0, 0, 8, 8, 1 ); return 1;
 	case STU_DOORWOOD:
+	case STU_CAGEDOOR:
 	case STU_DOORIRON: // arms: 1 along y, 2 handle at the far end, 4 handle at the near end
 	{
 		const int a = arms & 1;
@@ -823,9 +953,132 @@ static int Studio_DecorPieces( int b, int arms, studioPiece_t *out )
 	return 0;
 }
 
+// the new decoration. Made for somebody who looks along +x, then turned. arms of the bars: 1, 2, 4, 8 as above,
+// 16 / 32: more of them above / below
+static int Studio_ItemPieces( int b, int arms, studioPiece_t *out, bool clip )
+{
+	const int item = Studio_Item( b );
+	int n = 0;
+	if( Studio_IsBars( b ))
+	{
+		const bool bars = item == STU_I_BARS;
+		if( !( arms & 15 )) arms |= 1 | 4;
+		const bool alongX = ( arms & 15 ) == 5, alongY = ( arms & 15 ) == 10;
+		const int lowest = ( arms & 32 ) ? 0 : 1, highest = ( arms & 16 ) ? 8 : 7;
+		for( int d = 0; d < ( alongX || alongY ? 1 : 4 ); d++ )
+		{
+			// one piece from side to side, or from the middle to each side
+			int lo = 0, hi = 8, a = alongY;
+			if( !alongX && !alongY ) { if( !( arms >> d & 1 )) continue; a = d & 1; lo = d < 2 ? 5 : 0; hi = d < 2 ? 8 : 3; }
+			studioPiece_t p;
+			#define ALONG( f, t, z0, z1, tex ) { Studio_Piece( p, 3, 3, z0, 5, 5, z1, tex ); p.lo[a] = f; p.hi[a] = t; out[n++] = p; }
+			if( clip || !bars ) { ALONG( lo, hi, 0, 8, bars ? (int)STUT_IRON : Studio_ItemTexture( item )); continue; }
+			if( lowest ) ALONG( lo, hi, 0, 1, STUT_IRON );
+			if( highest < 8 ) ALONG( lo, hi, 7, 8, STUT_IRON );
+			if( lo == 0 ) ALONG( 1, 2, lowest, highest, STUT_IRON );
+			if( hi == 8 ) ALONG( 5 + ( lo == 5 ), 6 + ( lo == 5 ), lowest, highest, STUT_IRON );
+			#undef ALONG
+		}
+		if( !alongX && !alongY ) Studio_Piece( out[n++], 3, 3, 0, 5, 5, 8, bars || clip ? (int)STUT_IRON : Studio_ItemTexture( item ));
+		return n;
+	}
+	switch( item )
+	{
+	case STU_I_VINE: if( !clip ) Studio_Piece( out[n++], 7, 0, 0, 8, 8, 8 ); break;
+	case STU_I_WHEEL:
+		Studio_RoundPiece( out[n++], 0, 4, 8, STUT_RUBBER );
+		out[0].end = 0; out[0].endTex = STUT_WHEEL;
+		break;
+	case STU_I_POLE: Studio_Piece( out[n++], 3, 3, 0, 5, 5, 8 ); break;
+	case STU_I_STREETLAMP:
+		Studio_Piece( out[n++], 3, 3, 0, 5, 5, 2, STUT_IRON );
+		Studio_Piece( out[n++], 2, 2, 2, 6, 6, 6, STUT_STREETLAMP );
+		Studio_Piece( out[n++], 1, 1, 6, 7, 7, 7, STUT_IRON );
+		Studio_Piece( out[n++], 3, 3, 7, 5, 5, 8, STUT_IRON );
+		break;
+	case STU_I_TRAFFIC:
+		Studio_Piece( out[n++], 3, 2, 0, 5, 6, 8, STUT_RUBBER );
+		out[0].end = 0; out[0].endTex = STUT_TRAFFIC;
+		break;
+	case STU_I_BENCH:
+		Studio_Piece( out[n++], 1, 0, 3, 6, 8, 4, STUT_PLANK );
+		Studio_Piece( out[n++], 6, 0, 4, 7, 8, 7, STUT_PLANK );
+		if( clip ) { Studio_Piece( out[n++], 2, 0, 0, 7, 8, 3 ); break; }
+		for( int k = 0; k < 2; k++ ) { Studio_Piece( out[n++], 1, k ? 6 : 1, 0, 2, k ? 7 : 2, 3, STUT_IRON ); Studio_Piece( out[n++], 6, k ? 6 : 1, 0, 7, k ? 7 : 2, 4, STUT_IRON ); }
+		break;
+	case STU_I_TRASH:
+		Studio_Piece( out[n++], 2, 2, 0, 6, 6, 6, STUT_TRASH );
+		if( !clip ) Studio_Piece( out[n++], 1, 1, 6, 7, 7, 7, STUT_TRASH );
+		break;
+	case STU_I_HYDRANT:
+		Studio_Piece( out[n++], 3, 3, 0, 5, 5, 6, STUT_HYDRANT );
+		if( clip ) break;
+		Studio_Piece( out[n++], 2, 2, 0, 6, 6, 1, STUT_HYDRANT );
+		Studio_Piece( out[n++], 3, 2, 3, 5, 6, 4, STUT_HYDRANT );
+		Studio_Piece( out[n++], 2, 3, 3, 3, 5, 5, STUT_HYDRANT );
+		break;
+	case STU_I_CONE:
+		Studio_Piece( out[n++], 1, 1, 0, 7, 7, 1, STUT_CONE );
+		if( clip ) { Studio_Piece( out[n++], 3, 3, 1, 5, 5, 6 ); break; }
+		Studio_Piece( out[n++], 2, 2, 1, 6, 6, 3, STUT_CONE );
+		Studio_Piece( out[n++], 3, 3, 3, 5, 5, 6, STUT_CONE );
+		break;
+	case STU_I_AIRCON:
+		Studio_Piece( out[n++], 4, 0, 1, 8, 8, 7, STUT_CARWHITE );
+		out[0].end = 0; out[0].endTex = STUT_AIRCON;
+		break;
+	case STU_I_MANHOLE: if( !clip ) { Studio_RoundPiece( out[n++], 2, 0, 1, STUT_MANHOLE ); } break;
+	case STU_I_SIGN:
+		Studio_Piece( out[n++], 4, 3, 0, 5, 5, 8, STUT_IRON );
+		if( clip ) break;
+		Studio_Piece( out[n++], 3, 0, 0, 4, 8, 8, STUT_IRON );
+		out[1].end = 0; out[1].endTex = STUT_SIGN;
+		break;
+	}
+	for( int i = 0; i < n; i++ ) Studio_TurnPiece( out[i], Studio_ItemDir( b ));
+	return n;
+}
+
+static int Studio_Shape2Pieces( int b, studioPiece_t *out )
+{
+	const int mat = Studio_ShapeMaterial( b ), kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
+	int n = 1;
+	switch( kind )
+	{
+	case STU_UPRIGHT:
+		Studio_Piece( out[0], 0, 0, 0, 8, 8, 8 );
+		if( dir < 2 ) out[0].lo[dir] = 4; else out[0].hi[dir - 2] = 4;
+		return 1;
+	case STU_ROUND:
+		Studio_RoundPiece( out[0], dir, 0, 8, dir < 2 ? Studio_BlockTexture( mat, 1 ) : -1 );
+		if( dir < 2 ) { out[0].end = dir; out[0].endTex = Studio_BlockTexture( mat, 0 ); }
+		return 1;
+	case STU_QUARTER: // the middle of the circle is a corner of the cell
+	{
+		const int a = dir >> 2, u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2, su = ( dir & 1 ) ? -1 : 1, sv = ( dir & 2 ) ? -1 : 1;
+		static const int side[3][3] = { { 4, 1, 32 }, { 1, 1, 11 }, { 1, 4, 32 } };
+		Studio_Piece( out[0], 0, 0, 0, 8, 8, 8, a < 2 ? Studio_BlockTexture( mat, 1 ) : -1 );
+		for( int i = 0; i < 3; i++ )
+			Studio_AddCut( out[0], u, su * side[i][0], v, sv * side[i][1], side[i][2] - ( su < 0 ? 8 * side[i][0] : 0 ) - ( sv < 0 ? 8 * side[i][1] : 0 ));
+		if( a < 2 ) { out[0].end = a; out[0].endTex = Studio_BlockTexture( mat, 0 ); }
+		return 1;
+	}
+	}
+	// like the first shapes, with another material or upside down
+	n = Studio_ShapePieces( Studio_MakeShape( STU_STONE, kind, dir ), out );
+	for( int i = 0; i < n; i++ )
+	{
+		if( Studio_ShapeFlipped( b )) { Studio_FlipPiece( out[i] ); continue; }
+		if( !out[i].n[2] ) continue;
+		Studio_FlipPiece( out[i] ); // twice: the slope is kept as a cut
+		Studio_FlipPiece( out[i] );
+	}
+	return n;
+}
+
 static int Studio_MiniPieces( int b, studioPiece_t *out )
 {
-	uint8_t part[8];
+	studioPart_t part[8];
 	Studio_MiniParts( b, part );
 	int n = 0, done = 0;
 	for( int i = 0; i < 8; i++ )
@@ -852,6 +1105,23 @@ static int Studio_MiniPieces( int b, studioPiece_t *out )
 			p.block = v == STU_GRASS ? Studio_MakeShape( v, STU_HALF, 0 ) : v; // the grass border fits only whole blocks
 			p.fine = Studio_FinePicture( v );
 			out[n++] = p;
+			continue;
+		}
+		if( Studio_IsShape2( v ))
+		{
+			// the big one, made smaller. Stairs have two steps
+			studioPiece_t big[STU_PIECES];
+			const int num = Studio_Shape2Pieces( v, big ), jump = Studio_ShapeKind( v ) == STU_STAIRS ? 2 : 1;
+			for( int j = 0; j < num && n < STU_PIECES; j += jump )
+			{
+				p = big[j];
+				if( jump == 2 ) for( int k = 0; k < 3; k++ ) { p.lo[k] = std::min( p.lo[k], big[j + 1].lo[k] ); p.hi[k] = std::max( p.hi[k], big[j + 1].hi[k] ); }
+				for( int k = 0; k < 3; k++ ) { p.lo[k] = p.lo[k] / 2 + o[k]; p.hi[k] = ( p.hi[k] + 1 ) / 2 + o[k]; }
+				for( int c = 0; c < p.cuts; c++ ) for( int k = 0; k < 3; k++ ) { p.cut[c].n[k] *= 2; p.cut[c].d += p.cut[c].n[k] * o[k]; }
+				p.block = v;
+				p.fine = Studio_FinePicture( Studio_ShapeMaterial( v ));
+				out[n++] = p;
+			}
 			continue;
 		}
 		const int kind = Studio_ShapeKind( v ), dir = Studio_ShapeDir( v ), a = dir & 1;
@@ -882,10 +1152,12 @@ static int Studio_MiniPieces( int b, studioPiece_t *out )
 	return n;
 }
 
-int Studio_ShapePieces( int model, studioPiece_t out[STU_PIECES] )
+int Studio_ShapePieces( int model, studioPiece_t out[STU_PIECES], bool clip )
 {
 	const int b = model % STU_JOIN;
 	if( Studio_IsMini( b )) return Studio_MiniPieces( b, out );
+	if( Studio_IsShape2( b )) return Studio_Shape2Pieces( b, out );
+	if( Studio_Item( b ) >= 0 && b != STU_CAGEDOOR ) return Studio_ItemPieces( b, model / STU_JOIN, out, clip );
 	if( Studio_IsDecor( b )) return Studio_DecorPieces( b, model / STU_JOIN, out );
 	if( !Studio_IsShape( b )) return 0;
 	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b ), a = dir & 1;
@@ -913,13 +1185,13 @@ int Studio_ShapePieces( int model, studioPiece_t out[STU_PIECES] )
 
 int Studio_ShapeFill( int model, float x0, float y0, float x1, float y1, float span[STU_PIECES][2] )
 {
-	if( !Studio_IsMini( model % STU_JOIN ))
+	if( !Studio_IsOpen( model % STU_JOIN ))
 	{
 		span[0][0] = 0; span[0][1] = Studio_ShapeTop( model, x0, y0, x1, y1 );
 		return span[0][1] > 0;
 	}
 	studioPiece_t pc[STU_PIECES];
-	const int num = Studio_ShapePieces( model, pc );
+	const int num = Studio_ShapePieces( model, pc, true );
 	int n = 0;
 	for( int i = 0; i < num; i++ )
 	{
@@ -934,6 +1206,18 @@ int Studio_ShapeFill( int model, float x0, float y0, float x1, float y1, float s
 			hi = std::min( hi, ( p.d - p.n[a] * at ) / p.n[2] * 0.125f );
 			if( hi <= lo ) continue;
 		}
+		bool none = false;
+		for( int k = 0; k < p.cuts; k++ )
+		{
+			// the corner of the rectangle where this side leaves the most
+			const studioCut_t &c = p.cut[k];
+			const float x = c.n[0] > 0 ? std::max( x0 * 8, (float)p.lo[0] ) : std::min( x1 * 8, (float)p.hi[0] ), y = c.n[1] > 0 ? std::max( y0 * 8, (float)p.lo[1] ) : std::min( y1 * 8, (float)p.hi[1] );
+			const float left = c.d - c.n[0] * x - c.n[1] * y;
+			if( !c.n[2] ) none |= left <= 0;
+			else if( c.n[2] > 0 ) hi = std::min( hi, left / c.n[2] * 0.125f );
+			else lo = std::max( lo, left / c.n[2] * 0.125f );
+		}
+		if( none || hi <= lo ) continue;
 		int k = n++;
 		for( ; k > 0 && span[k - 1][0] > lo; k-- ) { span[k][0] = span[k - 1][0]; span[k][1] = span[k - 1][1]; }
 		span[k][0] = lo; span[k][1] = hi;
@@ -948,7 +1232,7 @@ int Studio_ShapeFill( int model, float x0, float y0, float x1, float y1, float s
 float Studio_ShapeTop( int model, float x0, float y0, float x1, float y1 )
 {
 	const int b = model % STU_JOIN;
-	if( Studio_IsMini( b ))
+	if( Studio_IsOpen( b ))
 	{
 		float span[STU_PIECES][2];
 		const int n = Studio_ShapeFill( model, x0, y0, x1, y1, span );
@@ -971,22 +1255,126 @@ float Studio_ShapeTop( int model, float x0, float y0, float x1, float y1 )
 	return kind == STU_SLOPE ? t : ( kind == STU_SLOPE_LOW ? t * 0.5f : 0.5f + t * 0.5f );
 }
 
-static int Studio_PieceTexture( int block, const studioPiece_t &p, int side ) { return p.tex >= 0 ? p.tex : Studio_BlockTexture( p.block ? p.block : block, side ); }
+// side: 0 top, 1 side, 2 bottom
+static int Studio_PieceTexture( int block, const studioPiece_t &p, int axis, int side ) { return p.end >= 0 && p.end == axis ? p.endTex : p.tex >= 0 ? p.tex : Studio_BlockTexture( p.block ? p.block : block, side ); }
+
+// strongest axis of a side, for its picture; slopes: from above
+static int Studio_MainAxis( const int n[3] )
+{
+	const int x = abs( n[0] ), y = abs( n[1] ), z = abs( n[2] );
+	return z >= x && z >= y ? 2 : ( x >= y ? 0 : 1 );
+}
+
+// sides of a piece with cuts: each one is a polygon, given as quads
+static int Studio_CutQuads( int block, const studioPiece_t &p, studioQuad_t *out, int most )
+{
+	typedef std::array<float, 3> point_t;
+	std::vector<studioCut_t> side;
+	for( int k = 0; k < 6; k++ )
+	{
+		studioCut_t c;
+		memset( &c, 0, sizeof( c ));
+		c.n[k / 2] = ( k & 1 ) ? -1 : 1;
+		c.d = ( k & 1 ) ? -p.lo[k / 2] : p.hi[k / 2];
+		side.push_back( c );
+	}
+	side.insert( side.end(), p.cut, p.cut + p.cuts );
+	int num = 0;
+	for( size_t s = 0; s < side.size(); s++ )
+	{
+		const studioCut_t &c = side[s];
+		const int a = Studio_MainAxis( c.n ), u = a == 0 ? 1 : 0, v = a == 2 ? 1 : 2;
+		std::vector<point_t> poly( 4 ), next;
+		for( int k = 0; k < 4; k++ )
+		{
+			poly[k][u] = ( k == 1 || k == 2 ) ? 40.0f : -40.0f;
+			poly[k][v] = k >= 2 ? 40.0f : -40.0f;
+			poly[k][a] = ( c.d - c.n[u] * poly[k][u] - c.n[v] * poly[k][v] ) / c.n[a];
+		}
+		for( size_t o = 0; o < side.size() && poly.size() >= 3; o++ )
+		{
+			if( o == s ) continue;
+			const studioCut_t &q = side[o];
+			next.clear();
+			for( size_t k = 0; k < poly.size(); k++ )
+			{
+				const point_t &e = poly[k], &f = poly[( k + 1 ) % poly.size()];
+				const float de = q.n[0] * e[0] + q.n[1] * e[1] + q.n[2] * e[2] - q.d, df = q.n[0] * f[0] + q.n[1] * f[1] + q.n[2] * f[2] - q.d;
+				if( de <= 0.001f ) next.push_back( e );
+				if(( de > 0.001f && df < -0.001f ) || ( de < -0.001f && df > 0.001f ))
+				{
+					point_t m;
+					for( int x = 0; x < 3; x++ ) m[x] = e[x] + ( f[x] - e[x] ) * de / ( de - df );
+					next.push_back( m );
+				}
+			}
+			poly.swap( next );
+		}
+		// corners that fell together
+		next.clear();
+		for( size_t k = 0; k < poly.size(); k++ )
+		{
+			const point_t &e = poly[k], &f = poly[( k + 1 ) % poly.size()];
+			if( fabsf( e[0] - f[0] ) + fabsf( e[1] - f[1] ) + fabsf( e[2] - f[2] ) > 0.01f ) next.push_back( e );
+		}
+		if( next.size() < 3 ) continue;
+		studioQuad_t q;
+		memset( &q, 0, sizeof( q ));
+		const float l = sqrtf( (float)( c.n[0] * c.n[0] + c.n[1] * c.n[1] + c.n[2] * c.n[2] ));
+		for( int k = 0; k < 3; k++ ) q.n[k] = c.n[k] / l;
+		q.axis = a;
+		q.side = s < 6 ? (int)s : 6;
+		q.border = s < 6 && (( s & 1 ) ? p.lo[a] == 0 : p.hi[a] == 8 );
+		q.tex = Studio_PieceTexture( block, p, s < 6 ? a : -1, a == 2 ? ( c.n[2] > 0 ? 0 : 2 ) : 1 );
+		q.fine = p.fine;
+		for( size_t k = 1; k + 1 < next.size() && num < most; k += 2 )
+		{
+			const size_t at[4] = { 0, k, k + 1, std::min( k + 2, next.size() - 1 ) };
+			for( int i = 0; i < 4; i++ ) for( int x = 0; x < 3; x++ ) q.p[i][x] = next[at[i]][x] * 0.125f;
+			out[num++] = q;
+		}
+	}
+	return num;
+}
 
 int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 {
 	studioPiece_t pc[STU_PIECES];
 	const int b = model % STU_JOIN, num = Studio_ShapePieces( model, pc );
-	uint8_t part[8];
+	studioPart_t part[8];
 	const bool mini = Studio_IsMini( b );
 	if( mini ) Studio_MiniParts( b, part );
-	const bool shape = Studio_IsShape( b );
+	if( Studio_IsSheet( b ))
+	{
+		// flat pictures, seen from both sides
+		for( int i = 0; i < num; i++ )
+		{
+			const studioPiece_t &p = pc[i];
+			const bool vine = Studio_Item( b ) == STU_I_VINE;
+			if( !vine && num > 1 && i == num - 1 ) break; // the post in the middle of a corner
+			studioQuad_t &q = out[i];
+			memset( &q, 0, sizeof( q ));
+			const int a = vine ? Studio_ItemDir( b ) & 1 : ( p.hi[0] - p.lo[0] == 2 ? 0 : 1 ), u = 1 - a;
+			const float at = vine ? ( Studio_ItemDir( b ) < 2 ? 0.96f : 0.04f ) : 0.5f;
+			for( int k = 0; k < 4; k++ )
+			{
+				q.p[k][a] = at;
+				q.p[k][u] = (( k == 1 || k == 2 ) ? p.hi[u] : p.lo[u] ) * 0.125f;
+				if( !vine && num > 1 && q.p[k][u] > 0.1f && q.p[k][u] < 0.9f ) q.p[k][u] = 0.5f;
+				q.p[k][2] = k >= 2 ? 1.0f : 0.0f;
+			}
+			q.axis = a; q.side = 6; q.n[a] = 1.0f; q.tex = Studio_ItemTexture( Studio_Item( b ));
+		}
+		return Studio_Item( b ) == STU_I_VINE || num == 1 ? num : num - 1;
+	}
+	const bool shape = Studio_IsShape1( b );
 	const int kind = shape ? Studio_ShapeKind( b ) : (int)STU_HALF, a = shape ? Studio_ShapeDir( b ) & 1 : 0, o = 1 - a;
 	const bool back = shape && Studio_ShapeDir( b ) >= 2 && kind != STU_HALF;
 	int n = 0;
 	for( int i = 0; i < num; i++ )
 	{
 		const studioPiece_t &p = pc[i];
+		if( p.cuts ) { n += Studio_CutQuads( b, p, out + n, STU_QUADS - n ); continue; }
 		if( mini && p.n[2] )
 		{
 			// a small slope: the big one, made smaller
@@ -1024,7 +1412,7 @@ int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 					}
 					if( !open ) continue;
 				}
-				q.side = side;
+				q.side = side; q.axis = ax;
 				q.n[ax] = neg ? -1.0f : 1.0f;
 				for( int k = 0; k < 4; k++ )
 				{
@@ -1033,7 +1421,7 @@ int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 					q.p[k][v] = ( k >= 2 ? p.hi[v] : p.lo[v] ) * 0.125f;
 				}
 				q.border = neg ? p.lo[ax] == 0 : p.hi[ax] == 8;
-				q.tex = Studio_PieceTexture( b, p, ax == 2 ? ( neg ? 2 : 0 ) : 1 );
+				q.tex = Studio_PieceTexture( b, p, ax, ax == 2 ? ( neg ? 2 : 0 ) : 1 );
 				q.fine = p.fine;
 				out[n++] = q;
 			}
@@ -1050,7 +1438,7 @@ int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 			memset( &q, 0, sizeof( q ));
 			const int ax = side / 2;
 			const bool neg = ( side & 1 ) != 0;
-			q.side = side;
+			q.side = side; q.axis = ax;
 			q.n[ax] = neg ? -1.0f : 1.0f;
 			if( ax == 2 )
 			{
@@ -1100,10 +1488,24 @@ int Studio_ShapeQuads( int model, studioQuad_t out[STU_QUADS] )
 	return n;
 }
 
+const char *Studio_BlockSound( int b )
+{
+	static const char *const sounds[STU_LASTBLOCK + 1] = { "", "Dirt", "Dirt", "Concrete", "Concrete", "Wood", "Wood", "Metal", "Concrete", "Dirt", "Wood", "Dirt", "Concrete", "Tile", "Concrete", "Water", "Snow",
+		"Wood", "Dirt", "Concrete", "Tile", "Tile", "Tile", "Dirt", "Dirt", "Metal", "Tile", "Dirt", "Wood", "Dirt", "Glass", "Tile" };
+	static const char *const decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] = { "Wood", "Metal", "Glass", "Wood", "Wood", "Wood", "Metal", "Dirt", "Dirt", "-", "-", "-", "-", "-", "Wood", "Metal", "-" };
+	b = Studio_ShapeMaterial( b );
+	if( Studio_IsBlock2( b )) return s_blocks2[b - STU_BLOCK2_FIRST].sound;
+	if( Studio_Item( b ) >= 0 ) { const studioItem_t *i = Studio_ItemInfo( Studio_Item( b )); return i ? i->sound : "-"; }
+	if( b >= STU_FIRSTDECOR && b <= STU_LASTDECOR ) return decor[b - STU_FIRSTDECOR];
+	return b > 0 && b <= STU_LASTBLOCK ? sounds[b] : "-";
+}
+
 const char *Studio_BlockName( int b )
 {
 	b = Studio_ShapeMaterial( b );
-	if( Studio_IsDevice( b )) return s_devName[b - STU_DEV_CT];
+	if( Studio_IsDevice( b )) return s_devName[Studio_DevIndex( b )];
+	if( Studio_IsBlock2( b )) return s_blocks2[b - STU_BLOCK2_FIRST].name;
+	if( Studio_Item( b ) >= 0 ) { const studioItem_t *i = Studio_ItemInfo( Studio_Item( b )); return i ? i->name : ""; }
 	if( Studio_IsDecor( b )) return s_decor[b - STU_FIRSTDECOR].name;
 	return ( b >= 0 && b <= STU_LASTBLOCK ) ? s_blocks[b].name : "";
 }
@@ -1111,13 +1513,15 @@ const char *Studio_BlockName( int b )
 int Studio_BlockTexture( int b, int side )
 {
 	if( Studio_IsMini( b )) b = Studio_MiniMain( b );
-	if( Studio_IsDevice( b )) return STUT_DEV_CT + ( b - STU_DEV_CT );
+	if( Studio_IsDevice( b )) return STUT_DEV_CT + Studio_DevIndex( b );
+	if( Studio_Item( b ) >= 0 ) { const studioItem_t *i = Studio_ItemInfo( Studio_Item( b )); return !i ? 0 : ( side == 1 ? i->side : i->top ); }
 	if( Studio_IsDecor( b )) return side == 1 ? s_decor[b - STU_FIRSTDECOR].side : s_decor[b - STU_FIRSTDECOR].top;
 	if( Studio_IsShape( b ))
 	{
 		b = Studio_ShapeMaterial( b );
 		if( b == STU_GRASS && side == 1 ) return STUT_DIRT; // the grass border fits only whole blocks
 	}
+	if( Studio_IsBlock2( b )) { const studioBlock2_t &q = s_blocks2[b - STU_BLOCK2_FIRST]; return side == 0 ? q.top : ( side == 1 ? q.side : q.bottom ); }
 	if( b < 0 || b > STU_LASTBLOCK ) return 0;
 	return side == 0 ? s_blocks[b].top : ( side == 1 ? s_blocks[b].side : s_blocks[b].bottom );
 }
@@ -1200,9 +1604,39 @@ int CStudioMap::Model( int x, int y, int z ) const
 	for( int k = 0; k < 4; k++ )
 	{
 		const int n = Get( x + s_dirX[k], y + s_dirY[k], z );
-		if( Studio_IsSolid( n ) || ( b == STU_WINDOW ? Studio_IsGlass( n ) : n == STU_FENCE || n == STU_RAILING )) arms |= 1 << k;
+		if( Studio_IsSolid( n ) || ( b == STU_WINDOW ? Studio_IsGlass( n ) : Studio_IsBars( b ) ? Studio_IsBars( n ) || n == STU_CAGEDOOR : n == STU_FENCE || n == STU_RAILING )) arms |= 1 << k;
+	}
+	if( Studio_IsBars( b ))
+	{
+		// only joined on one side: goes through to the other one, like a wall
+		if( arms == 1 || arms == 4 ) arms = 5;
+		if( arms == 2 || arms == 8 ) arms = 10;
+		if( Get( x, y, z + 1 ) == b ) arms |= 16;
+		if( Get( x, y, z - 1 ) == b ) arms |= 32;
 	}
 	return b + arms * STU_JOIN;
+}
+
+void CStudioMap::Turn( int mirror, int turn )
+{
+	turn &= 3;
+	const int nx = ( turn & 1 ) ? sy : sx, ny = ( turn & 1 ) ? sx : sy;
+	std::vector<studioCell_t> out( cells.size(), STU_AIR );
+	std::map<int, int> known;
+	for( int z = 0; z < sz; z++ ) for( int y = 0; y < sy; y++ ) for( int x = 0; x < sx; x++ )
+	{
+		const int b = cells[Index( x, y, z )];
+		if( !b ) continue;
+		std::map<int, int>::const_iterator i = known.find( b );
+		const int to = i != known.end() ? i->second : ( known[b] = Studio_Transform( b, turn, mirror ));
+		int px = x, py = y;
+		for( int k = 0, w = sy; k < turn; k++, w = w == sy ? sx : sy ) { const int t = px; px = w - 1 - py; py = t; }
+		if( mirror & 1 ) px = nx - 1 - px;
+		if( mirror & 2 ) py = ny - 1 - py;
+		out[(( mirror & 4 ? sz - 1 - z : z ) * ny + py ) * nx + px] = (studioCell_t)to;
+	}
+	sx = nx; sy = ny;
+	cells.swap( out );
 }
 
 int CStudioMap::NumBlocks( void ) const
@@ -1489,9 +1923,11 @@ void CStudioMap::Create( int size, int groundType, int skyType, int blockUnit )
 // version 1: blocks of 40 units, no shapes; version 2: the block size is in the high byte of the sky;
 // version 3: length and name of the sky box before the cells
 // version 4: like 3 (the name can be empty), then the divided blocks: number, 8 parts each; cells have two bytes
+// version 6: like 5, for all maps with newer blocks: before the kind of land one byte tells if the map is endless; the
+//            parts of the divided blocks have two bytes, and these blocks start at STU_MINI_FIRST
 // version 5: like 4, for endless maps: kind of the new land and the blocks added so far (2 x 4 bytes) after the name
 // ---------------------------------------------------------------------------
-#define STU_FILE_VERSION 5
+#define STU_FILE_VERSION 6
 
 static void PutLE( bytes_t &b, uint32_t v, int n ) { for( int i = 0; i < n; i++ ) b.push_back( (uint8_t)( v >> ( i * 8 ))); }
 static uint32_t GetLE( const uint8_t *p, int n ) { uint32_t v = 0; for( int i = 0; i < n; i++ ) v |= (uint32_t)p[i] << ( i * 8 ); return v; }
@@ -1501,17 +1937,26 @@ void CStudioMap::Save( bytes_t &out ) const
 	// the divided blocks of this map get their own numbers in the file
 	std::map<int, int> mini;
 	std::vector<int> list;
-	bool more = false;
+	bool more = false, newest = false;
 	for( size_t i = 0; i < cells.size(); i++ )
 	{
 		const int b = cells[i];
+		newest |= b == STU_DEV_RANDOM || ( b >= STU_BLOCK2_FIRST && !Studio_IsMini( b ));
 		more |= b > STU_REED && b < STU_SHAPE_FIRST; // not known in older versions
-		if( Studio_IsMini( b ) && mini.insert( std::make_pair( b, STU_MINI_FIRST + (int)list.size( ))).second ) list.push_back( b );
+		if( Studio_IsMini( b ) && mini.insert( std::make_pair( b, (int)list.size( ))).second ) list.push_back( b );
 	}
-	more |= !list.empty() || endless;
+	for( size_t i = 0; i < list.size() && !newest; i++ )
+	{
+		studioPart_t part[8];
+		Studio_MiniParts( list[i], part );
+		for( int k = 0; k < 8; k++ ) newest |= part[k] >= STU_BLOCK2_FIRST;
+	}
+	newest |= list.size() > 65535 - STU_MINI_FIRST;
+	more |= !list.empty() || endless || newest;
+	const int first = newest ? (int)STU_MINI_FIRST : (int)STU_MINI_FILE4; // number of the first divided block in the file
 	out.clear();
 	out.push_back( 'X' ); out.push_back( 'S' ); out.push_back( 'T' ); out.push_back( 'U' );
-	PutLE( out, endless ? 5 : more ? 4 : ( skyName.empty() ? 2 : 3 ), 4 ); // a map without the new part can still be opened by older versions
+	PutLE( out, newest ? 6 : endless ? 5 : more ? 4 : ( skyName.empty() ? 2 : 3 ), 4 ); // a map without the new part can still be opened by older versions
 	PutLE( out, sx, 2 ); PutLE( out, sy, 2 ); PutLE( out, sz, 2 ); PutLE( out, sky | unit << 8, 2 );
 	PutLE( out, NumBlocks(), 4 );
 	std::string t = title.substr( 0, 63 );
@@ -1523,7 +1968,8 @@ void CStudioMap::Save( bytes_t &out ) const
 		out.push_back( (uint8_t)s.size( ));
 		out.insert( out.end(), s.begin(), s.end( ));
 	}
-	if( endless )
+	if( newest ) PutLE( out, endless, 1 );
+	if( endless || newest )
 	{
 		PutLE( out, ground, 1 );
 		PutLE( out, grown[0], 4 ); PutLE( out, grown[1], 4 );
@@ -1533,9 +1979,9 @@ void CStudioMap::Save( bytes_t &out ) const
 		PutLE( out, (uint32_t)list.size(), 2 );
 		for( size_t i = 0; i < list.size(); i++ )
 		{
-			uint8_t part[8];
+			studioPart_t part[8];
 			Studio_MiniParts( list[i], part );
-			out.insert( out.end(), part, part + 8 );
+			for( int k = 0; k < 8; k++ ) PutLE( out, part[k], newest ? 2 : 1 );
 		}
 	}
 	for( size_t i = 0; i < cells.size( ); )
@@ -1543,7 +1989,7 @@ void CStudioMap::Save( bytes_t &out ) const
 		size_t e = i + 1;
 		while( e < cells.size() && cells[e] == cells[i] && e - i < 255 ) e++;
 		out.push_back( (uint8_t)( e - i ));
-		if( more ) PutLE( out, Studio_IsMini( cells[i] ) ? mini[cells[i]] : cells[i], 2 );
+		if( more ) PutLE( out, Studio_IsMini( cells[i] ) ? first + mini[cells[i]] : cells[i], 2 );
 		else out.push_back( (uint8_t)cells[i] );
 		i = e;
 	}
@@ -1580,8 +2026,14 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 			if( (uint8_t)box[i] <= 32 || strchr( "\"\\/:;*?", box[i] )) { box.clear(); break; }
 	}
 	int land = STU_GROUND_EDGE, added[2] = { 0, 0 };
-	const bool grows = GetLE( d + 4, 4 ) >= 5;
-	if( grows )
+	const int version = GetLE( d + 4, 4 );
+	bool grows = version == 5;
+	if( version >= 6 )
+	{
+		if( at >= len ) return false;
+		grows = d[at++] != 0;
+	}
+	if( version >= 5 )
 	{
 		if( at + 9 > len ) return false;
 		if( d[at] < STU_GROUND_COUNT ) land = d[at];
@@ -1589,15 +2041,25 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 		for( int i = 0; i < 2; i++ ) added[i] = Clamp( (int)GetLE( d + at + 1 + i * 4, 4 ), -100000, 100000 );
 		at += 9;
 	}
-	const int wide = GetLE( d + 4, 4 ) >= 4 ? 2 : 1; // bytes of a cell
+	const int wide = version >= 4 ? 2 : 1, partWide = version >= 6 ? 2 : 1; // bytes of a cell, of a small block
+	const int first = version >= 6 ? (int)STU_MINI_FIRST : (int)STU_MINI_FILE4;
 	std::vector<int> mini;
 	if( wide == 2 )
 	{
 		if( at + 2 > len ) return false;
 		const int num = GetLE( d + at, 2 );
 		at += 2;
-		if( num > 65535 - STU_MINI_FIRST || at + num * 8 > len ) return false;
-		for( int i = 0; i < num; i++, at += 8 ) mini.push_back( std::max( Studio_MiniCell( d + at ), 0 ));
+		if( num > 65535 - first || at + num * 8 * partWide > len ) return false;
+		for( int i = 0; i < num; i++ )
+		{
+			studioPart_t part[8];
+			for( int k = 0; k < 8; k++, at += partWide )
+			{
+				part[k] = (studioPart_t)GetLE( d + at, partWide );
+				if( !Studio_IsValid( part[k] )) part[k] = STU_AIR;
+			}
+			mini.push_back( std::max( Studio_MiniCell( part ), 0 ));
+		}
 	}
 	std::vector<studioCell_t> c;
 	c.reserve( x * y * z );
@@ -1605,7 +2067,7 @@ bool CStudioMap::Load( const uint8_t *d, int len )
 	{
 		if( c.size() + d[i] > (size_t)( x * y * z )) return false;
 		int b = GetLE( d + i + 1, wide );
-		if( Studio_IsMini( b )) b = b - STU_MINI_FIRST < (int)mini.size() ? mini[b - STU_MINI_FIRST] : (int)STU_AIR;
+		if( b >= first ) b = b - first < (int)mini.size() ? mini[b - first] : (int)STU_AIR;
 		else if( !Studio_IsValid( b )) b = STU_AIR;
 		c.insert( c.end(), d[i], (studioCell_t)b );
 	}
@@ -1632,12 +2094,18 @@ static bool Studio_RayShape( int model, const float org[3], const float dir[3], 
 	{
 		float t0 = -1e30f, t1 = 1e30f;
 		int best = -1;
-		for( int k = 0; k < 7; k++ )
+		for( int k = 0; k < 7 + pc[i].cuts; k++ )
 		{
 			float d, v; // distance in front of the plane, speed away from it
-			if( k == 6 )
+			if( k > 6 )
 			{
-				if( !pc[i].n[2] ) break;
+				const studioCut_t &c = pc[i].cut[k - 7];
+				d = -c.d * 0.125f; v = 0;
+				for( int a = 0; a < 3; a++ ) { d += c.n[a] * org[a]; v += c.n[a] * dir[a]; }
+			}
+			else if( k == 6 )
+			{
+				if( !pc[i].n[2] ) continue;
 				d = v = 0;
 				for( int a = 0; a < 3; a++ ) { d += pc[i].n[a] * org[a]; v += pc[i].n[a] * dir[a]; }
 				d -= pc[i].d * 0.125f;
@@ -1663,8 +2131,15 @@ static bool Studio_RayShape( int model, const float org[3], const float dir[3], 
 			for( int a = 0; a < 3; a++ ) n[a] = pc[i].n[a] / l;
 			axis = 2; side = 1;
 		}
+		else if( best > 6 )
+		{
+			const studioCut_t &c = pc[i].cut[best - 7];
+			const float l = sqrtf( (float)( c.n[0] * c.n[0] + c.n[1] * c.n[1] + c.n[2] * c.n[2] ));
+			for( int a = 0; a < 3; a++ ) n[a] = c.n[a] / l;
+			axis = Studio_MainAxis( c.n ); side = c.n[axis] < 0 ? -1 : 1;
+		}
 		else { axis = best / 2; side = ( best & 1 ) ? -1 : 1; n[axis] = (float)side; }
-		tex = Studio_PieceTexture( b, pc[i], axis == 2 ? ( side > 0 ? 0 : 2 ) : 1 );
+		tex = Studio_PieceTexture( b, pc[i], best < 6 ? axis : -1, axis == 2 ? ( side > 0 ? 0 : 2 ) : 1 );
 		fine = pc[i].fine;
 	}
 	return found;
@@ -1734,6 +2209,32 @@ bool CStudioMap::Ray( const float org[3], const float dir[3], float maxDist, stu
 					return true;
 				}
 			}
+			if( Studio_IsSheet( b ) && clear )
+			{
+				// flat picture: through its holes, but the whole cell side when a place for a block is looked for
+				const float o[3] = { org[0] - c[0], org[1] - c[1], org[2] - c[2] };
+				studioQuad_t quads[5];
+				const int num = Studio_ShapeQuads( Model( c[0], c[1], c[2] ), quads );
+				float best = maxDist;
+				for( int i = 0; i < num; i++ )
+				{
+					const studioQuad_t &q = quads[i];
+					const int a = q.axis, u = 1 - a;
+					if( fabsf( dir[a] ) < 1e-6f ) continue;
+					const float d = ( q.p[0][a] - o[a] ) / dir[a], pu = o[u] + dir[u] * d, pz = o[2] + dir[2] * d;
+					if( d < 1e-5f || d >= best || pu < q.p[0][u] || pu >= q.p[1][u] || pz < 0 || pz >= 1 ) continue;
+					if( !dev && Studio_Texel( q.tex, pu, -pz )[3] < 128 ) continue;
+					best = d;
+					hit.axis = a; hit.dir = dir[a] > 0 ? -1 : 1; hit.tex = q.tex;
+					hit.n[0] = hit.n[1] = hit.n[2] = 0; hit.n[a] = (float)hit.dir;
+				}
+				if( best < maxDist )
+				{
+					hit.cell[0] = c[0]; hit.cell[1] = c[1]; hit.cell[2] = c[2];
+					hit.dist = best;
+					return true;
+				}
+			}
 			if( Studio_IsModel( b ) || ( clear && ( b == STU_WINDOW || Studio_IsDoor( b ))))
 			{
 				const float o[3] = { org[0] - c[0], org[1] - c[1], org[2] - c[2] };
@@ -1780,7 +2281,38 @@ static stuSun_t Studio_Sun( int sky )
 
 #define STU_AO_RAYS 20
 #define STU_LAMP_RANGE 7.0f
-#define STU_NORMALS 14 // 6 sides (axis * 2 + negative), 4 slopes 1:1, 4 slopes 1:2 (by direction)
+// 6 sides (axis * 2 + negative), 4 slopes 1:1, 4 slopes 1:2 (by direction), then the sides of round blocks and
+// everything upside down
+#define STU_NORMALS1 14
+static const std::vector<std::array<int, 3> > &Studio_Normals( void )
+{
+	static std::vector<std::array<int, 3> > list;
+	if( !list.empty( )) return list;
+	std::vector<std::array<int, 3> > l;
+	const auto add = [&l]( int x, int y, int z ) {
+		const std::array<int, 3> n = { { x, y, z } };
+		if( std::find( l.begin(), l.end(), n ) == l.end( )) l.push_back( n );
+	};
+	for( int f = 0; f < 6; f++ ) { int n[3] = { 0, 0, 0 }; n[f / 2] = ( f & 1 ) ? -1 : 1; add( n[0], n[1], n[2] ); }
+	for( int f = 0; f < 8; f++ ) add( -s_dirX[f & 3], -s_dirY[f & 3], f < 4 ? 1 : 2 );
+	static const int pair[5][2] = { { 1, 1 }, { 1, 2 }, { 2, 1 }, { 1, 4 }, { 4, 1 } };
+	for( int a = 0; a < 3; a++ ) for( int k = 0; k < 5; k++ ) for( int i = 0; i < 4; i++ )
+	{
+		int n[3] = { 0, 0, 0 };
+		n[a == 0 ? 1 : 0] = ( i & 1 ) ? -pair[k][0] : pair[k][0];
+		n[a == 2 ? 1 : 2] = ( i & 2 ) ? -pair[k][1] : pair[k][1];
+		add( n[0], n[1], n[2] );
+	}
+	list.swap( l );
+	return list;
+}
+static int Studio_NormalIndex( const int n[3] )
+{
+	const std::vector<std::array<int, 3> > &l = Studio_Normals();
+	for( size_t i = 0; i < l.size(); i++ ) if( l[i][0] == n[0] && l[i][1] == n[1] && l[i][2] == n[2] ) return (int)i;
+	return 4;
+}
+#define STU_NORMALS 72
 
 struct stuLight_t
 {
@@ -1788,7 +2320,8 @@ struct stuLight_t
 	stuSun_t sun;
 	float normal[STU_NORMALS][3], tangent[STU_NORMALS][2][3];
 	float rays[STU_NORMALS][STU_AO_RAYS][3]; // cosine weighted, one set per normal
-	struct lamp_t { int cell[3]; float p[3]; int kind; float power; }; // kind: lamp, neon lamp, lantern
+	struct lamp_t { int cell[3]; float p[3]; int kind; float power; }; // kind: see LampKind
+	static int LampKind( int b ) { return b == STU_LAMP ? 0 : b == STU_NEON ? 1 : b == STU_NEONPINK ? 3 : b == STU_NEONBLUE ? 4 : Studio_Item( b ) == STU_I_STREETLAMP ? 5 : 2; }
 	std::vector<lamp_t> lamps;
 
 	explicit stuLight_t( const CStudioMap &map ) : m( map ), sun( Studio_Sun( map.sky ))
@@ -1797,7 +2330,18 @@ struct stuLight_t
 		for( int f = 0; f < STU_NORMALS; f++ )
 		{
 			float *n = normal[f], *u = tangent[f][0], *v = tangent[f][1];
-			if( f < 6 )
+			if( f >= STU_NORMALS1 )
+			{
+				if( f >= (int)Studio_Normals().size( )) break;
+				const std::array<int, 3> &q = Studio_Normals()[f];
+				const float l = sqrtf( (float)( q[0] * q[0] + q[1] * q[1] + q[2] * q[2] ));
+				for( int k = 0; k < 3; k++ ) n[k] = q[k] / l;
+				int k0 = 0; // axis that the normal has nothing of
+				while( q[k0] ) k0++;
+				u[k0] = 1.0f;
+				for( int k = 0; k < 3; k++ ) v[k] = n[( k + 1 ) % 3] * u[( k + 2 ) % 3] - n[( k + 2 ) % 3] * u[( k + 1 ) % 3];
+			}
+			else if( f < 6 )
 			{
 				n[f / 2] = ( f & 1 ) ? -1.0f : 1.0f;
 				u[( f / 2 + 1 ) % 3] = 1.0f;
@@ -1820,18 +2364,18 @@ struct stuLight_t
 		for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 		{
 			const int b = m.cells[m.Index( x, y, z )];
-			lamp_t l = { { x, y, z }, { x + 0.5f, y + 0.5f, z + 0.5f }, b == STU_LAMP ? 0 : ( b == STU_NEON ? 1 : 2 ), 1.0f };
+			lamp_t l = { { x, y, z }, { x + 0.5f, y + 0.5f, z + 0.5f }, LampKind( b ), 1.0f };
 			if( Studio_IsLight( b )) lamps.push_back( l );
 			if( !Studio_IsMini( b )) continue;
 			// small lamps, those of one block together
-			uint8_t part[8];
+			studioPart_t part[8];
 			Studio_MiniParts( b, part );
 			float p[3] = { 0, 0, 0 };
 			int n = 0;
 			for( int i = 0; i < 8; i++ )
 			{
 				if( !Studio_IsLight( part[i] )) continue;
-				l.kind = part[i] == STU_LAMP ? 0 : 1;
+				l.kind = LampKind( part[i] );
 				p[0] += x + 0.25f + ( i & 1 ) * 0.5f; p[1] += y + 0.25f + ( i >> 1 & 1 ) * 0.5f; p[2] += z + 0.25f + ( i >> 2 ) * 0.5f;
 				n++;
 			}
@@ -1887,7 +2431,7 @@ struct stuLight_t
 			if( !m.Ray( p, d, len + 1.0f, h ) || h.cell[0] != l.cell[0] || h.cell[1] != l.cell[1] || h.cell[2] != l.cell[2] ) continue;
 			float f = 1.0f - len / STU_LAMP_RANGE;
 			w = ( w * 0.7f + 0.3f ) * f * f * l.power;
-			static const float color[3][3] = { { 210, 180, 120 }, { 150, 190, 215 }, { 170, 120, 62 } }; // lamp, neon lamp, lantern
+			static const float color[6][3] = { { 210, 180, 120 }, { 150, 190, 215 }, { 170, 120, 62 }, { 215, 70, 160 }, { 60, 130, 230 }, { 220, 190, 130 } }; // lamp, neon lamp, lantern, pink, blue, street lamp
 			for( int k = 0; k < 3; k++ ) c[k] += color[l.kind][k] * w;
 		}
 		for( int k = 0; k < 3; k++ ) out[k] = (uint8_t)Clamp( (int)( c[k] + 0.5f ), 6, 255 );
@@ -1959,7 +2503,7 @@ void CStudioMap::Render( uint8_t *rgba, int w, int h, const float org[3], float 
 			const float fog = Clamp(( from - 30 ) / 120.0f, 0.0f, 0.5f ), part = left * ( glass ? 0.3f : ( water ? 0.65f : 1.0f ));
 			for( int k = 0; k < 3; k++ )
 			{
-				const float lm = Studio_IsLight( b ) || hit.tex == STUT_LAMP || hit.tex == STUT_NEON ? 1.2f : ( sun.ambient[k] * amb + sun.sun[k] * sh ) / 190.0f;
+				const float lm = ( Studio_IsLight( b ) && Studio_Item( b ) < 0 ) || ( hit.tex != STUT_LANTERN && Studio_IsLightTexture( hit.tex )) ? 1.2f : ( sun.ambient[k] * amb + sun.sun[k] * sh ) / 190.0f;
 				sum[k] += ( std::min( tc[k] * lm, 255.0f ) * ( 1 - fog ) + skyc[k] * fog ) * part;
 			}
 			left -= part;
@@ -2021,11 +2565,12 @@ void Studio_RenderIcon( int block, uint8_t *rgba, int size )
 				for( int q = 0; q < 3; q++ ) { d[q] /= l; o[q] -= d[q] * 4.0f; }
 				studioHit_t hit;
 				if( !one.Ray( o, d, 20.0f, hit, false, false, true )) continue;
+				const bool thin = Studio_IsSheet( block );
 				float p[3];
 				for( int q = 0; q < 3; q++ ) p[q] = o[q] + d[q] * hit.dist;
 				side = hit.axis == 2 ? 0 : 1;
 				tex = hit.tex;
-				m = hit.axis == 2 ? ( hit.n[2] > 0.99f ? 1.0f : 0.90f ) : ( hit.axis == 0 ? 0.80f : 0.62f );
+				m = thin ? 1.0f : hit.axis == 2 ? ( hit.n[2] > 0.99f ? 1.0f : 0.90f ) : ( hit.axis == 0 ? 0.80f : 0.62f );
 				u = hit.axis == 0 ? p[1] : p[0]; v = hit.axis == 2 ? p[1] : 1.0f - p[2];
 				u = Clamp( u, 0.0f, 0.999f ); v = Clamp( v, 0.0f, 0.999f );
 			}
@@ -2105,7 +2650,9 @@ static stuPlane_t Studio_AxisPlane( int axis, int d )
 static bool Studio_Canonical( stuPlane_t &p )
 {
 	const int a = p.Axis();
-	if( p.n[a == 3 ? 2 : a] > 0 ) return false;
+	int k0 = a;
+	if( a == 3 ) for( k0 = 2; !p.n[k0]; ) k0--;
+	if( p.n[k0] > 0 ) return false;
 	for( int k = 0; k < 3; k++ ) p.n[k] = -p.n[k];
 	p.d = -p.d;
 	return true;
@@ -2236,6 +2783,7 @@ struct stuBrush_t
 {
 	int lo[3], hi[3];
 	int block, tex;            // tex -1: of the block
+	int end, endTex;           // see studioPiece_t
 	bool fine;
 	std::vector<stuPlane_t> p; // outwards
 
@@ -2251,14 +2799,15 @@ struct stuBrush_t
 };
 
 // cells: number of equal cells in a row (from x, y, z along the axis "along")
-static void Studio_Brushes( int block, int x, int y, int z, int along, int cells, int unit, std::vector<stuBrush_t> &out )
+static void Studio_Brushes( int block, int x, int y, int z, int along, int cells, int unit, std::vector<stuBrush_t> &out, bool clip = false )
 {
 	studioPiece_t pc[STU_PIECES];
-	const int num = Studio_ShapePieces( block, pc ), c[3] = { x * unit, y * unit, z * unit }, q = unit / 8;
+	const int num = Studio_ShapePieces( block, pc, clip ), c[3] = { x * unit, y * unit, z * unit }, q = unit / 8;
 	for( int i = 0; i < num; i++ )
 	{
 		stuBrush_t b;
 		b.block = pc[i].block ? pc[i].block : block % STU_JOIN; b.tex = pc[i].tex; b.fine = pc[i].fine;
+		b.end = pc[i].end; b.endTex = pc[i].endTex;
 		for( int a = 0; a < 3; a++ ) { b.lo[a] = c[a] + pc[i].lo[a] * q; b.hi[a] = c[a] + pc[i].hi[a] * q; }
 		b.hi[along] += ( cells - 1 ) * unit;
 		for( int a = 0; a < 3; a++ )
@@ -2273,6 +2822,13 @@ static void Studio_Brushes( int block, int x, int y, int z, int along, int cells
 			stuPlane_t p = { { pc[i].n[0], pc[i].n[1], pc[i].n[2] }, pc[i].d * q };
 			b.p.push_back( p.Moved( c ));
 		}
+		for( int k = 0; k < pc[i].cuts; k++ )
+		{
+			const studioCut_t &w = pc[i].cut[k];
+			stuPlane_t p = { { w.n[0], w.n[1], w.n[2] }, w.d * q };
+			while( !(( p.n[0] | p.n[1] | p.n[2] | p.d ) & 1 )) { for( int a = 0; a < 3; a++ ) p.n[a] /= 2; p.d /= 2; }
+			b.p.push_back( p.Moved( c ));
+		}
 		out.push_back( b );
 	}
 }
@@ -2285,14 +2841,36 @@ static int Studio_MiniAlong( int b ) // -1: none
 	for( int a = 0; a < 3; a++ )
 	{
 		bool all = true;
-		for( int i = 0; i < n && all; i++ ) all = pc[i].lo[a] == 0 && pc[i].hi[a] == 8 && !pc[i].n[a] && ( a < 2 || !pc[i].n[2] );
+		for( int i = 0; i < n && all; i++ ) 
+		{
+			all = pc[i].lo[a] == 0 && pc[i].hi[a] == 8 && !pc[i].n[a] && ( a < 2 || !pc[i].n[2] );
+			for( int k = 0; k < pc[i].cuts; k++ ) all &= !pc[i].cut[k].n[a];
+		}
 		if( all ) return a;
 	}
 	return -1;
 }
-static int Studio_ShapeAlong( int b ) { return Studio_IsMini( b ) ? std::max( Studio_MiniAlong( b ), 0 ) : !Studio_IsShape( b ) || Studio_ShapeKind( b ) == STU_HALF ? 0 : 1 - ( Studio_ShapeDir( b ) & 1 ); }
+static int Studio_ShapeAlong( int b )
+{
+	if( Studio_IsMini( b )) return std::max( Studio_MiniAlong( b ), 0 );
+	if( Studio_Item( b ) == STU_I_BARS || Studio_Item( b ) == STU_I_POLE ) return 2;
+	if( !Studio_IsShape( b )) return 0;
+	const int kind = Studio_ShapeKind( b ), dir = Studio_ShapeDir( b );
+	return kind == STU_HALF ? 0 : ( kind == STU_ROUND ? dir : ( kind == STU_QUARTER ? dir >> 2 : 1 - ( dir & 1 )));
+}
 // shapes with the same number have the same form from side to side, so a row of them is one piece; -1 = never
-static int Studio_ShapeForm( int b ) { return Studio_IsMini( b ) ? ( Studio_MiniAlong( b ) < 0 ? -1 : 2000 + b ) : Studio_IsShape( b ) ? ( b - STU_SHAPE_FIRST ) % STU_VARIANTS : ( Studio_IsCarpet( b ) ? 1000 : -1 ); }
+static int Studio_ShapeForm( int b )
+{
+	return Studio_IsMini( b ) ? ( Studio_MiniAlong( b ) < 0 ? -1 : 2000 + b ) : Studio_IsShape( b ) ? Studio_Variant( b ) :
+		( b == STU_CARPETRED || b == STU_CARPETBLUE ? 1000 : ( Studio_Item( b ) == STU_I_POLE ? 1001 : -1 ));
+}
+static int Studio_ShapeForm( const CStudioMap &m, int x, int y, int z )
+{
+	const int b = m.Get( x, y, z );
+	if( Studio_Item( b ) != STU_I_BARS ) return Studio_ShapeForm( b );
+	const int arms = m.Model( x, y, z ) / STU_JOIN;
+	return ( arms & 48 ) == 48 ? 1100 + arms : -1; // the middle of a high cage
+}
 
 // kd tree over the grid (hull 0) or over the grid grown by a player box (clip hulls)
 struct stuTree_t
@@ -2542,6 +3120,7 @@ struct stuFace_t
 	int normal;                            // index, see stuLight_t
 	std::vector<std::array<int, 3> > v;    // corners, units * STU_FIX
 	int tex, leaf, node;
+	std::vector<int> also;                 // more leafs that see it, see Studio_MergeFaces
 	bool fine;                             // picture at half the size
 	stuFace_t() : fine( false ) {}
 };
@@ -2626,19 +3205,21 @@ static void Studio_PushFace( const stuTree_t &T, int code, const stuPoly_t &poly
 // sides of the stairs, slopes and half blocks
 static void Studio_ShapeFaces( const CStudioMap &m, const stuTree_t &T, int root, std::vector<stuFace_t> &faces )
 {
-	const int step[3] = { 1, m.sx, m.sx * m.sy }, size[3] = { m.sx, m.sy, m.sz };
+	const int size[3] = { m.sx, m.sy, m.sz };
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
-		const int idx = m.Index( x, y, z ), b = m.cells[idx];
+		const int b = m.cells[m.Index( x, y, z )];
 		if( !Studio_IsModel( b )) continue;
 		const int al = Studio_ShapeAlong( b ), c[3] = { x, y, z };
-		const bool row = Studio_ShapeForm( b ) >= 0;
+		const int form = Studio_ShapeForm( m, x, y, z ), d[3] = { al == 0, al == 1, al == 2 };
+		const bool row = form >= 0;
+		const auto same = [&]( int i ) { return m.Get( x + d[0] * i, y + d[1] * i, z + d[2] * i ) == b && Studio_ShapeForm( m, x + d[0] * i, y + d[1] * i, z + d[2] * i ) == form; };
 		int before = 0; // position in the row of equal shapes
-		while( row && c[al] - before > 0 && m.cells[idx - ( before + 1 ) * step[al]] == b ) before++;
+		while( row && c[al] - before > 0 && same( -before - 1 )) before++;
 		const int most = Studio_IsMini( b ) ? MAXFACE / 2 : MAXFACE; // fine pictures are twice as long
 		if( before % most ) continue;
 		int num = 1;
-		while( row && num < most && c[al] + num < size[al] && m.cells[idx + num * step[al]] == b ) num++;
+		while( row && num < most && c[al] + num < size[al] && same( num )) num++;
 
 		std::vector<stuBrush_t> pieces;
 		Studio_Brushes( m.Model( x, y, z ), x, y, z, al, num, m.unit, pieces );
@@ -2646,22 +3227,117 @@ static void Studio_ShapeFaces( const CStudioMap &m, const stuTree_t &T, int root
 		{
 			stuSolid_t s, t;
 			s.Box( pieces[i].lo, pieces[i].hi );
-			if( pieces[i].p.size() > 6 ) { s.Cut( pieces[i].p[6], t ); s.f.swap( t.f ); }
+			for( size_t k = 6; k < pieces[i].p.size(); k++ )
+			{
+				double mn, mx;
+				s.Range( pieces[i].p[k], mn, mx );
+				if( mx > STU_EPS && mn < -STU_EPS ) { s.Cut( pieces[i].p[k], t ); s.f.swap( t.f ); }
+			}
 			for( size_t k = 0; k < s.f.size(); k++ )
 			{
 				stuFace_t F;
 				F.p = s.f[k].first;
+				F.normal = Studio_NormalIndex( F.p.n );
+				F.axis = Studio_MainAxis( F.p.n );
 				F.neg = Studio_Canonical( F.p );
-				const int a = F.p.Axis();
-				F.axis = a == 3 ? 2 : a;
-				F.normal = a < 3 ? a * 2 + F.neg : ( F.p.n[2] == 1 ? 6 : 10 ) + Studio_ShapeDir( pieces[i].block );
+				const bool end = F.p.Axis() < 3 && F.axis == pieces[i].end, below = Studio_Normals()[F.normal][2] < 0;
 				F.fine = pieces[i].fine;
-				F.tex = pieces[i].tex >= 0 ? pieces[i].tex : Studio_BlockTexture( pieces[i].block, F.axis == 2 ? ( F.neg ? 2 : 0 ) : 1 );
+				F.tex = end ? pieces[i].endTex : pieces[i].tex >= 0 ? pieces[i].tex : Studio_BlockTexture( pieces[i].block, F.axis == 2 ? ( below ? 2 : 0 ) : 1 );
 				F.leaf = F.node = -1;
 				Studio_PushFace( T, root, s.f[k].second, F, faces );
 			}
 		}
 	}
+}
+
+// Trees and vehicles are made of many small blocks, the tree of the level cuts their sides in small pieces. Equal
+// pieces beside each other on the same node are made one again. Only for the newer pictures: levels of older maps
+// do not change. Leaves, which have the most of them, are joined on different nodes too: the box of the node that gets
+// the face grows (a bullet mark may be missing there)
+static void Studio_MergeFaces( std::vector<stuFace_t> &faces, int unit, stuTree_t &T )
+{
+	typedef std::array<int, 6> key_t; // node or place, side, picture, normal
+	struct rect_t { int lo[2], hi[2]; };
+	std::map<key_t, std::vector<int> > groups;
+	std::vector<rect_t> rect( faces.size( ));
+	for( size_t i = 0; i < faces.size(); i++ )
+	{
+		const stuFace_t &F = faces[i];
+		if( F.tex < STUT_ART || F.p.Axis() > 2 || F.v.size() != 4 ) continue;
+		const int u = F.axis == 0 ? 1 : 0, v = F.axis == 2 ? 1 : 2;
+		rect_t &r = rect[i];
+		for( int k = 0; k < 2; k++ ) r.lo[k] = r.hi[k] = F.v[0][k ? v : u];
+		for( int c = 1; c < 4; c++ ) for( int k = 0; k < 2; k++ ) { const int q = F.v[c][k ? v : u]; r.lo[k] = std::min( r.lo[k], q ); r.hi[k] = std::max( r.hi[k], q ); }
+		bool box = true;
+		for( int c = 0; c < 4; c++ ) for( int k = 0; k < 2; k++ ) { const int q = F.v[c][k ? v : u]; box &= q == r.lo[k] || q == r.hi[k]; }
+		if( !box ) continue;
+		const bool leaves = F.tex >= STUT_LEAFDARK && F.tex <= STUT_LEAFPINE;
+		const key_t key = { { leaves ? -1 : F.node, leaves ? F.p.d : 0, F.neg, F.tex, F.normal, F.fine } };
+		groups[key].push_back( (int)i );
+	}
+	std::vector<char> gone( faces.size(), 0 );
+	for( std::map<key_t, std::vector<int> >::iterator g = groups.begin(); g != groups.end(); ++g )
+	{
+		std::vector<int> &l = g->second;
+		bool again = true;
+		for( int k = 0; again || k & 1; k ^= 1 ) // joined along k
+		{
+			if( !k ) again = false;
+			std::map<std::array<int, 3>, int> begin; // place across, both ends, where it begins
+			for( size_t i = 0; i < l.size(); i++ ) { const rect_t &r = rect[l[i]]; begin[std::array<int, 3>{ { r.lo[k], r.lo[1 - k], r.hi[1 - k] } }] = l[i]; }
+			for( std::map<std::array<int, 3>, int>::iterator b = begin.begin(); b != begin.end(); ++b )
+			{
+				const int a = b->second;
+				if( gone[a] ) continue;
+				rect_t &r = rect[a];
+				for( ;; )
+				{
+					const std::map<std::array<int, 3>, int>::iterator n = begin.find( std::array<int, 3>{ { r.hi[k], r.lo[1 - k], r.hi[1 - k] } } );
+					if( n == begin.end() || gone[n->second] || rect[n->second].hi[k] - r.lo[k] > unit * STU_FIX * ( faces[a].fine ? MAXFACE / 2 : MAXFACE )) break;
+					const stuFace_t &o = faces[n->second];
+					r.hi[k] = rect[n->second].hi[k];
+					gone[n->second] = 1;
+					faces[a].also.push_back( o.leaf );
+					faces[a].also.insert( faces[a].also.end(), o.also.begin(), o.also.end( ));
+					again = true;
+				}
+			}
+			l.erase( std::remove_if( l.begin(), l.end(), [&gone]( int i ) { return gone[i] != 0; } ), l.end( ));
+		}
+		for( size_t i = 0; i < l.size(); i++ )
+		{
+			stuFace_t &F = faces[l[i]];
+			if( F.also.empty( )) continue;
+			const rect_t &r = rect[l[i]];
+			const int u = F.axis == 0 ? 1 : 0, v = F.axis == 2 ? 1 : 2, at = F.v[0][F.axis];
+			stuPoly_t q( 4 );
+			for( int k = 0; k < 4; k++ ) { q[k][F.axis] = (double)at / STU_FIX; q[k][u] = (double)(( k == 1 || k == 2 ) ? r.hi[0] : r.lo[0] ) / STU_FIX; q[k][v] = (double)( k >= 2 ? r.hi[1] : r.lo[1] ) / STU_FIX; }
+			Studio_SetPoly( F, q );
+			std::sort( F.also.begin(), F.also.end( ));
+			F.also.erase( std::unique( F.also.begin(), F.also.end( )), F.also.end( ));
+			F.also.erase( std::remove( F.also.begin(), F.also.end(), F.leaf ), F.also.end( ));
+		}
+	}
+	std::vector<int> parent( T.nodes.size(), -1 );
+	for( size_t i = 0; i < T.nodes.size(); i++ ) for( int k = 0; k < 2; k++ )
+	{
+		int c = T.nodes[i].ch[k];
+		while( c < 0 && ( T.leafs[LEAF_BASE - c].cls == CLS_SHAPE || T.leafs[LEAF_BASE - c].cls == CLS_WET )) c = T.leafs[LEAF_BASE - c].sub;
+		if( c >= 0 ) parent[c] = (int)i;
+	}
+	for( size_t i = 0; i < faces.size(); i++ )
+	{
+		const stuFace_t &F = faces[i];
+		if( gone[i] || F.also.empty( )) continue;
+		for( int n = F.node; n >= 0; n = parent[n] ) for( size_t c = 0; c < F.v.size(); c++ ) for( int k = 0; k < 3; k++ )
+		{
+			T.nodes[n].lo[k] = std::min( T.nodes[n].lo[k], (int)floorf( (float)F.v[c][k] / STU_FIX ));
+			T.nodes[n].hi[k] = std::max( T.nodes[n].hi[k], (int)ceilf( (float)F.v[c][k] / STU_FIX ));
+		}
+	}
+	size_t n = 0;
+	for( size_t i = 0; i < faces.size(); i++ ) if( !gone[i] ) { if( n != i ) faces[n] = faces[i]; n++; }
+	faces.resize( n );
 }
 
 struct stuWriter_t
@@ -2939,7 +3615,7 @@ static void Studio_LightFace( const stuLight_t &light, const stuFace_t &F, const
 	const int s0 = (int)floor(( lo[u] + off[u] ) / step + 1e-4 ), s1 = (int)ceil(( hi[u] + off[u] ) / step - 1e-4 );
 	const int t0 = (int)floor( -( hi[v] + off[v] ) / step + 1e-4 ), t1 = (int)ceil( -( lo[v] + off[v] ) / step - 1e-4 );
 	const int nu = s1 - s0 + 1, nv = t1 - t0 + 1;
-	if( F.tex == STUT_LAMP || F.tex == STUT_NEON || F.tex == STUT_LANTERN ) { out.assign( nu * nv * 3, 250 ); return; }
+	if( Studio_IsLightTexture( F.tex )) { out.assign( nu * nv * 3, 250 ); return; }
 	out.resize( nu * nv * 3 );
 
 	std::vector<int> nearLamps;
@@ -3218,6 +3894,117 @@ static void Studio_Plants( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents
 	}
 }
 
+// small blocks that are nothing but the newer kinds of leaves: number of them. Their edges are too fine for the way of a
+// player; he is stopped by a cell that is half full, and goes through the others
+static int Studio_SmallLeaves( int b )
+{
+	if( !Studio_IsMini( b )) return 0;
+	studioPart_t part[8];
+	Studio_MiniParts( b, part );
+	int n = 0;
+	for( int i = 0; i < 8; i++ )
+	{
+		if( !part[i] ) continue;
+		const int mat = Studio_ShapeMaterial( part[i] );
+		if( mat == STU_LEAVES || !Studio_IsLeaves( mat )) return 0;
+		n++;
+	}
+	return n;
+}
+
+// cages, wire fences: closed walls for a player (not for bullets). Straight ones are joined to big boxes
+static void Studio_BarsClip( const CStudioMap &m, std::vector<stuBrush_t> &out, std::vector<std::pair<int, int> > &cells )
+{
+	std::vector<uint8_t> way( m.cells.size(), 0 ); // 1 along x, 2 along y
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int idx = m.Index( x, y, z ), b = m.cells[idx];
+		if( !Studio_IsBars( b )) continue;
+		cells.push_back( std::make_pair( idx, (int)CLS_SHAPE ));
+		const int model = m.Model( x, y, z ), arms = model / STU_JOIN & 15;
+		if( arms == 0 || arms == 5 ) way[idx] = 1;
+		else if( arms == 10 ) way[idx] = 2;
+		else Studio_Brushes( model, x, y, z, 0, 1, m.unit, out, true );
+	}
+	const int size[3] = { m.sx, m.sy, m.sz };
+	for( int a = 0; a < 2; a++ )
+	{
+		const int o = 1 - a; // across the wall
+		for( int d = 0; d < size[o]; d++ )
+		{
+			std::vector<int> g( size[a] * m.sz, 0 );
+			bool any = false;
+			for( int z = 0; z < m.sz; z++ ) for( int i = 0; i < size[a]; i++ )
+				if( way[a ? m.Index( d, i, z ) : m.Index( i, d, z )] == a + 1 ) { g[z * size[a] + i] = 1; any = true; }
+			if( !any ) continue;
+			Studio_Rects( g, size[a], m.sz, 1000, [&]( int i, int z, int e, int f, int ) {
+				stuBrush_t b;
+				b.block = STU_ITEM( STU_I_BARS, 0 ); b.tex = STUT_IRON; b.end = -1; b.endTex = 0; b.fine = false;
+				b.lo[a] = i * m.unit; b.hi[a] = ( i + e ) * m.unit;
+				b.lo[o] = d * m.unit + m.unit * 3 / 8; b.hi[o] = d * m.unit + m.unit * 5 / 8;
+				b.lo[2] = z * m.unit; b.hi[2] = ( z + f ) * m.unit;
+				for( int k = 0; k < 3; k++ )
+				{
+					b.p.push_back( Studio_AxisPlane( k, b.hi[k] ));
+					stuPlane_t p = Studio_AxisPlane( k, -b.lo[k] );
+					p.n[k] = -1;
+					b.p.push_back( p );
+				}
+				out.push_back( b );
+			} );
+		}
+	}
+}
+
+// wire fences and vines: flat pictures with holes
+static void Studio_Sheets( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents )
+{
+	for( int ry = 0; ry < m.sy; ry += STU_REGION ) for( int rx = 0; rx < m.sx; rx += STU_REGION )
+	{
+		stuBrushEnt_t e;
+		int zl = m.sz, zh = 0;
+		const int lo[2] = { rx, ry }, n[2] = { std::min( STU_REGION, m.sx - rx ), std::min( STU_REGION, m.sy - ry ) };
+		const auto add = [&]( int a, int at, int u0, int z0, int u1, int z1, int tex ) {
+			for( int neg = 0; neg < 2; neg++ ) e.faces.push_back( Studio_RectFace( a, neg, at, u0, z0, u1, z1, tex ));
+		};
+		// whole cells are joined: one layer for each place across
+		std::map<std::pair<int, int>, std::vector<int> > layers;
+		for( int z = 0; z < m.sz; z++ ) for( int y = ry; y < ry + n[1]; y++ ) for( int x = rx; x < rx + n[0]; x++ )
+		{
+			const int b = m.cells[m.Index( x, y, z )];
+			if( !Studio_IsSheet( b )) continue;
+			zl = std::min( zl, z ); zh = std::max( zh, z + 1 );
+			studioQuad_t quads[5];
+			const int num = Studio_ShapeQuads( m.Model( x, y, z ), quads );
+			for( int i = 0; i < num; i++ )
+			{
+				const studioQuad_t &q = quads[i];
+				const int a = q.axis, u = 1 - a, c[2] = { x, y }, at = (int)floorf(( c[a] + q.p[0][a] ) * m.unit + 0.5f );
+				if( q.p[0][u] > 0.01f || q.p[1][u] < 0.99f )
+				{
+					add( a, at, (int)(( c[u] + q.p[0][u] ) * m.unit + 0.5f ), z * m.unit, (int)(( c[u] + q.p[1][u] ) * m.unit + 0.5f ), ( z + 1 ) * m.unit, q.tex );
+					continue;
+				}
+				std::vector<int> &g = layers[std::make_pair( a, at )];
+				if( g.empty( )) g.assign( n[u] * m.sz, 0 );
+				g[z * n[u] + c[u] - lo[u]] = q.tex;
+			}
+		}
+		for( std::map<std::pair<int, int>, std::vector<int> >::iterator l = layers.begin(); l != layers.end(); ++l )
+		{
+			const int a = l->first.first, u = 1 - a;
+			Studio_Rects( l->second, n[u], m.sz, MAXFACE, [&]( int i, int z, int w, int h, int tex ) {
+				add( a, l->first.second, ( lo[u] + i ) * m.unit, z * m.unit, ( lo[u] + i + w ) * m.unit, ( z + h ) * m.unit, tex );
+			} );
+		}
+		if( e.faces.empty( )) continue;
+		e.lo[0] = rx * m.unit; e.lo[1] = ry * m.unit; e.lo[2] = zl * m.unit;
+		e.hi[0] = ( rx + n[0] ) * m.unit; e.hi[1] = ( ry + n[1] ) * m.unit; e.hi[2] = zh * m.unit;
+		e.keys = "\"classname\" \"func_illusionary\"\n\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n\"skin\" \"-1\"\n";
+		ents.push_back( e );
+	}
+}
+
 // Panes of a few blocks, each one breaks alone and is whole again in the next round
 static void Studio_Glass( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents )
 {
@@ -3309,7 +4096,7 @@ static void Studio_Doors( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents 
 		const int a = m.DoorAxis( x, y, z ), o = 1 - a, w = hi[a] - lo[a], u = m.unit;
 		for( int k = lo[2]; k < hi[2]; k++ ) for( int j = lo[1]; j < hi[1]; j++ ) for( int i = lo[0]; i < hi[0]; i++ ) done[m.Index( i, j, k )] = 1;
 
-		const bool wood = b == STU_DOORWOOD;
+		const bool wood = b != STU_DOORIRON; // it turns
 		const int wings = wood && w >= 3 ? 2 : 1;
 		for( int g = 0; g < wings; g++ )
 		{
@@ -3351,6 +4138,7 @@ static void Studio_Doors( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents 
 			}
 			else
 				e.keys = "\"classname\" \"func_door\"\n\"angles\" \"0 -1 0\"\n\"lip\" \"6\"\n\"speed\" \"160\"\n\"movesnd\" \"6\"\n\"stopsnd\" \"6\"\n";
+			if( b == STU_CAGEDOOR ) e.keys += "\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n";
 			e.keys += "\"wait\" \"4\"\n\"dmg\" \"0\"\n\"spawnflags\" \"4096\"\n";
 			ents.push_back( e );
 		}
@@ -3368,22 +4156,28 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	std::vector<uint8_t> cls( m.cells.size( )), paint( m.cells.size(), 0 );
 	for( size_t i = 0; i < cls.size(); i++ )
 		cls[i] = Studio_IsSolid( m.cells[i] ) ? CLS_SOLID : ( m.cells[i] == STU_WATER ? CLS_WATER : CLS_EMPTY );
-	std::vector<stuBrush_t> pieces;
+	// what stops a player can be simpler than what is seen: clsP, piecesP
+	std::vector<stuBrush_t> pieces, piecesP;
+	std::vector<std::pair<int, int> > other; // cells where clsP is not the same
+	if( !shell ) Studio_BarsClip( m, piecesP, other );
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
 		const int b = m.Get( x, y, z );
+		const int leaves = Studio_SmallLeaves( b );
+		if( leaves ) other.push_back( std::make_pair( m.Index( x, y, z ), leaves > 3 ? (int)CLS_SOLID : (int)CLS_EMPTY ));
 		if( !Studio_IsModel( b )) continue;
 		const bool wet = m.Get( x + 1, y, z ) == STU_WATER || m.Get( x - 1, y, z ) == STU_WATER || m.Get( x, y + 1, z ) == STU_WATER ||
 			m.Get( x, y - 1, z ) == STU_WATER || m.Get( x, y, z + 1 ) == STU_WATER;
 		cls[m.Index( x, y, z )] = wet ? CLS_WET : CLS_SHAPE;
 		// a row of the same shape (any material) is one piece
-		const int al = Studio_ShapeAlong( b ), v = Studio_ShapeForm( b ), dx = al == 0, dy = al == 1, dz = al == 2;
+		const int al = Studio_ShapeAlong( b ), v = Studio_ShapeForm( m, x, y, z ), dx = al == 0, dy = al == 1, dz = al == 2;
 		int num = 1;
-		#define SAME( i ) ( v >= 0 && Studio_ShapeForm( m.Get( x + dx * ( i ), y + dy * ( i ), z + dz * ( i ))) == v )
+		#define SAME( i ) ( v >= 0 && Studio_ShapeForm( m, x + dx * ( i ), y + dy * ( i ), z + dz * ( i )) == v )
 		if( SAME( -1 )) continue;
 		while( SAME( num )) num++;
 		#undef SAME
 		Studio_Brushes( m.Model( x, y, z ), x, y, z, al, num, m.unit, pieces );
+		if( !leaves && !Studio_IsBars( b )) Studio_Brushes( m.Model( x, y, z ), x, y, z, al, num, m.unit, piecesP, true );
 	}
 
 	// shapes between wet shapes are wet too, unless dry air touches their side
@@ -3406,9 +4200,12 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		}
 	}
 
+	std::vector<uint8_t> clsP = cls;
+	for( size_t i = 0; i < other.size(); i++ ) clsP[other[i].first] = (uint8_t)other[i].second;
+
 	// --- devices -------------------------------------------------------------
 	std::vector<stuBrushEnt_t> ents;
-	std::vector<std::array<int, 3> > spawn[2];
+	std::vector<std::array<int, 3> > spawn[2], anywhere;
 	info.bombSites = 0;
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
@@ -3417,6 +4214,8 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		stuBrushEnt_t e;
 		if( b == STU_DEV_CT || b == STU_DEV_T )
 			spawn[b == STU_DEV_T].push_back( std::array<int, 3>{ { x, y, z } } );
+		else if( b == STU_DEV_RANDOM )
+			anywhere.push_back( std::array<int, 3>{ { x, y, z } } );
 		else if( b == STU_DEV_BOMBA || b == STU_DEV_BOMBB || b == STU_DEV_BUY )
 		{
 			const int r = b == STU_DEV_BUY ? 2 : 1;
@@ -3471,6 +4270,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	{
 		Studio_Doors( m, ents );
 		Studio_Plants( m, ents );
+		Studio_Sheets( m, ents );
 		Studio_Glass( m, ents );
 		Studio_Water( m, cls, ents ); // last: drawn over what is behind
 	}
@@ -3490,6 +4290,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	std::vector<stuFace_t> raw, faces;
 	Studio_WorldFaces( m, cls, paint, T, root, raw );
 	Studio_ShapeFaces( m, T, root, raw );
+	if( !shell ) Studio_MergeFaces( raw, m.unit, T );
 	if( shell ) for( size_t i = 0; i < raw.size(); i++ ) raw[i].tex = TEX_SKY;
 
 	// faces sorted by node
@@ -3585,6 +4386,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		Put<uint32_t>( f, lightOfs >= 0 ? 0xFFFFFF00u : 0xFFFFFFFFu ); // light styles
 		Put<int32_t>( f, lightOfs );
 		leafFaces[F.leaf >= 0 ? leafNum[F.leaf] : entLeaf].push_back( (int)i );
+		for( size_t k = 0; k < F.also.size(); k++ ) leafFaces[leafNum[F.also[k]]].push_back( (int)i );
 	}
 
 	// --- nodes and clip hulls ------------------------------------------------------
@@ -3612,8 +4414,8 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	{
 		stuTree_t Q;
 		std::vector<stuBrush_t> grown;
-		for( size_t i = 0; i < pieces.size(); i++ ) grown.push_back( pieces[i].Grown( H[h] + 3 ));
-		const int r = Q.Build( cls, size, H[h], H[h] + 3, true, m.unit, grown );
+		for( size_t i = 0; i < piecesP.size(); i++ ) grown.push_back( piecesP[i].Grown( H[h] + 3 ));
+		const int r = Q.Build( clsP, size, H[h], H[h] + 3, true, m.unit, grown );
 		heads[h + 1] = r < 0 ? r : r + numClip;
 		for( size_t i = 0; i < Q.nodes.size(); i++ )
 		{
@@ -3737,6 +4539,38 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 			}
 		}
 	}
+	// Places for modes with random starts. The game takes its own points from the .nav file when the map has none (see
+	// patch_studio.py, which also keeps these: spawn flag 4096)
+	info.randomSpawns = 0;
+	{
+		std::vector<std::array<int, 3> > used;
+		for( size_t i = 0; i < anywhere.size() && info.randomSpawns < 128; i++ )
+		{
+			std::vector<std::array<int, 3> > spot( 1, anywhere[i] );
+			Studio_Spawns( m, spot, 1, used );
+			if( spot.empty( )) continue;
+			const std::array<int, 3> &p = spot[0];
+			int shift[2] = { 0, 0 };
+			Studio_SpawnPlace( m, p[0], p[1], p[2], shift );
+			// to where there is most to see
+			float far_ = -1;
+			int yaw = 0;
+			for( int k = 0; k < 16; k++ )
+			{
+				const float w = k * 0.392699f, dir[3] = { cosf( w ), sinf( w ), 0 }, org[3] = { p[0] + 0.5f, p[1] + 0.5f, p[2] + 1.9f };
+				studioHit_t h;
+				const float d = m.Ray( org, dir, 60.0f, h ) ? h.dist : 60.0f - 0.5f * fabsf( hypotf( org[0] + dir[0] * 20 - m.sx * 0.5f, org[1] + dir[1] * 20 - m.sy * 0.5f )) / ( m.sx + m.sy );
+				if( d > far_ ) { far_ = d; yaw = k * 45 / 2; }
+			}
+			text += "{\n";
+			Studio_AddKey( text, "classname", "info_spawn_point" );
+			Studio_AddKey( text, "origin", Studio_Vec( p[0] * m.unit + m.unit / 2 + shift[0] + W.off[0], p[1] * m.unit + m.unit / 2 + shift[1] + W.off[1], p[2] * m.unit + 38 + W.off[2] ));
+			Studio_AddKey( text, "angles", Studio_Vec( 0, yaw, 0 ));
+			Studio_AddKey( text, "spawnflags", "4096" );
+			text += "}\n";
+			info.randomSpawns++;
+		}
+	}
 	info.ctSpawns = (int)spawn[0].size(); info.tSpawns = (int)spawn[1].size();
 	W.L[0].assign( text.begin(), text.end( ));
 	W.L[0].push_back( 0 );
@@ -3756,7 +4590,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 			if( !usedTex[i] ) continue;
 			char name[16];
 			memset( name, 0, sizeof( name ));
-			strncpy( name, i == TEX_SKY ? "sky" : s_texName[i], 15 );
+			strncpy( name, i == TEX_SKY ? "sky" : Studio_LevelName( i ), 15 );
 			const int w = i == TEX_SKY ? 16 : texSize( i );
 			tex[i].insert( tex[i].end(), name, name + 16 );
 			Put<int32_t>( tex[i], w ); Put<int32_t>( tex[i], w );
@@ -3831,7 +4665,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		for( int a = 0; a < 3; a++ ) Put<float>( W.L[1], p.n[a] / l );
 		Put<float>( W.L[1], p.d / l );
 		// type of a slanted plane: 3 + its strongest axis
-		Put<int32_t>( W.L[1], p.Axis() < 3 ? p.Axis() : ( abs( p.n[2] ) > abs( p.n[0] ) + abs( p.n[1] ) ? 5 : ( p.n[0] ? 3 : 4 )));
+		Put<int32_t>( W.L[1], p.Axis() < 3 ? p.Axis() : ( abs( p.n[2] ) > abs( p.n[0] ) + abs( p.n[1] ) ? 5 : ( abs( p.n[0] ) >= abs( p.n[1] ) ? 3 : 4 )));
 	}
 
 	info.faces = (int)faces.size(); info.nodes = numNodes; info.leafs = numLeafs; info.clipnodes = numClip; info.verts = (int)W.verts.size();
@@ -3955,7 +4789,7 @@ bool CStudioWalk::MakeNear( int blocks )
 	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
 	{
 		const int b = m.Get( x, y, z );
-		if( b < STU_DEV_CT || b > STU_DEV_BOMBB ) continue;
+		if(( b < STU_DEV_CT || b > STU_DEV_BOMBB ) && b != STU_DEV_RANDOM ) continue;
 		if( b == STU_DEV_CT || b == STU_DEV_T ) start[b == STU_DEV_T] = true;
 		const std::array<int, 2> p = { { x, y } };
 		marks.push_back( p );
@@ -3996,11 +4830,11 @@ void CStudioWalk::Columns( void )
 		for( int z = 0; z < m.sz; z++ )
 		{
 			const int b = m.Get( x / 4, y / 4, z );
-			if( Studio_IsMini( b ))
+			if( Studio_IsOpen( b ))
 			{
 				// free space can lie between the small blocks
 				float span[STU_PIECES][2];
-				const int num = Studio_ShapeFill( b, ( x & 3 ) * 0.25f, ( y & 3 ) * 0.25f, ( x & 3 ) * 0.25f + 0.25f, ( y & 3 ) * 0.25f + 0.25f, span );
+				const int num = Studio_ShapeFill( m.Model( x / 4, y / 4, z ), ( x & 3 ) * 0.25f, ( y & 3 ) * 0.25f, ( x & 3 ) * 0.25f + 0.25f, ( y & 3 ) * 0.25f + 0.25f, span );
 				if( !num ) open = true;
 				for( int i = 0; i < num; i++ )
 				{
@@ -4294,7 +5128,7 @@ bool CStudioWalk::Make( void )
 		if( c < 0 ) continue;
 		if( b == STU_DEV_BOMBA || b == STU_DEV_BOMBB ) goals.push_back( c );
 		want[cells[c].comp] = 1;
-		if( b == STU_DEV_CT || b == STU_DEV_T ) open.push_back( cells[c].comp );
+		if( b == STU_DEV_CT || b == STU_DEV_T || b == STU_DEV_RANDOM ) open.push_back( cells[c].comp );
 	}
 	if( open.empty( )) // no start placed: the largest place
 		open.push_back( (int)( std::max_element( size.begin(), size.end( )) - size.begin( )));
@@ -4595,7 +5429,7 @@ void CStudioWalk::Floors( std::vector<float> &out )
 	{
 		const int b = m.Get( x, y, z );
 		if( b == STU_DEV_LADDER ) ladder[y * m.sx + x] = 1;
-		if( b != STU_DEV_CT && b != STU_DEV_T ) continue;
+		if( b != STU_DEV_CT && b != STU_DEV_T && b != STU_DEV_RANDOM ) continue;
 		const int c = CellAt( x, y, (float)( z * m.unit ), m.unit * 2.0f );
 		if( c >= 0 && !seen[c] ) { seen[c] = 1; queue.push_back( c ); }
 	}
@@ -4658,13 +5492,13 @@ void CStudioMap::RadarMap( bytes_t &out, std::string &text, const char *image ) 
 	Studio_Average( STUT_LEAVES, leafs );
 
 	// the materials that are used most get a color, the others the nearest one
-	std::vector<int> amount( 256, 0 );
+	std::vector<int> amount( STU_DECOR2_END, 0 );
 	for( size_t i = 0; i < cells.size(); i++ ) amount[Studio_ShapeMaterial( cells[i] )]++;
 	std::vector<std::pair<int, int> > order;
-	for( int b = 1; b < 256; b++ )
+	for( int b = 1; b < STU_DECOR2_END; b++ )
 		if( amount[b] && !Studio_IsDevice( b ) && !Studio_IsPlant( b )) order.push_back( std::make_pair( -amount[b], b ));
 	std::sort( order.begin(), order.end( ));
-	std::vector<int> number( 256, 1 );
+	std::vector<int> number( STU_DECOR2_END, 1 );
 	std::vector<std::array<float, 3> > colors;
 	for( size_t i = 0; i < order.size(); i++ )
 	{
@@ -4709,7 +5543,7 @@ void CStudioMap::RadarMap( bytes_t &out, std::string &text, const char *image ) 
 			for( z = sz - 1; z > 0 && ( z + 0.01f ) * unit >= f; z-- )
 			{
 				const int b = Get( x, y, z );
-				if( b == STU_LEAVES ) leaves = true;
+				if( Studio_IsLeaves( b ) || Studio_SmallLeaves( b )) { leaves = true; continue; }
 				if( b == STU_WATER || Studio_IsModel( b )) break;
 			}
 			if( leaves ) kind = SHADE;

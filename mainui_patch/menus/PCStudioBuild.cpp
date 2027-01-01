@@ -27,6 +27,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <string.h>
 #include <algorithm>
 #include <array>
+#include <map>
 
 #define SHELL_NAME   "studio/_xay"
 #define TOUCH_TMP    "studio_touch_tmp.cfg"
@@ -42,9 +43,10 @@ the Free Software Foundation, either version 3 of the License, or
 #define PLAYER_STEP  18.0f
 #define AUTOSAVE_SEC 45.0f
 
-enum { SHAPE_FULL = 0, SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_HALF, SHAPE_COUNT }; // buttons of the build screen
-enum { TOOL_SINGLE = 0, TOOL_FILL, TOOL_COPY, TOOL_PICK, TOOL_COUNT };
-enum { MODAL_NONE = 0, MODAL_BLOCKS, MODAL_SETTINGS, MODAL_LEAVE, MODAL_SKY };
+enum { SHAPE_FULL = 0, SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_HALF, SHAPE_UPRIGHT, SHAPE_ROUND, SHAPE_CORNER, SHAPE_COUNT }; // buttons of the build screen
+enum { TOOL_SINGLE = 0, TOOL_FILL, TOOL_COPY, TOOL_PICK, TOOL_MODEL, TOOL_COUNT };
+enum { FILL_FREE = 0, FILL_WALL, FILL_FLAT, FILL_COUNT }; // area between any two blocks, upright, lying
+enum { MODAL_NONE = 0, MODAL_BLOCKS, MODAL_SETTINGS, MODAL_LEAVE, MODAL_SKY, MODAL_MODELS };
 enum { AFTER_NOTHING = 0, AFTER_PLAY, AFTER_LEAVE }; // what comes after saving
 #define SHOT_FILE    "maps/studio/_shot.tga"
 #define SHOT_FRAMES  40      // longest wait for the picture of the engine
@@ -127,7 +129,10 @@ private:
 	// tools
 	int m_iTool, m_iSlot;
 	int m_hotbar[8];
-	int m_iShape, m_iTurn;      // shape of the new blocks, quarter turns added to the view direction
+	int m_iShape, m_iTurn;      // shape of the new blocks, turns added to the view direction (0..11: round blocks have more)
+	bool m_bFlip;               // upside down
+	int m_iFill;                // FILL_*
+	int m_iWall;                // axis across the upright area, chosen at the first corner
 	bool m_bSmall;              // blocks of half the size. Then cells, corners and areas of the tools are counted in small blocks
 	bool Small( void ) const { return m_bSmall && ( m_iTool == TOOL_SINGLE || m_iTool == TOOL_FILL ) && Studio_IsSolid( m_hotbar[m_iSlot] ); }
 	int GetUnit( const int c[3] ) const; // block of the current size
@@ -140,8 +145,15 @@ private:
 	int m_iMarks;               // corners set for fill / copy
 	int m_mark[2][3];
 	bool m_bMarkSmall;          // the first corner is counted in small blocks
-	std::vector<studioCell_t> m_clip;
-	int m_clipSize[3];
+	CStudioMap m_clip;          // copied area (TOOL_COPY) or ready-made model (TOOL_MODEL), sx 0 = none
+	int m_iModel;               // number of the model
+	std::vector<std::vector<studioVert_t> > m_clipVerts; // its triangles, map corner = 0
+	bool m_bClipDirty;
+	void ClipOrigin( const int c[3], int out[3] ) const; // cell of its corner when it is placed at c
+	void TurnClip( int turn, int mirror );
+	void PasteClip( const int c[3] );
+	void ChooseModel( int model );
+	void TurnBlock( void );
 	bool m_bTarget, m_bHit;
 	int m_target[3];            // cell for a new block
 	int m_hitCell[3];           // block under the crosshair
@@ -163,8 +175,10 @@ private:
 	std::vector<studioVert_t> m_lines, m_devs;
 	bool m_bDevsDirty;
 	void BuildChunk( int cx, int cy );
-	void AddShape( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4], bool hidden );
-	void AddPlant( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] );
+	typedef std::vector<std::vector<studioVert_t> > mesh_t; // one list per texture
+	static int BuildMesh( const CStudioMap &map, const int lo[3], const int hi[3], const int off[3], mesh_t &out ); // returns the highest layer
+	static void AddShape( const CStudioMap &map, const int off[3], std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4], bool hidden );
+	static void AddPlant( const CStudioMap &map, const int off[3], std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] );
 	void BuildDevices( void );
 	void AddBox( std::vector<studioVert_t> &out, const float lo[3], const float hi[3], const uint8_t col[4], bool textured );
 	void AddWireBox( const int lo[3], const int hi[3], const uint8_t col[4], bool small = false );
@@ -183,6 +197,10 @@ private:
 	bool BlockCell( int id, int x, int y, int w, int h, int block, bool on );
 	void DrawHud( void );
 	void DrawBlocks( void );
+	void DrawModels( void );
+	void DrawPanel( int left );
+	int m_iModelTab;
+	std::map<int, HIMAGE> m_modelPics;
 	void DrawSettings( void );
 	void DrawSky( void );
 	void ShowSky( void );
@@ -193,10 +211,12 @@ private:
 	void GroupBox( int x, int y, int w, int h, const char *title );
 	void Text( int x, int y, int w, int h, const char *s, int px, unsigned int col, unsigned int justify );
 
+	void Label( int x, int y, int w, int h, const char *s, int px, unsigned int col );
+
 	pcFont_t m_fonts[12];
 	HFont Font( int px );
 	HIMAGE Icon( int block );
-	HIMAGE m_icons[256];
+	std::map<int, HIMAGE> m_icons;
 	HIMAGE m_hRing, m_hKnob;
 
 	char m_szNote[128];
@@ -226,7 +246,7 @@ CStudioBuild::CStudioBuild()
 	m_bUp = m_bDown = m_bJump = false;
 	memset( m_keys, 0, sizeof( m_keys ));
 	m_iTool = 0; m_iSlot = 0; m_iMarks = 0; m_iShape = SHAPE_FULL; m_iTurn = 0; m_bSmall = m_bMarkSmall = false;
-	memset( m_mark, 0, sizeof( m_mark )); memset( m_clipSize, 0, sizeof( m_clipSize ));
+	memset( m_mark, 0, sizeof( m_mark )); m_bFlip = false; m_iFill = FILL_FREE; m_iWall = 0; m_iModel = 0; m_bClipDirty = true; m_iModelTab = 0;
 	m_bTarget = m_bHit = false;
 	memset( m_target, 0, sizeof( m_target )); memset( m_hitCell, 0, sizeof( m_hitCell ));
 	m_cx = m_cy = 0;
@@ -236,7 +256,6 @@ CStudioBuild::CStudioBuild()
 	m_k = 1.0f;
 	m_iModal = m_iModalDrawing = MODAL_NONE;
 	m_iTab = 0; m_iPick = STU_STONE;
-	memset( m_icons, 0, sizeof( m_icons ));
 	m_hRing = m_hKnob = 0;
 	m_szNote[0] = 0;
 	m_iPlayDelay = 0;
@@ -272,7 +291,7 @@ bool CStudioBuild::Start( const char *mapId )
 		return false;
 
 	Studio_LoadTextures( mapId );
-	if( m_iIconVersion != Studio_TextureVersion( )) { m_iIconVersion = Studio_TextureVersion(); memset( m_icons, 0, sizeof( m_icons )); }
+	if( m_iIconVersion != Studio_TextureVersion( )) { m_iIconVersion = Studio_TextureVersion(); m_icons.clear(); m_modelPics.clear(); }
 
 	m_map = map;
 	m_id = mapId;
@@ -284,7 +303,7 @@ bool CStudioBuild::Start( const char *mapId )
 	m_iMarks = 0;
 	m_iTool = TOOL_SINGLE;
 	m_iModal = MODAL_NONE;
-	m_clip.clear();
+	m_clip = CStudioMap();
 
 	// chunks
 	m_cx = ( m_map.sx + CHUNK - 1 ) / CHUNK;
@@ -321,7 +340,7 @@ bool CStudioBuild::Start( const char *mapId )
 	UI_PCLoading_StartMap( "sv_lan 1;maxplayers 2;latch;map " SHELL_NAME ";exec pcmenu_studio.cfg\n" );
 
 	Note( recovered ? "The copy that was saved automatically is open" : "Hold Place to build a row of blocks", 5.0f );
-	m_iShape = SHAPE_FULL; m_iTurn = 0;
+	m_iShape = SHAPE_FULL; m_iTurn = 0; m_bFlip = false;
 	return true;
 }
 
@@ -529,22 +548,22 @@ int CStudioBuild::GetUnit( const int c[3] ) const
 	if( !Small( )) return m_map.Get( c[0], c[1], c[2] );
 	if( c[0] < 0 || c[1] < 0 || c[2] < 0 ) return STU_AIR;
 	const int b = m_map.Get( c[0] >> 1, c[1] >> 1, c[2] >> 1 );
-	uint8_t part[8];
+	studioPart_t part[8];
 	return Studio_MiniParts( b, part ) ? part[( c[0] & 1 ) + 2 * ( c[1] & 1 ) + 4 * ( c[2] & 1 )] : b;
 }
 
 bool CStudioBuild::Free( const int c[3] ) const
 {
-	uint8_t part[8];
+	studioPart_t part[8];
 	return c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && m_map.Inside( c[0] >> 1, c[1] >> 1, c[2] >> 1 ) &&
 		Studio_MiniParts( m_map.Get( c[0] >> 1, c[1] >> 1, c[2] >> 1 ), part ) && !GetUnit( c );
 }
 
 void CStudioBuild::SetUnit( int x, int y, int z, int b )
 {
-	uint8_t part[8];
+	studioPart_t part[8];
 	if( x < 0 || y < 0 || z < 0 || !Studio_MiniParts( m_map.Get( x >> 1, y >> 1, z >> 1 ), part )) return;
-	part[( x & 1 ) + 2 * ( y & 1 ) + 4 * ( z & 1 )] = (uint8_t)b;
+	part[( x & 1 ) + 2 * ( y & 1 ) + 4 * ( z & 1 )] = (studioPart_t)b;
 	const int cell = Studio_MiniCell( part );
 	if( cell < 0 ) { Note( "Too many different small blocks on this map", 4.0f ); return; }
 	SetCell( x >> 1, y >> 1, z >> 1, cell );
@@ -630,13 +649,18 @@ void CStudioBuild::Revert( bool redo )
 
 void CStudioBuild::SetTool( int tool )
 {
-	m_iTool = tool;
+	if( m_iTool == TOOL_MODEL || tool == TOOL_MODEL || ( tool == TOOL_COPY && m_iTool != tool )) { if( tool != m_iTool ) m_clip = CStudioMap(); }
+	m_iTool = tool; m_flNoteEnd = 0.0;
 	m_iMarks = 0;
 	switch( tool )
 	{
-	case TOOL_FILL: Note( m_iShape != SHAPE_FULL && m_iShape != SHAPE_HALF ? "Low corner, then high corner: builds the whole stairs or ramp" : "Place = first corner, then second corner. Break = clear the area", 5.0f ); break;
+	case TOOL_FILL: 
+		Note( m_iFill == FILL_WALL ? "Upright area: first corner on the ground, then look up and place the second corner" :
+			m_iShape == SHAPE_STAIRS || m_iShape == SHAPE_SLOPE || m_iShape == SHAPE_GENTLE ? "Low corner, then high corner: builds the whole stairs or ramp" : "Place = first corner, then second corner. Break = clear the area", 5.0f );
+		break;
 	case TOOL_COPY: Note( "Place = first corner, second corner, then paste. Break = start again", 5.0f ); break;
 	case TOOL_PICK: Note( "Place = take the block under the crosshair", 4.0f ); break;
+	case TOOL_MODEL: Note( "Place = put the model here. Turn it with the buttons on the left", 5.0f ); break;
 	default: break;
 	}
 }
@@ -650,6 +674,21 @@ void CStudioBuild::Aim( void )
 	studioHit_t h;
 	m_bHit = m_map.Ray( m_pos, dir, REACH, h, true, true, true );
 	m_bTarget = false;
+	if( m_iTool == TOOL_FILL && m_iMarks == 1 && m_iFill != FILL_FREE )
+	{
+		// the second corner lies in the plane of the first one, also where there is no block
+		const int a = m_iFill == FILL_FLAT ? 2 : m_iWall, f = m_bMarkSmall ? 2 : 1, size[3] = { m_map.sx * f, m_map.sy * f, m_map.sz * f };
+		const float at = ( m_mark[0][a] + 0.5f ) / f, t = fabsf( dir[a] ) > 0.001f ? ( at - m_pos[a] ) / dir[a] : -1.0f;
+		if( t > 0.0f ) for( int k = 0; k < 3; k++ )
+		{
+			const float far_ = std::min( t, 2.0f * REACH );
+			m_target[k] = Clamp( (int)floorf(( m_pos[k] + dir[k] * far_ ) * f ), 0, size[k] - 1 );
+		}
+		m_target[a] = m_mark[0][a];
+		m_bHit = false;
+		m_bTarget = true;
+		return;
+	}
 	if( m_bHit )
 	{
 		for( int a = 0; a < 3; a++ ) m_target[a] = m_hitCell[a] = h.cell[a];
@@ -694,19 +733,93 @@ int CStudioBuild::ShapeDir( void ) const
 	return ( (int)floorf( m_yaw / 90.0f + 0.5f ) + m_iTurn ) & 3;
 }
 
+void CStudioBuild::TurnBlock( void )
+{
+	if( m_iTool == TOOL_FILL && m_iMarks == 1 && m_iFill == FILL_WALL ) { m_iWall ^= 1; return; } // the wall the other way
+	m_iTurn = ( m_iTurn + 1 ) % 12;
+}
+
 static int GentleHalf( int block, bool high, int dir ) { return Studio_MakeShape( block, high ? STU_SLOPE_HIGH : STU_SLOPE_LOW, dir ); }
 
 int CStudioBuild::BlockAt( const int c[3] ) const
 {
 	const int block = m_hotbar[m_iSlot], dir = ShapeDir();
+	if( Studio_Turns( block )) return ( block & ~3 ) | dir;
+	if( block == STU_LANEX || block == STU_YELLOWX || block == STU_ZEBRAX ) return block + ( dir & 1 ); // along the view
 	if( m_iShape == SHAPE_FULL || !Studio_MakeShape( block, STU_HALF, 0 )) return block;
-	if( m_iShape == SHAPE_STAIRS ) return Studio_MakeShape( block, STU_STAIRS, dir );
-	if( m_iShape == SHAPE_SLOPE ) return Studio_MakeShape( block, STU_SLOPE, dir );
-	if( m_iShape == SHAPE_HALF ) return Studio_MakeShape( block, STU_HALF, 0 );
-	// the gentle slope needs two blocks: the second half is put behind a first half
-	static const int dx[4] = { 1, 0, -1, 0 }, dy[4] = { 0, 1, 0, -1 };
-	const int before[3] = { c[0] - dx[dir], c[1] - dy[dir], c[2] }, b = GetUnit( before );
-	return GentleHalf( block, Studio_IsShape( b ) && Studio_ShapeKind( b ) == STU_SLOPE_LOW && Studio_ShapeDir( b ) == dir, dir );
+	int b = block;
+	switch( m_iShape )
+	{
+	case SHAPE_STAIRS: b = Studio_MakeShape( block, STU_STAIRS, dir ); break;
+	case SHAPE_SLOPE: b = Studio_MakeShape( block, STU_SLOPE, dir ); break;
+	case SHAPE_HALF: b = Studio_MakeShape( block, STU_HALF, 0 ); break;
+	case SHAPE_UPRIGHT: b = Studio_MakeShape( block, STU_UPRIGHT, dir ); break;
+	case SHAPE_ROUND: // seen from the front (a wheel, a pipe), lying across, standing
+		b = Studio_MakeShape( block, STU_ROUND, m_iTurn % 3 == 2 ? 2 : ( ShapeDir() - m_iTurn + m_iTurn % 3 ) & 1 );
+		break;
+	case SHAPE_CORNER: // four corners seen from above, then four across the view, then four from the front
+	{
+		static const int round[4] = { 0, 1, 3, 2 };
+		const int base = ( dir - m_iTurn ) & 1;
+		if( m_iTurn < 4 ) b = Studio_MakeShape( block, STU_QUARTER, 8 + round[dir] );
+		else b = Studio_MakeShape( block, STU_QUARTER, ( m_iTurn < 8 ? 1 - base : base ) * 4 + round[m_iTurn & 3] );
+		break;
+	}
+	default:
+	{
+		// the gentle slope needs two blocks: the second half is put behind a first half
+		static const int dx[4] = { 1, 0, -1, 0 }, dy[4] = { 0, 1, 0, -1 };
+		const int before[3] = { c[0] - dx[dir], c[1] - dy[dir], c[2] }, b0 = GetUnit( before );
+		b = GentleHalf( block, Studio_IsShape( b0 ) && Studio_ShapeKind( b0 ) == STU_SLOPE_LOW && Studio_ShapeDir( b0 ) == dir && Studio_ShapeFlipped( b0 ) == m_bFlip, dir );
+	}
+	}
+	return m_bFlip ? Studio_Transform( b, 0, 4 ) : b;
+}
+
+// ---------------------------------------------------------------------------
+// copied areas and ready-made models
+// ---------------------------------------------------------------------------
+void CStudioBuild::ClipOrigin( const int c[3], int out[3] ) const
+{
+	for( int a = 0; a < 3; a++ ) out[a] = c[a];
+	if( m_iTool != TOOL_MODEL ) return;
+	out[0] -= m_clip.sx / 2; out[1] -= m_clip.sy / 2;
+	out[2] -= Studio_ModelInfo( m_iModel ).sink;
+}
+
+// turn: quarter turns. mirror: 1 = left and right of the view change places, 2 = upside down
+void CStudioBuild::TurnClip( int turn, int mirror )
+{
+	const int across = ( (int)floorf( m_yaw / 90.0f + 0.5f ) & 1 ) ? 1 : 2;
+	m_clip.Turn(( mirror & 1 ? across : 0 ) | ( mirror & 2 ? 4 : 0 ), turn );
+	m_bClipDirty = true;
+}
+
+void CStudioBuild::ChooseModel( int model )
+{
+	SetTool( TOOL_MODEL );
+	m_iModel = model;
+	Studio_MakeModel( model, m_clip );
+	m_clip.unit = m_map.unit;
+	m_clip.Turn( 0, ( (int)floorf( m_yaw / 90.0f + 0.5f ) + 2 ) & 3 ); // the front looks at the player
+	m_bClipDirty = true;
+}
+
+void CStudioBuild::PasteClip( const int c[3] )
+{
+	int o[3];
+	ClipOrigin( c, o );
+	bool cut = false;
+	for( int z = 0; z < m_clip.sz; z++ ) for( int y = 0; y < m_clip.sy; y++ ) for( int x = 0; x < m_clip.sx; x++ )
+	{
+		const int b = m_clip.cells[m_clip.Index( x, y, z )];
+		if( !b ) continue;
+		if( m_map.Inside( o[0] + x, o[1] + y, o[2] + z )) SetCell( o[0] + x, o[1] + y, o[2] + z, b );
+		else cut |= o[2] + z >= 0;
+	}
+	EndStep();
+	if( cut ) Note( "A part of it does not fit on the map", 4.0f );
+	if( !m_bFly && Blocked( m_pos )) m_bFly = true; // not buried
 }
 
 void CStudioBuild::Act( bool place )
@@ -721,13 +834,16 @@ void CStudioBuild::Act( bool place )
 		m_bSmall = Studio_IsMini( b );
 		if( m_bSmall )
 		{
-			uint8_t part[8];
+			studioPart_t part[8];
 			Studio_MiniParts( b, part );
 			b = part[( m_hitSmall[0] & 1 ) + 2 * ( m_hitSmall[1] & 1 ) + 4 * ( m_hitSmall[2] & 1 )];
 			if( !b ) return;
 		}
-		m_hotbar[m_iSlot] = Studio_ShapeMaterial( b );
-		static const int shapes[STU_KINDS] = { SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_GENTLE, SHAPE_HALF };
+		int mat = Studio_ShapeMaterial( b );
+		if( mat == STU_LANEY || mat == STU_YELLOWY || mat == STU_ZEBRAY ) mat--;
+		m_hotbar[m_iSlot] = Studio_Turns( mat ) ? mat & ~3 : mat;
+		static const int shapes[STU_KINDS2] = { SHAPE_STAIRS, SHAPE_SLOPE, SHAPE_GENTLE, SHAPE_GENTLE, SHAPE_HALF, SHAPE_UPRIGHT, SHAPE_ROUND, SHAPE_CORNER };
+		m_bFlip = Studio_IsShape( b ) && Studio_ShapeFlipped( b );
 		m_iShape = Studio_IsShape( b ) ? shapes[Studio_ShapeKind( b )] : SHAPE_FULL;
 		SetTool( TOOL_SINGLE );
 		return;
@@ -735,7 +851,13 @@ void CStudioBuild::Act( bool place )
 	if( m_iTool == TOOL_COPY && !place )
 	{
 		m_iMarks = 0;
-		m_clip.clear();
+		m_clip = CStudioMap();
+		return;
+	}
+	if( m_iTool == TOOL_MODEL )
+	{
+		if( !place ) { m_iTool = TOOL_SINGLE; m_clip = CStudioMap(); return; } // put away
+		if( m_bTarget && m_clip.sx ) PasteClip( m_target );
 		return;
 	}
 	if( m_iTool == TOOL_FILL || m_iTool == TOOL_COPY )
@@ -747,7 +869,12 @@ void CStudioBuild::Act( bool place )
 		const int *c = onBlock ? ( small ? m_hitSmall : m_hitCell ) : m_target;
 
 		if( m_iMarks < 2 ) memcpy( m_mark[m_iMarks], c, sizeof( m_mark[0] ));
-		if( m_iMarks == 0 ) { m_iMarks = 1; m_bMarkSmall = small; return; }
+		if( m_iMarks == 0 )
+		{
+			m_iMarks = 1; m_bMarkSmall = small;
+			m_iWall = ( (int)floorf( m_yaw / 90.0f + 0.5f ) & 1 ); // the wall stands across the view
+			return;
+		}
 
 		int lo[3], hi[3];
 		if( m_iMarks == 1 )
@@ -756,11 +883,11 @@ void CStudioBuild::Act( bool place )
 		if( m_iTool == TOOL_FILL )
 		{
 			const int dir = ShapeDir(), a = dir & 1;
-			const bool sloped = place && Studio_IsShape( block ) && m_iShape != SHAPE_HALF, flight = sloped && hi[2] - lo[2] > 1;
+			const bool sloped = place && Studio_IsShape( block ) && Studio_ShapeKind( block ) <= STU_SLOPE_HIGH, flight = sloped && hi[2] - lo[2] > 1;
 			const int f = small ? 2 : 1;
 			for( int cz = lo[2] / f; cz * f < hi[2]; cz++ ) for( int cy = lo[1] / f; cy * f < hi[1]; cy++ ) for( int cx = lo[0] / f; cx * f < hi[0]; cx++ )
 			{
-			uint8_t part[8];
+			studioPart_t part[8];
 			if( small && !Studio_MiniParts( m_map.Get( cx, cy, cz ), part ))
 			{
 				if( place ) continue;
@@ -770,15 +897,15 @@ void CStudioBuild::Act( bool place )
 			{
 				const int x = cx * f + ( k & 1 ), y = cy * f + ( k >> 1 & 1 ), z = cz * f + ( k >> 2 );
 				if( x < lo[0] || y < lo[1] || z < lo[2] || x >= hi[0] || y >= hi[1] || z >= hi[2] ) continue;
-				const auto set = [&]( int b ) { if( small ) part[k] = (uint8_t)b; else SetCell( x, y, z, b ); };
+				const auto set = [&]( int b ) { if( small ) part[k] = (studioPart_t)b; else SetCell( x, y, z, b ); };
 				if( !sloped ) { set( place ? block : STU_AIR ); continue; }
 				// one layer: all blocks; more layers: stairs or a ramp over the whole area, solid below,
 				// and the blocks that are already there stay
 				const int t = dir >= 2 ? hi[a] - 1 - ( a ? y : x ) : ( a ? y : x ) - lo[a];
-				const int shape = m_iShape == SHAPE_GENTLE ? GentleHalf( block, ( t & 1 ) != 0, dir ) : block;
-				const int top = lo[2] + ( m_iShape == SHAPE_GENTLE ? t / 2 : t );
+				const int shape = m_iShape == SHAPE_GENTLE ? Studio_Transform( GentleHalf( m_hotbar[m_iSlot], ( t & 1 ) != 0, dir ), 0, m_bFlip ? 4 : 0 ) : block;
+				const int step = m_iShape == SHAPE_GENTLE ? t / 2 : t, top = m_bFlip ? hi[2] - 1 - step : lo[2] + step; // flipped: below a ceiling
 				if( !flight ) set( shape );
-				else if( z <= top && !( small ? part[k] : m_map.Get( x, y, z ))) set( z == top ? shape : Studio_ShapeMaterial( block ));
+				else if(( m_bFlip ? z >= top : z <= top ) && !( small ? part[k] : m_map.Get( x, y, z ))) set( z == top ? shape : Studio_ShapeMaterial( block ));
 			}
 			if( !small ) continue;
 			const int cell = Studio_MiniCell( part );
@@ -790,20 +917,17 @@ void CStudioBuild::Act( bool place )
 		}
 		else if( m_iMarks == 1 )
 		{
-			m_clip.clear();
+			m_clip = CStudioMap();
+			m_clip.sx = hi[0] - lo[0]; m_clip.sy = hi[1] - lo[1]; m_clip.sz = hi[2] - lo[2];
+			m_clip.unit = m_map.unit;
+			m_clip.cells.reserve( m_clip.sx * m_clip.sy * m_clip.sz );
 			for( int z = lo[2]; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
-				m_clip.push_back( (studioCell_t)m_map.Get( x, y, z ));
-			for( int a = 0; a < 3; a++ ) m_clipSize[a] = hi[a] - lo[a];
+				m_clip.cells.push_back( (studioCell_t)m_map.Get( x, y, z ));
+			m_bClipDirty = true;
 			m_iMarks = 2;
 			Note( "Copied. Place = paste here", 4.0f );
 		}
-		else if( !m_clip.empty( ))
-		{
-			size_t i = 0;
-			for( int z = 0; z < m_clipSize[2]; z++ ) for( int y = 0; y < m_clipSize[1]; y++ ) for( int x = 0; x < m_clipSize[0]; x++, i++ )
-				if( m_clip[i] ) SetCell( c[0] + x, c[1] + y, c[2] + z, m_clip[i] );
-			EndStep();
-		}
+		else if( m_clip.sx ) PasteClip( c );
 		return;
 	}
 
@@ -824,9 +948,9 @@ void CStudioBuild::Act( bool place )
 		int put = block;
 		if( small )
 		{
-			uint8_t part[8];
+			studioPart_t part[8];
 			Studio_MiniParts( m_map.Get( cell[0], cell[1], cell[2] ), part );
-			part[( m_target[0] & 1 ) + 2 * ( m_target[1] & 1 ) + 4 * ( m_target[2] & 1 )] = (uint8_t)block;
+			part[( m_target[0] & 1 ) + 2 * ( m_target[1] & 1 ) + 4 * ( m_target[2] & 1 )] = (studioPart_t)block;
 			put = std::max( Studio_MiniCell( part ), 0 );
 		}
 		if( !m_bFly && ( Studio_IsSolid( block ) || Studio_IsModel( block ) || Studio_IsGlass( block )))
@@ -845,7 +969,7 @@ void CStudioBuild::Act( bool place )
 	}
 	else if( m_bHit )
 	{
-		uint8_t part[8];
+		studioPart_t part[8];
 		const int b = m_map.Get( m_hitCell[0], m_hitCell[1], m_hitCell[2] );
 		if( m_bSmall && ( Studio_IsMini( b ) || Studio_IsSolid( b ) || Studio_IsShape( b )) && Studio_MiniParts( b, part ))
 			SetUnit( m_hitSmall[0], m_hitSmall[1], m_hitSmall[2], STU_AIR );
@@ -866,11 +990,18 @@ bool CStudioBuild::Blocked( const float p[3] ) const
 			{
 				const int b = m_map.Get( x, y, z );
 				if( z < 0 || Studio_IsSolid( b ) || b == STU_GLASS ) return true;
-				if( Studio_IsMini( b ))
+				if( Studio_IsOpen( b ) && !Studio_IsSheet( b ))
 				{
 					float span[STU_PIECES][2];
-					const int n = Studio_ShapeFill( b, p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y, span );
+					const int n = Studio_ShapeFill( m_map.Model( x, y, z ), p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y, span );
 					for( int i = 0; i < n; i++ ) if( feet < z + span[i][1] && head > z + span[i][0] ) return true;
+				}
+				else if( Studio_IsBars( b )) // wire: as thick as in the game
+				{
+					const int arms = m_map.Model( x, y, z ) / STU_JOIN & 15;
+					const float t = 0.125f;
+					const bool alongX = ( arms & 5 ) || !arms, alongY = ( arms & 10 ) != 0;
+					if(( alongX && p[1] + r > y + 0.5f - t && p[1] - r < y + 0.5f + t ) || ( alongY && p[0] + r > x + 0.5f - t && p[0] - r < x + 0.5f + t )) return true;
 				}
 				else if(( Studio_IsModel( b ) || b == STU_WINDOW ) && feet < z + Studio_ShapeTop( m_map.Model( x, y, z ), p[0] - r - x, p[1] - r - y, p[0] + r - x, p[1] + r - y )) return true;
 			}
@@ -1000,36 +1131,42 @@ static void AddQuad( std::vector<studioVert_t> &out, int side, float at, float u
 }
 
 // hidden: leave out the sides that lie on a whole block or on the same shape next to it
-void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4], bool hidden )
+void CStudioBuild::AddShape( const CStudioMap &map, const int off[3], std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4], bool hidden )
 {
-	int off[3];
-	m_map.OriginOffset( off );
 	studioQuad_t quads[STU_QUADS];
 	const int model = block, cell[3] = { x, y, z };
 	const int n = Studio_ShapeQuads( model, quads );
 	block %= STU_JOIN;
-	const bool shape = Studio_IsShape( block );
+	// axes along which the same block goes on in the same form
+	const bool sheet = Studio_IsSheet( block );
+	int same = 0;
+	if( Studio_IsShape( block ))
+	{
+		const int kind = Studio_ShapeKind( block ), dir = Studio_ShapeDir( block );
+		same = kind == STU_ROUND ? 1 << dir : ( kind == STU_QUARTER ? 1 << ( dir >> 2 ) : ( kind == STU_UPRIGHT ? 4 : 0 ) | 1 << ( 1 - ( dir & 1 )));
+	}
+	else if( !Studio_IsMini( block ) && block != STU_BOX && block != STU_LANTERN ) same = Studio_Item( block ) == STU_I_MANHOLE ? 3 : 7;
 	for( int i = 0; i < n; i++ )
 	{
 		const studioQuad_t &q = quads[i];
-		const int a = q.side == 6 ? 2 : q.side / 2;
+		const int a = q.axis;
 		if( hidden && q.border )
 		{
 			int c[3] = { x, y, z };
-			c[a] += ( q.side & 1 ) ? -1 : 1;
-			if( m_map.Solid( c[0], c[1], c[2] ) || c[2] < 0 ) continue;
-			if( !Studio_IsMini( block ) && ( shape ? a < 2 && a != ( Studio_ShapeDir( block ) & 1 ) : block != STU_BOX && block != STU_LANTERN ) && m_map.Get( c[0], c[1], c[2] ) == block ) continue;
+			c[q.side / 2] += ( q.side & 1 ) ? -1 : 1;
+			if( map.Solid( c[0], c[1], c[2] ) || c[2] < 0 ) continue;
+			if(( same >> ( q.side / 2 ) & 1 ) && map.Get( c[0], c[1], c[2] ) == block ) continue;
 		}
-		const float shade = q.side == 6 ? 0.92f : s_shade[q.side];
+		const float shade = q.side != 6 ? s_shade[q.side] : ( sheet ? 0.92f : q.n[0] * q.n[0] * 0.8f + q.n[1] * q.n[1] * 0.68f + q.n[2] * q.n[2] * ( q.n[2] > 0 ? 1.0f : 0.55f ));
 		for( int k = 0; k < 4; k++ )
 		{
 			studioVert_t v;
 			float p[3];
-			for( int j = 0; j < 3; j++ ) { p[j] = cell[j] + q.p[k][j]; v.pos[j] = p[j] * m_map.unit + off[j]; }
+			for( int j = 0; j < 3; j++ ) { p[j] = cell[j] + q.p[k][j]; v.pos[j] = p[j] * map.unit + off[j]; }
 			v.uv[0] = a == 0 ? p[1] : p[0];
 			v.uv[1] = a == 2 ? -p[1] : -p[2];
 			if( q.fine ) { v.uv[0] *= 2; v.uv[1] *= 2; }
-			for( int j = 0; j < 3; j++ ) v.color[j] = (uint8_t)( col[j] * shade );
+			for( int j = 0; j < 3; j++ ) v.color[j] = Studio_IsLightTexture( q.tex ) ? 255 : (uint8_t)( col[j] * shade );
 			v.color[3] = col[3];
 			v.side = (uint8_t)q.side;
 			out[q.tex].push_back( v );
@@ -1037,19 +1174,17 @@ void CStudioBuild::AddShape( std::vector<std::vector<studioVert_t> > &out, int x
 	}
 }
 
-void CStudioBuild::AddPlant( std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] )
+void CStudioBuild::AddPlant( const CStudioMap &map, const int off[3], std::vector<std::vector<studioVert_t> > &out, int x, int y, int z, int block, const uint8_t col[4] )
 {
-	int off[3];
-	m_map.OriginOffset( off );
 	// the pictures of a high plant meet one unit above the edge, see Studio_Plants
-	const float top = block > STU_JOIN ? 1.03f : 0.97f, low = block % STU_JOIN == STU_HIGHGRASS && m_map.Get( x, y, z - 1 ) == STU_HIGHGRASS ? 0.03f : 0.0f;
+	const float top = block > STU_JOIN ? 1.03f : 0.97f, low = block % STU_JOIN == STU_HIGHGRASS && map.Get( x, y, z - 1 ) == STU_HIGHGRASS ? 0.03f : 0.0f;
 	for( int k = 0; k < 2; k++ ) for( int i = 0; i < 4; i++ )
 	{
 		const float f = i == 1 || i == 2 ? 1.0f : 0.0f, t = i >= 2 ? top : low;
 		studioVert_t v;
-		v.pos[0] = ( x + ( k ? f : 1.0f - f )) * m_map.unit + off[0];
-		v.pos[1] = ( y + f ) * m_map.unit + off[1];
-		v.pos[2] = ( z + t ) * m_map.unit + off[2];
+		v.pos[0] = ( x + ( k ? f : 1.0f - f )) * map.unit + off[0];
+		v.pos[1] = ( y + f ) * map.unit + off[1];
+		v.pos[2] = ( z + t ) * map.unit + off[2];
 		v.uv[0] = f; v.uv[1] = 1.0f - t;
 		memcpy( v.color, col, 4 );
 		v.side = 6;
@@ -1063,28 +1198,35 @@ static int TextureKind( int t )
 	if( t == STUT_WATER ) return STUDIO_WATER;
 	if( t == STUT_FALL ) return STUDIO_FALL;
 	if( t == STUT_GLASS || t == STUT_WINDOW ) return STUDIO_BLEND;
-	return Studio_IsPlantTexture( t ) ? STUDIO_CUT : STUDIO_SOLID;
+	return Studio_IsCutTexture( t ) ? STUDIO_CUT : STUDIO_SOLID;
 }
 
 void CStudioBuild::BuildChunk( int cx, int cy )
 {
 	studioChunk_t &c = m_chunks[cy * m_cx + cx];
 	c.dirty = false;
-	c.verts.assign( STUT_COUNT, std::vector<studioVert_t>( ));
-
 	int off[3];
 	m_map.OriginOffset( off );
 	const int lo[3] = { cx * CHUNK, cy * CHUNK, 0 };
 	const int hi[3] = { std::min( lo[0] + CHUNK, m_map.sx ), std::min( lo[1] + CHUNK, m_map.sy ), m_map.sz };
+	const int topZ = BuildMesh( m_map, lo, hi, off, c.verts );
+	for( int k = 0; k < 3; k++ ) { c.mins[k] = (float)( lo[k] * m_map.unit + off[k] ); c.maxs[k] = (float)( hi[k] * m_map.unit + off[k] ); }
+	c.maxs[2] = (float)( topZ * m_map.unit );
+}
+
+int CStudioBuild::BuildMesh( const CStudioMap &map, const int lo[3], const int hi[3], const int off[3], mesh_t &out )
+{
+	out.assign( STUT_COUNT, std::vector<studioVert_t>( ));
 	int topZ = 0;
 
 	// highest solid block of every column: what is below it is drawn darker, like a shadow
-	int roof[CHUNK + 2][CHUNK + 2];
-	for( int y = -1; y <= CHUNK; y++ ) for( int x = -1; x <= CHUNK; x++ )
+	const int wide = hi[0] - lo[0] + 2, deep = hi[1] - lo[1] + 2;
+	std::vector<int> roof( wide * deep );
+	for( int y = -1; y < deep - 1; y++ ) for( int x = -1; x < wide - 1; x++ )
 	{
-		int z = m_map.sz - 1;
-		while( z >= 0 && !m_map.Solid( lo[0] + x, lo[1] + y, z ) && !m_map.Shape( lo[0] + x, lo[1] + y, z )) z--;
-		roof[y + 1][x + 1] = z;
+		int z = map.sz - 1;
+		while( z >= 0 && !map.Solid( lo[0] + x, lo[1] + y, z ) && !map.Shape( lo[0] + x, lo[1] + y, z )) z--;
+		roof[( y + 1 ) * wide + x + 1] = z;
 	}
 
 	for( int side = 0; side < 6; side++ )
@@ -1103,8 +1245,8 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				q[a] += dir;
 				uint32_t &m = mask[j * nu + i];
 				m = 0;
-				const int b = m_map.Get( p[0], p[1], p[2] ), n = m_map.Get( q[0], q[1], q[2] );
-				if( !b || b > STU_LASTBLOCK ) continue; // shapes, decoration: below
+				const int b = map.Get( p[0], p[1], p[2] ), n = map.Get( q[0], q[1], q[2] );
+				if( !Studio_IsSolid( b ) && b != STU_WATER && b != STU_GLASS ) continue; // shapes, decoration: below
 				if( Studio_IsSolid( n ) || (( b == STU_WATER || b == STU_GLASS ) && n == b )) continue;
 				if( q[2] < 0 ) continue; // under the map
 
@@ -1115,18 +1257,18 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				{
 					const int du = ( k == 1 || k == 2 ) ? 1 : -1, dv = k >= 2 ? 1 : -1;
 					int r[3] = { q[0], q[1], q[2] };
-					r[u] += du; const bool s1 = m_map.Solid( r[0], r[1], r[2] );
-					r[v] += dv; const bool s3 = m_map.Solid( r[0], r[1], r[2] );
-					r[u] -= du; const bool s2 = m_map.Solid( r[0], r[1], r[2] );
+					r[u] += du; const bool s1 = map.Solid( r[0], r[1], r[2] );
+					r[v] += dv; const bool s3 = map.Solid( r[0], r[1], r[2] );
+					r[u] -= du; const bool s2 = map.Solid( r[0], r[1], r[2] );
 					ao |= (uint32_t)( s1 && s2 ? 0 : 3 - s1 - s2 - s3 ) << ( k * 2 );
 				}
-				const bool shadow = !bright && q[2] < roof[Clamp( q[1] - lo[1], -1, CHUNK ) + 1][Clamp( q[0] - lo[0], -1, CHUNK ) + 1];
+				const bool shadow = !bright && q[2] < roof[( Clamp( q[1] - lo[1], -1, deep - 2 ) + 1 ) * wide + Clamp( q[0] - lo[0], -1, wide - 2 ) + 1];
 				m = ( Studio_BlockTexture( b, a == 2 ? ( side & 1 ? 2 : 0 ) : 1 ) + 1 ) | ao << 8 | (uint32_t)shadow << 16 | (uint32_t)( Studio_IsLight( b ) || b == STU_WATER ) << 17;
 				if( b == STU_WATER )
 				{
 					// the surface lies a bit below the edge, as in the finished level
 					if( side != 4 ) m = ( m & ~0xFFu ) | ( STUT_FALL + 1 );
-					if( a < 2 && m_map.Get( p[0], p[1], p[2] + 1 ) != STU_WATER ) m |= 1u << 18;
+					if( a < 2 && map.Get( p[0], p[1], p[2] + 1 ) != STU_WATER ) m |= 1u << 18;
 				}
 				any = true;
 				topZ = std::max( topZ, p[2] + 1 );
@@ -1157,24 +1299,23 @@ void CStudioBuild::BuildChunk( int cx, int cy )
 				for( int k = 0; k < 4; k++ ) br[k] = (uint8_t)( base * aoLight[( ao >> ( k * 2 )) & 3] );
 				const int tex = (int)( m & 0xFF ) - 1;
 				const bool water = tex == STUT_WATER || tex == STUT_FALL;
-				const float drop = 5.0f / m_map.unit;
-				AddQuad( c.verts[tex], side, (float)( d + ( dir > 0 )) - ( tex == STUT_WATER ? drop : 0.0f ), (float)( lo[u] + i ), (float)( lo[v] + j ),
-					(float)( lo[u] + i + e ), (float)( lo[v] + j + f ) - (( m >> 18 & 1 ) ? drop : 0.0f ), off, m_map.unit, br,
-					water ? 125 : ( tex == STUT_GLASS ? 100 : 255 ), water ? m_map.unit / (float)STU_WATERTEX : 1.0f );
+				const float drop = 5.0f / map.unit;
+				AddQuad( out[tex], side, (float)( d + ( dir > 0 )) - ( tex == STUT_WATER ? drop : 0.0f ), (float)( lo[u] + i ), (float)( lo[v] + j ),
+					(float)( lo[u] + i + e ), (float)( lo[v] + j + f ) - (( m >> 18 & 1 ) ? drop : 0.0f ), off, map.unit, br,
+					water ? 125 : ( tex == STUT_GLASS ? 100 : 255 ), water ? map.unit / (float)STU_WATERTEX : 1.0f );
 			}
 		}
 	}
 	for( int z = 0; z < hi[2]; z++ ) for( int y = lo[1]; y < hi[1]; y++ ) for( int x = lo[0]; x < hi[0]; x++ )
 	{
-		const int b = m_map.cells[m_map.Index( x, y, z )];
+		const int b = map.cells[map.Index( x, y, z )];
 		if( !Studio_IsShape( b ) && !Studio_IsDecor( b ) && !Studio_IsMini( b )) continue;
-		const uint8_t l = z < roof[y - lo[1] + 1][x - lo[0] + 1] && b != STU_LANTERN ? 178 : 255, col[4] = { l, l, l, (uint8_t)( b == STU_WINDOW ? 160 : 255 ) };
-		if( Studio_IsPlant( b )) AddPlant( c.verts, x, y, z, m_map.Model( x, y, z ), col );
-		else AddShape( c.verts, x, y, z, m_map.Model( x, y, z ), col, true );
+		const uint8_t l = z < roof[( y - lo[1] + 1 ) * wide + x - lo[0] + 1] && !Studio_IsLight( b ) ? 178 : 255, col[4] = { l, l, l, (uint8_t)( b == STU_WINDOW ? 160 : 255 ) };
+		if( Studio_IsPlant( b )) AddPlant( map, off, out, x, y, z, map.Model( x, y, z ), col );
+		else AddShape( map, off, out, x, y, z, map.Model( x, y, z ), col, true );
 		topZ = std::max( topZ, z + 1 );
 	}
-	for( int k = 0; k < 3; k++ ) { c.mins[k] = (float)( lo[k] * m_map.unit + off[k] ); c.maxs[k] = (float)( hi[k] * m_map.unit + off[k] ); }
-	c.maxs[2] = (float)( topZ * m_map.unit );
+	return topZ;
 }
 
 void CStudioBuild::AddBox( std::vector<studioVert_t> &out, const float lo[3], const float hi[3], const uint8_t col[4], bool textured )
@@ -1239,7 +1380,7 @@ void CStudioBuild::BuildDevices( void )
 		const size_t first = m_devs.size();
 		AddBox( m_devs, lo, hi, white, true );
 		// the texture is kept in "side" of the list below: sort key
-		for( size_t i = first; i < m_devs.size(); i++ ) m_devs[i].uv[0] += 2.0f * ( b - STU_DEV_CT );
+		for( size_t i = first; i < m_devs.size(); i++ ) m_devs[i].uv[0] += 2.0f * Studio_DevIndex( b );
 	}
 }
 
@@ -1252,17 +1393,17 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 	for( int y = 0; y < m_cy; y++ ) for( int x = 0; x < m_cx; x++ )
 		if( m_chunks[y * m_cx + x].dirty ) BuildChunk( x, y );
 
-	static std::vector<studioVert_t> dev[STU_LASTDEV - STU_DEV_CT + 1];
+	static std::vector<studioVert_t> dev[STU_NUM_DEVS];
 	if( m_bDevsDirty )
 	{
 		BuildDevices();
-		for( int i = 0; i <= STU_LASTDEV - STU_DEV_CT; i++ ) dev[i].clear();
+		for( int i = 0; i < STU_NUM_DEVS; i++ ) dev[i].clear();
 		for( size_t i = 0; i < m_devs.size(); i++ )
 		{
 			const int t = (int)( m_devs[i].uv[0] * 0.5f + 0.01f );
 			studioVert_t v = m_devs[i];
 			v.uv[0] -= 2.0f * t;
-			dev[Clamp( t, 0, STU_LASTDEV - STU_DEV_CT )].push_back( v );
+			dev[Clamp( t, 0, STU_NUM_DEVS - 1 )].push_back( v );
 		}
 	}
 
@@ -1293,7 +1434,7 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 	int off[3];
 	m_map.OriginOffset( off );
 	for( int k = 0; k < 3; k++ ) { b.mins[k] = -16000; b.maxs[k] = 16000; }
-	for( int i = 0; i <= STU_LASTDEV - STU_DEV_CT; i++ )
+	for( int i = 0; i < STU_NUM_DEVS; i++ )
 	{
 		if( dev[i].empty() || m_iShot ) continue; // not on the picture of the map
 		b.verts = &dev[i][0]; b.numVerts = (int)dev[i].size(); b.texture = STUT_DEV_CT + i; b.kind = STUDIO_SOLID;
@@ -1315,8 +1456,28 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 			for( int a = 0; a < 3; a++ ) { lo[a] = c[a]; hi[a] = c[a] + 1; }
 			if( m_iMarks == 1 )
 				for( int a = 0; a < 3; a++ ) { lo[a] = std::min( m_mark[0][a], c[a] ); hi[a] = std::max( m_mark[0][a], c[a] ) + 1; }
-			else if( m_iMarks == 2 && m_iTool == TOOL_COPY )
-				for( int a = 0; a < 3; a++ ) hi[a] = lo[a] + m_clipSize[a];
+			else if( m_clip.sx && (( m_iMarks == 2 && m_iTool == TOOL_COPY ) || m_iTool == TOOL_MODEL ))
+			{
+				ClipOrigin( c, lo );
+				hi[0] = lo[0] + m_clip.sx; hi[1] = lo[1] + m_clip.sy; hi[2] = lo[2] + m_clip.sz;
+				if( m_bClipDirty )
+				{
+					m_bClipDirty = false;
+					const int zero[3] = { 0, 0, 0 }, size[3] = { m_clip.sx, m_clip.sy, m_clip.sz };
+					m_clip.unit = m_map.unit;
+					BuildMesh( m_clip, zero, size, zero, m_clipVerts );
+				}
+				static std::vector<std::vector<studioVert_t> > moved;
+				moved = m_clipVerts;
+				for( size_t t = 0; t < moved.size(); t++ )
+				{
+					if( moved[t].empty( )) continue;
+					for( size_t v = 0; v < moved[t].size(); v++ )
+						for( int a = 0; a < 3; a++ ) moved[t][v].pos[a] += lo[a] * m_map.unit + off[a] + ( a == 2 ? 0.4f : 0.0f ); // a bit over the ground it will replace
+					b.verts = &moved[t][0]; b.numVerts = (int)moved[t].size(); b.texture = (int)t; b.kind = TextureKind( (int)t );
+					m_batches.push_back( b );
+				}
+			}
 			const bool small = Small();
 			std::vector<std::array<int, 3> > door;
 			if( m_iTool == TOOL_SINGLE && m_bTarget && Studio_IsDoor( m_hotbar[m_iSlot] ))
@@ -1324,7 +1485,7 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 				DoorPlace( door );
 				for( size_t i = 0; i < door.size(); i++ ) for( int a = 0; a < 3; a++ ) { lo[a] = std::min( lo[a], door[i][a] ); hi[a] = std::max( hi[a], door[i][a] + 1 ); }
 			}
-			AddWireBox( lo, hi, m_iMarks ? yellow : white, small );
+			AddWireBox( lo, hi, m_iMarks || m_iTool == TOOL_MODEL ? yellow : white, small );
 
 			const int shape = BlockAt( m_target );
 			for( size_t t = 0; t < ghost.size(); t++ ) ghost[t].clear();
@@ -1333,21 +1494,21 @@ int CStudioBuild::Batches( const studioBatch_t **list )
 				// the shape as it would be placed
 				const uint8_t glass[4] = { 255, 255, 255, 150 };
 				ghost.resize( STUT_COUNT );
-				if( Studio_IsPlant( shape )) AddPlant( ghost, c[0], c[1], c[2], shape, glass );
+				if( Studio_IsPlant( shape )) AddPlant( m_map, off, ghost, c[0], c[1], c[2], shape, glass );
 				else if( small )
 				{
-					uint8_t part[8];
+					studioPart_t part[8];
 					memset( part, 0, sizeof( part ));
-					part[( c[0] & 1 ) + 2 * ( c[1] & 1 ) + 4 * ( c[2] & 1 )] = (uint8_t)shape;
+					part[( c[0] & 1 ) + 2 * ( c[1] & 1 ) + 4 * ( c[2] & 1 )] = (studioPart_t)shape;
 					const int one = Studio_MiniCell( part );
-					if( one > 0 ) AddShape( ghost, c[0] >> 1, c[1] >> 1, c[2] >> 1, one, glass, false );
+					if( one > 0 ) AddShape( m_map, off, ghost, c[0] >> 1, c[1] >> 1, c[2] >> 1, one, glass, false );
 				}
 				else
 				{
 					// joined with its neighbours like after placing it
 					const int old = m_map.Get( c[0], c[1], c[2] );
 					m_map.Set( c[0], c[1], c[2], shape );
-					AddShape( ghost, c[0], c[1], c[2], m_map.Model( c[0], c[1], c[2] ), glass, false );
+					AddShape( m_map, off, ghost, c[0], c[1], c[2], m_map.Model( c[0], c[1], c[2] ), glass, false );
 					m_map.Set( c[0], c[1], c[2], old );
 				}
 				for( size_t t = 0; t < ghost.size(); t++ )
@@ -1440,7 +1601,9 @@ bool CStudioBuild::Key( int key, bool down )
 	else if( key == 'e' ) Act( true );
 	else if( key == 'q' ) Act( false );
 	else if( key == 'f' ) { m_bFly = !m_bFly; m_vel[2] = 0; }
-	else if( key == 'r' ) m_iTurn = ( m_iTurn + 1 ) & 3;
+	else if( key == 'r' ) { if( m_clip.sx && ( m_iTool == TOOL_MODEL || m_iMarks == 2 )) TurnClip( 1, 0 ); else TurnBlock(); }
+	else if( key == 't' ) { if( m_clip.sx && ( m_iTool == TOOL_MODEL || m_iMarks == 2 )) TurnClip( 0, 2 ); else m_bFlip = !m_bFlip; }
+	else if( key == 'm' ) m_iModal = m_iModal == MODAL_MODELS ? MODAL_NONE : MODAL_MODELS;
 	else if( key == 'h' ) { m_bSmall = !m_bSmall; m_iMarks = 0; }
 	else if( key == 'g' ) m_iShape = ( m_iShape + 1 ) % SHAPE_COUNT;
 	else if( key == 'b' ) m_iModal = m_iModal == MODAL_BLOCKS ? MODAL_NONE : MODAL_BLOCKS;
@@ -1465,6 +1628,28 @@ HFont CStudioBuild::Font( int px )
 void CStudioBuild::Text( int x, int y, int w, int h, const char *s, int px, unsigned int col, unsigned int justify )
 {
 	PC_Text( Font( px ), x, y, w, h, s, col, justify );
+}
+
+// name under a block picture: a long one goes on two lines
+void CStudioBuild::Label( int x, int y, int w, int h, const char *name, int px, unsigned int col )
+{
+	char a[96];
+	Q_strncpy( a, L( name ), sizeof( a ));
+	if( PC_TextW( Font( px ), a ) > w - U( 6 ))
+	{
+		const int len = (int)strlen( a );
+		int cut = -1;
+		for( int i = 1; i < len - 1; i++ )
+			if( a[i] == ' ' && ( cut < 0 || abs( i * 2 - len ) < abs( cut * 2 - len ))) cut = i;
+		if( cut > 0 )
+		{
+			a[cut] = 0;
+			Text( x, y, w, h / 2, a, px, col, QM_CENTER );
+			Text( x, y + h / 2, w, h / 2, a + cut + 1, px, col, QM_CENTER );
+			return;
+		}
+	}
+	Text( x, y, w, h, a, px, col, QM_CENTER );
 }
 
 // a finger that went down in the rectangle belongs to the button until it goes up
@@ -1505,7 +1690,7 @@ bool CStudioBuild::Btn( int id, int x, int y, int w, int h, const char *label, b
 
 HIMAGE CStudioBuild::Icon( int block )
 {
-	if( block <= 0 || block >= 256 ) return 0;
+	if( block <= 0 || !Studio_IsValid( block )) return 0;
 	if( !m_icons[block] )
 	{
 		const int size = 128;
@@ -1577,9 +1762,98 @@ enum
 {
 	ID_UNDO = 1, ID_REDO, ID_SETTINGS, ID_SAVE, ID_PLAY, ID_MENU, ID_UP, ID_DOWN, ID_FLY, ID_PLACE, ID_BREAK, ID_BLOCKS,
 	ID_CLOSE, ID_USE, ID_TOBAR, ID_A, ID_B, ID_C, ID_D, ID_E, ID_F, ID_G, ID_H, ID_I,
-	ID_TURN, ID_SKY, ID_SMALL,
-	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_SIZE = 90, ID_CELL = 100
+	ID_TURN, ID_SKY, ID_SMALL, ID_FLIP, ID_MIRROR, ID_PANEL, ID_FILLMODE,
+	ID_TOOL = 40, ID_SLOT = 50, ID_TAB = 60, ID_SHAPE = 70, ID_SIZE = 90, ID_BAR = 92, ID_CELL = 100 // + number of the block
 };
+
+// the two columns on the left. They can be put away, then only one button stays (and the turning of what needs it)
+void CStudioBuild::DrawPanel( int left )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const float rowH = 60.0f;
+	const int bh = U( 54 ), x1 = left + U( 20 ), w1 = U( 200 ), x2 = left + U( 230 ), w2 = U( 220 );
+	#define ROW( i ) U( 74.0f + ( i ) * rowH )
+	const int slot = m_hotbar[m_iSlot];
+	const bool canShape = Studio_MakeShape( slot, STU_HALF, 0 ) != 0, clip = m_clip.sx && ( m_iTool == TOOL_MODEL || ( m_iTool == TOOL_COPY && m_iMarks == 2 ));
+	const bool road = slot == STU_LANEX || slot == STU_YELLOWX || slot == STU_ZEBRAX;
+	const bool wall = m_iTool == TOOL_FILL && m_iMarks == 1 && m_iFill == FILL_WALL;
+	const bool canTurn = clip || wall || Studio_Turns( slot ) || road || ( canShape && m_iShape != SHAPE_FULL && m_iShape != SHAPE_HALF );
+	const bool canFlip = clip || ( canShape && m_iShape != SHAPE_FULL && m_iShape != SHAPE_UPRIGHT && m_iShape != SHAPE_ROUND );
+	const bool open = EngFuncs::GetCvarFloat( "ui_studio_panel" ) != 0.0f;
+
+	if( Btn( ID_PANEL, x1, ROW( 0 ), open ? w1 : U( 150 ), bh, open ? "< Hide tools" : "Tools >", !open )) EngFuncs::CvarSetValue( "ui_studio_panel", open ? 0.0f : 1.0f );
+
+	int turnX = x2, turnY = ROW( SHAPE_COUNT );
+	if( open )
+	{
+		static const char *const tools[TOOL_COUNT] = { "Single block", "Fill area", "Copy area", "Pick block", "Models" };
+		for( int i = 0; i < TOOL_COUNT; i++ )
+		{
+			if( !Btn( ID_TOOL + i, x1, ROW( 1 + i ), w1, bh, tools[i], m_iTool == i )) continue;
+			if( i == TOOL_MODEL ) m_iModal = MODAL_MODELS;
+			else SetTool( i );
+		}
+		if( Btn( ID_SMALL, x1, ROW( 1 + TOOL_COUNT ), w1, bh, m_bSmall ? "Block size: 0.5" : "Block size: 1", m_bSmall ))
+		{
+			m_bSmall = !m_bSmall;
+			if( m_bSmall ) Note( Studio_IsSolid( m_hotbar[m_iSlot] ) ? "Blocks of half the size, also stairs and slopes. Break takes away a small piece" : "This block has no small size, choose another one", 5.0f );
+		}
+		if( m_iTool == TOOL_FILL )
+		{
+			static const char *const modes[FILL_COUNT] = { "Area: free", "Area: upright", "Area: flat" };
+			if( Btn( ID_FILLMODE, x1, ROW( 2 + TOOL_COUNT ), w1, bh, modes[m_iFill], m_iFill != FILL_FREE ))
+			{
+				m_iFill = ( m_iFill + 1 ) % FILL_COUNT;
+				Note( m_iFill == FILL_WALL ? "Upright area: first corner on the ground, then look up and place the second corner" :
+					m_iFill == FILL_FLAT ? "Flat area: both corners at the same height, also in the air" : "Place = first corner, then second corner. Break = clear the area", 5.0f );
+			}
+		}
+
+		// shapes, drawn with the chosen block
+		static const char *const shapes[SHAPE_COUNT] = { "Whole block", "Stairs", "Slope", "Gentle slope", "Half block", "Upright half", "Round block", "Rounded corner" };
+		static const int kinds[SHAPE_COUNT] = { -1, STU_STAIRS, STU_SLOPE, STU_SLOPE_LOW, STU_HALF, STU_UPRIGHT, STU_ROUND, STU_QUARTER }, dirs[SHAPE_COUNT] = { 0, 0, 0, 0, 0, 0, 1, 1 };
+		for( int i = 0; i < SHAPE_COUNT && !clip; i++ )
+		{
+			const int y = ROW( i ), ic = U( 44 );
+			const bool on = canShape ? m_iShape == i : i == 0;
+			bool click;
+			const bool hl = Held( ID_SHAPE + i, x2, y, w2, bh, NULL, &click );
+			PC_Box( x2, y, w2, bh, on ? s.bgDark : s.bg, on || hl );
+			DrawPic( Icon( i == 0 ? slot : Studio_MakeShape( canShape ? slot : STU_CONCRETE, kinds[i], dirs[i] )), x2 + U( 8 ), y + ( bh - ic ) / 2, ic, ic, canShape || i == 0 ? 255 : 90 );
+			Text( x2 + U( 60 ), y, w2 - U( 64 ), bh, shapes[i], 20, !canShape && i ? s.textDim : ( on || hl ? s.textBright : s.text ), QM_LEFT );
+			if( !click ) continue;
+			EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+			if( i && !canShape ) { Note( "This block has no stairs or slopes, choose another one", 4.0f ); continue; }
+			m_iShape = i;
+			m_iTurn = 0;
+			if( m_iTool == TOOL_FILL ) SetTool( TOOL_FILL ); // its help text
+			else if( i == SHAPE_GENTLE ) Note( "Two blocks long: place the second one behind the first", 4.0f );
+			else if( i == SHAPE_STAIRS || i == SHAPE_SLOPE ) Note( "It goes up in the direction you look. Turn = another direction", 4.0f );
+			else if( i >= SHAPE_ROUND ) Note( "Press Turn until it lies the way you want", 4.0f );
+		}
+		if( clip ) turnY = ROW( 0 );
+	}
+	else { turnX = x1; turnY = ROW( 1 ); }
+
+	if( clip )
+	{
+		if( Btn( ID_TURN, turnX, turnY, w2, bh, "Turn" )) TurnClip( 1, 0 );
+		if( Btn( ID_MIRROR, turnX, turnY + U( rowH ), w2, bh, "Swap left and right" )) TurnClip( 0, 1 );
+		if( Btn( ID_FLIP, turnX, turnY + U( 2 * rowH ), w2, bh, "Upside down" )) TurnClip( 0, 2 );
+		if( m_iTool == TOOL_MODEL )
+		{
+			if( Btn( ID_SHAPE, turnX, turnY + U( 3 * rowH ), w2, bh, "Other model" )) m_iModal = MODAL_MODELS;
+			if( Btn( ID_SHAPE + 1, turnX, turnY + U( 4 * rowH ), w2, bh, "Put away" )) SetTool( TOOL_SINGLE );
+		}
+	}
+	else
+	{
+		const int half = ( w2 - U( 6 )) / 2;
+		if( canTurn && Btn( ID_TURN, turnX, turnY, half, bh, "Turn" )) TurnBlock();
+		if( canFlip && Btn( ID_FLIP, turnX + half + U( 6 ), turnY, half, bh, "Flip", m_bFlip )) m_bFlip = !m_bFlip;
+	}
+	#undef ROW
+}
 
 void CStudioBuild::DrawHud( void )
 {
@@ -1612,41 +1886,7 @@ void CStudioBuild::DrawHud( void )
 	if( Btn( ID_MENU, right - U( 190 ), by, U( 180 ), bh, "To menu" ))
 		m_iModal = MODAL_LEAVE;
 
-	// tools
-	static const char *const tools[TOOL_COUNT] = { "Single block", "Fill area", "Copy area", "Pick block" };
-	for( int i = 0; i < TOOL_COUNT; i++ )
-		if( Btn( ID_TOOL + i, left + U( 20 ), U( 84.0f + i * 66 ), U( 200 ), U( 58 ), tools[i], m_iTool == i )) SetTool( i );
-
-	if( Btn( ID_SMALL, left + U( 20 ), U( 84.0f + TOOL_COUNT * 66 ), U( 200 ), U( 58 ), m_bSmall ? "Block size: 0.5" : "Block size: 1", m_bSmall ))
-	{
-		m_bSmall = !m_bSmall;
-		if( m_bSmall ) Note( Studio_IsSolid( m_hotbar[m_iSlot] ) ? "Blocks of half the size, also stairs and slopes. Break takes away a small piece" : "This block has no small size, choose another one", 5.0f );
-	}
-
-	// shapes, drawn with the chosen block
-	static const char *const shapes[SHAPE_COUNT] = { "Whole block", "Stairs", "Slope", "Gentle slope", "Half block" };
-	static const int kinds[SHAPE_COUNT] = { -1, STU_STAIRS, STU_SLOPE, STU_SLOPE_LOW, STU_HALF };
-	const int slot = m_hotbar[m_iSlot];
-	const bool canShape = Studio_MakeShape( slot, STU_HALF, 0 ) != 0;
-	for( int i = 0; i < SHAPE_COUNT; i++ )
-	{
-		const int x = left + U( 230 ), y = U( 84.0f + i * 66 ), w = U( 220 ), h = U( 58 ), ic = U( 46 );
-		const bool on = canShape ? m_iShape == i : i == 0;
-		bool click;
-		const bool hl = Held( ID_SHAPE + i, x, y, w, h, NULL, &click );
-		PC_Box( x, y, w, h, on ? s.bgDark : s.bg, on || hl );
-		DrawPic( Icon( i == 0 ? slot : Studio_MakeShape( canShape ? slot : STU_CONCRETE, kinds[i], 0 )), x + U( 8 ), y + ( h - ic ) / 2, ic, ic, canShape || i == 0 ? 255 : 90 );
-		Text( x + U( 62 ), y, w - U( 66 ), h, shapes[i], 20, !canShape && i ? s.textDim : ( on || hl ? s.textBright : s.text ), QM_LEFT );
-		if( !click ) continue;
-		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
-		if( i && !canShape ) { Note( "This block has no stairs or slopes, choose another one", 4.0f ); continue; }
-		m_iShape = i;
-		if( m_iTool == TOOL_FILL ) SetTool( TOOL_FILL ); // its help text
-		else if( i == SHAPE_GENTLE ) Note( "Two blocks long: place the second one behind the first", 4.0f );
-		else if( i == SHAPE_STAIRS || i == SHAPE_SLOPE ) Note( "It goes up in the direction you look. Turn = another direction", 4.0f );
-	}
-	if( canShape && m_iShape != SHAPE_FULL && m_iShape != SHAPE_HALF &&
-		Btn( ID_TURN, left + U( 230 ), U( 84.0f + SHAPE_COUNT * 66 ), U( 220 ), U( 58 ), "Turn" )) m_iTurn = ( m_iTurn + 1 ) & 3;
+	DrawPanel( left );
 
 	// up / down
 	bool up, down;
@@ -1678,7 +1918,13 @@ void CStudioBuild::DrawHud( void )
 	for( int i = 0; i < 8; i++ )
 	{
 		const int x = hx + U( 12.0f + i * 104 ), y = hy + U( 12 ), w = U( 94 ), h = U( 86 );
-		if( BlockCell( ID_SLOT + i, x, y, w, h, m_hotbar[i], m_iSlot == i )) m_iSlot = i;
+		if( BlockCell( ID_SLOT + i, x, y, w, h, m_hotbar[i], m_iSlot == i ))
+		{
+			// the chosen slot again: the store, for another block in it
+			if( m_iSlot == i ) { m_iModal = MODAL_BLOCKS; m_iPick = m_hotbar[i]; }
+			m_iSlot = i;
+			if( m_iTool == TOOL_MODEL || m_iTool == TOOL_PICK ) { m_iTool = TOOL_SINGLE; m_clip = CStudioMap(); }
+		}
 		const int ic = U( 72 );
 		DrawPic( Icon( m_hotbar[i] ), x + ( w - ic ) / 2, y + ( h - ic ) / 2, ic, ic );
 	}
@@ -1700,6 +1946,19 @@ void CStudioBuild::DrawHud( void )
 	const unsigned int cc = PackRGBA( 60, 240, 80, 255 );
 	UI_FillRect( W / 2 - g - l, H / 2 - t / 2, l, t, cc ); UI_FillRect( W / 2 + g, H / 2 - t / 2, l, t, cc );
 	UI_FillRect( W / 2 - t / 2, H / 2 - g - l, t, l, cc ); UI_FillRect( W / 2 - t / 2, H / 2 + g, t, l, cc );
+
+	// size of the area
+	if( m_iMarks == 1 && ( m_bTarget || m_bHit ))
+	{
+		const int *c = m_iTool == TOOL_COPY && m_bHit ? m_hitCell : m_target;
+		char size[48];
+		int d[3];
+		for( int a = 0; a < 3; a++ ) d[a] = abs( c[a] - m_mark[0][a] ) + 1;
+		snprintf( size, sizeof( size ), "%d x %d x %d", d[0], d[1], d[2] );
+		const int w = PC_TextW( Font( 21 ), size ) + U( 30 );
+		PC_Box(( W - w ) / 2, H / 2 + U( 34 ), w, U( 38 ), s.bg, false );
+		Text(( W - w ) / 2, H / 2 + U( 34 ), w, U( 38 ), size, 21, s.textBright, QM_CENTER );
+	}
 
 	// note
 	if( now < m_flNoteEnd && m_szNote[0] )
@@ -1737,91 +1996,97 @@ void CStudioBuild::DrawHud( void )
 	}
 }
 
-struct studioCategory_t { const char *name; int blocks[25]; };
+struct studioCategory_t { const char *name; const char *help[3]; int blocks[37]; };
 static const studioCategory_t s_categories[] =
 {
-	{ "Earth and rock", { STU_GRASS, STU_DIRT, STU_STONE, STU_MOSS, STU_SANDSTONE, STU_SAND, STU_SNOW, STU_WATER, STU_LOG, STU_LEAVES, 0 } },
-	{ "Building", { STU_BRICK, STU_GRAYBRICK, STU_PLANK, STU_CONCRETE, STU_METAL, STU_STONE, STU_SANDSTONE, STU_MARBLE,
-		STU_TILE, STU_CHECKER, STU_ROOF, STU_HAZARD, STU_GLASS, STU_WINDOW, STU_FENCE, STU_RAILING, STU_DOORWOOD, STU_DOORIRON, 0 } },
-	{ "Decoration", { STU_LAMP, STU_NEON, STU_LANTERN, STU_CRATE, STU_AMMO, STU_BARREL, STU_BOX, STU_SANDBAG,
-		STU_TABLE, STU_BOOKS, STU_HAY, STU_CLOTHRED, STU_CLOTHBLUE, STU_CARPETRED, STU_CARPETBLUE, 0 } },
-	{ "Plants", { STU_ROSE, STU_DAISY, STU_TALLGRASS, STU_HIGHGRASS, STU_BUSH, STU_REED, STU_HEDGE, STU_LEAVES, STU_LOG, 0 } },
-	{ "Devices", { 0 } },
+	{ "Earth and rock", { "Water: players can swim in it, and it falls down where its side is open.", NULL, NULL },
+		{ STU_GRASS, STU_MEADOW, STU_DIRT, STU_STONE, STU_MOSS, STU_SANDSTONE, STU_SAND, STU_SNOW, STU_GRANITE, STU_WATER, 0 } },
+	{ "Building", { "Fences, railings and windows join with the blocks next to them.", "Glass and windows break when they are shot, and are whole again in the next round.",
+			"Doors open when somebody walks against them, and close by themselves." },
+		{ STU_BRICK, STU_GRAYBRICK, STU_PLANK, STU_PARQUET, STU_CONCRETE, STU_METAL, STU_STEELPLATE, STU_STONE, STU_SANDSTONE, STU_MARBLE, STU_TILE, STU_REDTILE, STU_CHECKER, STU_ROOF,
+		STU_PAINTWHITE, STU_PAINTYELLOW, STU_PAINTBLUE, STU_PAINTGREEN, STU_PAINTPINK, STU_GLASS, STU_WINDOW, STU_FENCE, STU_RAILING, STU_DOORWOOD, STU_DOORIRON, 0 } },
+	{ "City", { "Road lines and crossings are put down in the direction you look. Turn = the other way", "Bulbs of the street lamps and neon give light.", NULL },
+		{ STU_ASPHALT, STU_LANEX, STU_YELLOWX, STU_ZEBRAX, STU_SIDEWALK, STU_CURB, STU_OFFICE, STU_FLATS, STU_FLATSLIT, STU_SHUTTER, STU_SCREEN, STU_NEONPINK, STU_NEONBLUE,
+		STU_ITEM( STU_I_POLE, 0 ), STU_ITEM( STU_I_STREETLAMP, 0 ), STU_ITEM( STU_I_TRAFFIC, 0 ), STU_ITEM( STU_I_SIGN, 0 ), STU_ITEM( STU_I_BENCH, 0 ), STU_ITEM( STU_I_TRASH, 0 ), STU_ITEM( STU_I_HYDRANT, 0 ),
+		STU_ITEM( STU_I_CONE, 0 ), STU_ITEM( STU_I_AIRCON, 0 ), STU_ITEM( STU_I_MANHOLE, 0 ), 0 } },
+	{ "Vehicles", { "Wheel: half a block thick. Any block can also be round: shape Round block.", "Build with block size 0.5 and slopes for a fine car body.", NULL },
+		{ STU_ITEM( STU_I_WHEEL, 0 ), STU_CARRED, STU_CARBLUE, STU_CARWHITE, STU_CARBLACK, STU_CARYELLOW, STU_CARGLASS, STU_RUBBER, STU_HEADLIGHT, STU_TAILLIGHT, STU_GRILLE,
+		STU_CONTRED, STU_CONTBLUE, STU_CONTGREEN, STU_STEELPLATE, STU_HAZARD, 0 } },
+	{ "Decoration", { "Lamps and lanterns light the blocks around them.", NULL, NULL },
+		{ STU_LAMP, STU_NEON, STU_NEONPINK, STU_NEONBLUE, STU_LANTERN, STU_CRATE, STU_AMMO, STU_BARREL, STU_BOX, STU_SANDBAG, STU_TABLE, STU_BOOKS, STU_HAY, STU_CLOTHRED, STU_CLOTHBLUE, STU_CARPETRED, STU_CARPETBLUE, 0 } },
+	{ "Plants", { "Players and bullets go through plants. High grass hides a player, put more of it on top to make it higher.", NULL, NULL },
+		{ STU_ROSE, STU_DAISY, STU_ITEM( STU_I_SUNFLOWER, 0 ), STU_ITEM( STU_I_TULIPRED, 0 ), STU_ITEM( STU_I_TULIPYELLOW, 0 ), STU_ITEM( STU_I_LAVENDER, 0 ), STU_ITEM( STU_I_HYDRANGEA, 0 ),
+		STU_ITEM( STU_I_MARIGOLD, 0 ), STU_ITEM( STU_I_LILY, 0 ), STU_ITEM( STU_I_FERN, 0 ), STU_ITEM( STU_I_MUSHROOM, 0 ), STU_ITEM( STU_I_WHEAT, 0 ), STU_TALLGRASS, STU_HIGHGRASS, STU_BUSH, STU_REED, STU_ITEM( STU_I_VINE, 0 ), STU_HEDGE,
+		STU_LOG, STU_BIRCH, STU_OLDBARK, STU_PALMBARK, STU_BAMBOO, STU_LEAVES, STU_LEAFDARK, STU_LEAFLIGHT, STU_LEAFPINK, STU_LEAFAUTUMN, STU_LEAFPINE, 0 } },
+	{ "Cage", { "Bars and wire join with each other. Players cannot pass, bullets go through.", "Cage door: opens when somebody walks against it.", "Ready-made cages are in Models, tab Street and cage." },
+		{ STU_ITEM( STU_I_BARS, 0 ), STU_CAGEDOOR, STU_ITEM( STU_I_MESH, 0 ), STU_ITEM( STU_I_BARBED, 0 ), STU_ITEM( STU_I_POLE, 0 ), STU_STEELPLATE, STU_RAILING, STU_FENCE, STU_DOORIRON, STU_CONCRETE, 0 } },
+	{ "Devices", { NULL, NULL, NULL }, { 0 } },
 };
+#define NUM_TABS ( (int)( sizeof( s_categories ) / sizeof( s_categories[0] )))
 
+// A block that is touched goes into the chosen slot of the quick bar at once. The slots are shown below the blocks
 void CStudioBuild::DrawBlocks( void )
 {
 	const pcScheme_t &s = g_pcScheme;
 	const int W = (int)ScreenWidth, H = (int)ScreenHeight;
-	const int x0 = ( W - U( 1340 )) / 2, y0 = ( H - U( 780 )) / 2;
+	const int x0 = ( W - U( 1340 )) / 2, y0 = ( H - U( 880 )) / 2;
 	m_iModalDrawing = MODAL_BLOCKS;
 
-	Dialog( x0, y0, U( 1340 ), U( 780 ), "Block store" );
+	Dialog( x0, y0, U( 1340 ), U( 880 ), "Block store" );
 
 	// tabs
-	const int py = y0 + U( 106 ), tw = U( 170 );
-	PC_Box( x0 + U( 20 ), py, U( 1300 ), U( 590 ), s.bg, false );
-	for( int i = 0; i < 5; i++ )
+	const int py = y0 + U( 106 ), tw = U( 159 );
+	PC_Box( x0 + U( 20 ), py, U( 1300 ), U( 646 ), s.bg, false );
+	for( int i = 0; i < NUM_TABS; i++ )
 	{
 		const int x = x0 + U( 20 ) + i * ( tw + U( 4 )), h = U( i == m_iTab ? 46 : 42 );
 		bool click;
 		Held( ID_TAB + i, x, py - h, tw, h, NULL, &click );
 		PC_Box( x, py - h, tw, h, i == m_iTab ? s.bg : s.bgDark, false );
 		if( i == m_iTab ) UI_FillRect( x + 2, py - 2, tw - 4, 4, s.bg );
-		Text( x, py - h, tw, h, s_categories[i].name, 21, i == m_iTab ? s.text : s.textDim, QM_CENTER );
+		Text( x, py - h, tw, h, s_categories[i].name, 20, i == m_iTab ? s.text : s.textDim, QM_CENTER );
 		if( click ) { m_iTab = i; EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] ); }
 	}
 
 	const studioCategory_t &cat = s_categories[m_iTab];
-	for( int i = 0; cat.blocks[i]; i++ )
+	int chosen = 0, num = 0;
+	for( ; cat.blocks[num]; num++ )
 	{
-		const int b = cat.blocks[i], x = x0 + U( 40.0f + i % 8 * 122 ), y = y0 + U( 124.0f + i / 8 * 150 ), w = U( 112 ), h = U( 140 );
-		if( BlockCell( ID_CELL + b, x, y, w, h, b, b == m_iPick )) m_iPick = b;
-		DrawPic( Icon( b ), x + U( 12 ), y + U( 10 ), U( 88 ), U( 88 ));
-		Text( x, y + U( 104 ), w, U( 28 ), Studio_BlockName( b ), 16, b == m_iPick ? s.selText : s.text, QM_CENTER );
+		const int b = cat.blocks[num], x = x0 + U( 34.0f + num % 9 * 110 ), y = y0 + U( 120.0f + num / 9 * 130 ), w = U( 104 ), h = U( 124 );
+		if( BlockCell( ID_CELL + b, x, y, w, h, b, b == m_iPick )) chosen = b;
+		DrawPic( Icon( b ), x + U( 12 ), y + U( 8 ), U( 80 ), U( 80 ));
+		Label( x, y + U( 88 ), w, U( 34 ), Studio_BlockName( b ), 15, b == m_iPick ? s.selText : s.text );
 	}
-
-	if( m_iTab == 4 )
+	if( m_iTab == NUM_TABS - 1 )
 	{
-		const int gy = y0 + U( 140 );
-		GroupBox( x0 + U( 40 ), gy, U( 966 ), U( 232 ), "Devices" );
-		for( int i = 0; i < 6; i++ )
+		static const int devs[STU_NUM_DEVS] = { STU_DEV_CT, STU_DEV_T, STU_DEV_RANDOM, STU_DEV_BOMBA, STU_DEV_BOMBB, STU_DEV_BUY, STU_DEV_LADDER };
+		for( int i = 0; i < STU_NUM_DEVS; i++ )
 		{
-			const int b = STU_DEV_CT + i, x = x0 + U( 58.0f + i * 157 ), y = gy + U( 22 ), w = U( 146 ), h = U( 196 );
-			if( BlockCell( ID_CELL + b, x, y, w, h, b, b == m_iPick )) m_iPick = b;
-			DrawPic( Icon( b ), x + U( 25 ), y + U( 10 ), U( 96 ), U( 96 ));
-			Text( x, y + U( 128 ), w, U( 40 ), Studio_BlockName( b ), 16, b == m_iPick ? s.selText : s.text, QM_CENTER );
+			const int b = devs[i], x = x0 + U( 34.0f + i * 141 ), y = y0 + U( 124 ), w = U( 133 ), h = U( 176 );
+			if( BlockCell( ID_CELL + b, x, y, w, h, b, b == m_iPick )) chosen = b;
+			DrawPic( Icon( b ), x + U( 20 ), y + U( 10 ), U( 92 ), U( 92 ));
+			Label( x, y + U( 116 ), w, U( 44 ), Studio_BlockName( b ), 16, b == m_iPick ? s.selText : s.text );
 		}
 		static const char *const help[] = {
 			"Spawn points: one is enough, the others are put around it.",
+			"Random spawn: anybody can start here in the modes with random starts (DM, Gun Random).",
+			"Put many of them all over the map, at least 8. The game takes one far from the enemies.",
 			"Bomb site: 3 x 3 blocks. Without one there is no bomb on the map.",
 			"Buy zone: 5 x 5 blocks. Without one, players buy where they spawn.",
 			"Ladder: put it next to a wall, one above the other." };
-		for( int i = 0; i < 4; i++ )
-			Text( x0 + U( 44 ), gy + U( 252.0f + i * 34 ), U( 960 ), U( 30 ), help[i], 18, s.textDim, QM_LEFT );
+		for( int i = 0; i < 6; i++ )
+			Text( x0 + U( 40 ), y0 + U( 326.0f + i * 34 ), U( 980 ), U( 30 ), help[i], 18, s.textDim, QM_LEFT );
 	}
-	else
-	{
-		static const char *const help[4][3] = {
-			{ "Water: players can swim in it, and it falls down where its side is open.", NULL, NULL },
-			{ "Fences, railings and windows join with the blocks next to them.", "Glass and windows break when they are shot, and are whole again in the next round.",
-				"Doors open when somebody walks against them, and close by themselves." },
-			{ "Lamps and lanterns light the blocks around them.", NULL, NULL },
-			{ "Players and bullets go through plants.", "High grass hides a player. Put more of it on top to make it higher.", NULL } };
-		for( int i = 0; i < 3 && help[m_iTab][i]; i++ )
-			Text( x0 + U( 44 ), y0 + U( 584.0f + i * 34 ), U( 970 ), U( 30 ), help[m_iTab][i], 18, s.textDim, QM_LEFT );
-	}
+	for( int i = 0; i < 3 && cat.help[i]; i++ )
+		Text( x0 + U( 40 ), y0 + U( 126.0f + ( num + 8 ) / 9 * 130 + i * 30 ), U( 980 ), U( 28 ), cat.help[i], 18, s.textDim, QM_LEFT );
 
 	// selected block
-	const int gx = x0 + U( 1030 );
-	GroupBox( gx, y0 + U( 134 ), U( 270 ), U( 544 ), "Selected" );
-	DrawPic( Icon( m_iPick ), gx + U( 50 ), y0 + U( 164 ), U( 170 ), U( 170 ));
-	Text( gx, y0 + U( 352 ), U( 270 ), U( 40 ), Studio_BlockName( m_iPick ), 24, s.text, QM_CENTER );
-	static const char *const sounds[STU_LASTBLOCK + 1] = { "", "Dirt", "Dirt", "Concrete", "Concrete", "Wood", "Wood", "Metal", "Concrete", "Dirt", "Wood", "Dirt", "Concrete", "Tile", "Concrete", "Water", "Snow",
-		"Wood", "Dirt", "Concrete", "Tile", "Tile", "Tile", "Dirt", "Dirt", "Metal", "Tile", "Dirt", "Wood", "Dirt", "Glass", "Tile" };
-	static const char *const decor[STU_LASTDECOR - STU_FIRSTDECOR + 1] = { "Wood", "Metal", "Glass", "Wood", "Wood", "Wood", "Metal", "Dirt", "Dirt", "-", "-", "-", "-", "-", "Wood", "Metal", "-" };
-	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) || Studio_IsModel( m_iPick ) || Studio_IsGlass( m_iPick ) || Studio_IsDoor( m_iPick ) ? "Yes" : "No" },
-		{ "Surface", m_iPick <= STU_LASTBLOCK ? sounds[m_iPick] : ( Studio_IsDecor( m_iPick ) ? decor[m_iPick - STU_FIRSTDECOR] : "-" ) },
+	const int gx = x0 + U( 1040 );
+	GroupBox( gx, y0 + U( 134 ), U( 262 ), U( 598 ), "Selected" );
+	DrawPic( Icon( m_iPick ), gx + U( 46 ), y0 + U( 164 ), U( 170 ), U( 170 ));
+	Text( gx, y0 + U( 352 ), U( 262 ), U( 40 ), Studio_BlockName( m_iPick ), 22, s.text, QM_CENTER );
+	const char *rows[4][2] = { { "Size", "1 block" }, { "Solid", Studio_IsSolid( m_iPick ) || Studio_IsModel( m_iPick ) || Studio_IsGlass( m_iPick ) || Studio_IsDoor( m_iPick ) || Studio_IsBars( m_iPick ) ? "Yes" : "No" },
+		{ "Surface", Studio_BlockSound( m_iPick ) },
 		{ "Stairs and slopes", Studio_MakeShape( m_iPick, STU_HALF, 0 ) ? "Yes" : "No" } };
 	if( m_iPick == STU_DEV_BOMBA || m_iPick == STU_DEV_BOMBB ) rows[0][1] = "3 x 3";
 	if( m_iPick == STU_DEV_BUY ) rows[0][1] = "5 x 5";
@@ -1830,21 +2095,92 @@ void CStudioBuild::DrawBlocks( void )
 	if( Studio_IsSolid( m_iPick )) rows[0][1] = "1 or 0.5";
 	for( int i = 0; i < 4; i++ )
 	{
-		Text( gx + U( 16 ), y0 + U( 400.0f + i * 38 ), U( 238 ), U( 36 ), rows[i][0], 18, s.textDim, QM_LEFT );
-		Text( gx + U( 16 ), y0 + U( 400.0f + i * 38 ), U( 238 ), U( 36 ), rows[i][1], 18, s.text, QM_RIGHT );
+		Text( gx + U( 14 ), y0 + U( 410.0f + i * 40 ), U( 234 ), U( 36 ), rows[i][0], 18, s.textDim, QM_LEFT );
+		Text( gx + U( 14 ), y0 + U( 410.0f + i * 40 ), U( 234 ), U( 36 ), rows[i][1], 18, s.text, QM_RIGHT );
+	}
+	if( Btn( ID_USE, gx + U( 14 ), y0 + U( 664 ), U( 234 ), U( 52 ), "Ready-made models", false, 19 )) { m_iModal = MODAL_MODELS; return; }
+
+	if( chosen )
+	{
+		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+		m_iPick = m_hotbar[m_iSlot] = chosen;
+		if( m_iTool == TOOL_PICK || m_iTool == TOOL_MODEL ) SetTool( TOOL_SINGLE );
 	}
 
-	bool close = false;
-	if( Btn( ID_TOBAR, gx + U( 16 ), y0 + U( 566 ), U( 240 ), U( 52 ), "To the quick bar", false, 19 ))
+	// the slots
+	const int by = y0 + U( 768 );
+	Text( x0 + U( 24 ), by, U( 250 ), U( 46 ), "Touch a slot, then a block:", 18, s.text, QM_LEFT );
+	Text( x0 + U( 24 ), by + U( 40 ), U( 250 ), U( 46 ), "it goes into that slot", 18, s.textDim, QM_LEFT );
+	for( int i = 0; i < 8; i++ )
 	{
-		// the next slot, so several blocks can be put there one after the other
-		m_hotbar[m_iSlot] = m_iPick;
-		m_iSlot = ( m_iSlot + 1 ) % 8;
-		Note( "Added to the quick bar" );
+		const int x = x0 + U( 280.0f + i * 104 ), w = U( 94 ), h = U( 92 ), ic = U( 76 );
+		if( BlockCell( ID_BAR + i, x, by, w, h, m_hotbar[i], m_iSlot == i )) { m_iSlot = i; m_iPick = m_hotbar[i]; }
+		DrawPic( Icon( m_hotbar[i] ), x + ( w - ic ) / 2, by + ( h - ic ) / 2, ic, ic );
 	}
-	if( Btn( ID_USE, x0 + U( 980 ), y0 + U( 712 ), U( 170 ), U( 50 ), "Use now" )) { m_hotbar[m_iSlot] = m_iPick; close = true; }
-	if( Btn( ID_CLOSE, x0 + U( 1160 ), y0 + U( 712 ), U( 160 ), U( 50 ), "Close" )) close = true;
-	if( close ) m_iModal = MODAL_NONE;
+	if( Btn( ID_CLOSE, x0 + U( 1140 ), by + U( 16 ), U( 180 ), U( 60 ), "Done" )) m_iModal = MODAL_NONE;
+}
+
+// ready-made models, with pictures made by the map code, one in each frame
+void CStudioBuild::DrawModels( void )
+{
+	const pcScheme_t &s = g_pcScheme;
+	const int W = (int)ScreenWidth, H = (int)ScreenHeight;
+	const int x0 = ( W - U( 1340 )) / 2, y0 = ( H - U( 820 )) / 2;
+	m_iModalDrawing = MODAL_MODELS;
+	Dialog( x0, y0, U( 1340 ), U( 820 ), "Ready-made models" );
+
+	static const char *const tabs[STU_TABS] = { "Trees", "Cars", "Houses", "Street and cage" };
+	const int py = y0 + U( 106 ), tw = U( 220 );
+	PC_Box( x0 + U( 20 ), py, U( 1300 ), U( 630 ), s.bg, false );
+	for( int i = 0; i < STU_TABS; i++ )
+	{
+		const int x = x0 + U( 20 ) + i * ( tw + U( 4 )), h = U( i == m_iModelTab ? 46 : 42 );
+		bool click;
+		Held( ID_TAB + i, x, py - h, tw, h, NULL, &click );
+		PC_Box( x, py - h, tw, h, i == m_iModelTab ? s.bg : s.bgDark, false );
+		if( i == m_iModelTab ) UI_FillRect( x + 2, py - 2, tw - 4, 4, s.bg );
+		Text( x, py - h, tw, h, tabs[i], 21, i == m_iModelTab ? s.text : s.textDim, QM_CENTER );
+		if( click ) { m_iModelTab = i; EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] ); }
+	}
+	int n = 0, chosen = -1;
+	bool made = false;
+	for( int i = 0; i < Studio_NumModels(); i++ )
+	{
+		const studioModel_t &info = Studio_ModelInfo( i );
+		if( info.tab != m_iModelTab ) continue;
+		const int x = x0 + U( 34.0f + n % 6 * 213 ), y = y0 + U( 122.0f + n / 6 * 304 ), w = U( 206 ), h = U( 296 );
+		n++;
+		if( BlockCell( ID_CELL + i, x, y, w, h, 0, m_iTool == TOOL_MODEL && m_iModel == i )) chosen = i;
+		if( !m_modelPics[i] && !made )
+		{
+			made = true;
+			// on a piece of grass, from the front
+			CStudioMap model, land;
+			Studio_MakeModel( i, model );
+			land.sx = model.sx + 8; land.sy = model.sy + 8; land.sz = model.sz + 2;
+			land.cells.assign( land.sx * land.sy * land.sz, STU_AIR );
+			land.Fill( 0, 0, 0, land.sx, land.sy, 1, STU_GRASS );
+			for( int q = 0; q < model.sz; q++ ) for( int v = 0; v < model.sy; v++ ) for( int u = 0; u < model.sx; u++ )
+				if( model.Get( u, v, q )) land.Set( u + 4, v + 4, q + 1 - info.sink, model.Get( u, v, q ));
+			const int size = 192;
+			const float yaw = 215.0f, pitch = -22.0f, d2r = 3.14159265f / 180.0f;
+			const float d = 1.05f * sqrtf( (float)( model.sx * model.sx + model.sy * model.sy + model.sz * model.sz )) + 0.5f;
+			const float org[3] = { land.sx * 0.5f - cosf( yaw * d2r ) * cosf( pitch * d2r ) * d, land.sy * 0.5f - sinf( yaw * d2r ) * cosf( pitch * d2r ) * d, 1 - info.sink + model.sz * 0.5f - sinf( pitch * d2r ) * d };
+			std::vector<uint8_t> px( size * size * 4 );
+			land.Render( &px[0], size, size, org, yaw, pitch, 55.0f );
+			char name[32];
+			snprintf( name, sizeof( name ), "#studio_model%d.tga", i );
+			m_modelPics[i] = Studio_MakePicture( name, &px[0], size, size );
+		}
+		DrawPic( m_modelPics[i], x + U( 8 ), y + U( 8 ), w - U( 16 ), w - U( 16 ));
+		Text( x, y + U( 212 ), w, U( 40 ), info.name, 20, s.text, QM_CENTER );
+	}
+	Text( x0 + U( 30 ), y0 + U( 750 ), U( 1000 ), U( 50 ), "Touch a model, then Place puts it on the map. It can be changed afterwards like all blocks.", 18, s.textDim, QM_LEFT );
+	if( Btn( ID_CLOSE, x0 + U( 1140 ), y0 + U( 748 ), U( 180 ), U( 54 ), "Close" )) m_iModal = MODAL_NONE;
+	if( chosen < 0 ) return;
+	EngFuncs::PlayLocalSound( uiStatic.sounds[SND_LAUNCH] );
+	ChooseModel( chosen );
+	m_iModal = MODAL_NONE;
 }
 
 void CStudioBuild::DrawSettings( void )
@@ -2052,6 +2388,7 @@ void CStudioBuild::Frame( void )
 	if( m_bActive && modal == m_iModal ) // a dialog opened now gets its first finger in the next frame
 	{
 		if( modal == MODAL_BLOCKS ) DrawBlocks();
+		else if( modal == MODAL_MODELS ) DrawModels();
 		else if( modal == MODAL_SETTINGS ) DrawSettings();
 		else if( modal == MODAL_LEAVE ) DrawLeave();
 		else if( modal == MODAL_SKY ) DrawSky();

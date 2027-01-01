@@ -1035,6 +1035,7 @@ static void Studio_Precache( void )
 	Studio_RegisterKeep( "ui_studio_skybox", "" );
 	Studio_RegisterKeep( "ui_studio_last", "" );
 	Studio_RegisterKeep( "ui_studio_speed", "12" ); // flying, blocks per second
+	Studio_RegisterKeep( "ui_studio_panel", "1" ); // columns on the left of the build screen: 0 = put away
 	Studio_RegisterKeep( "ui_studio_sens", "1" );
 	Studio_RegisterKeep( "ui_modes", "1" );         // mode tiles in the main menu
 	s_pStudio = new CMenuPCStudio();
