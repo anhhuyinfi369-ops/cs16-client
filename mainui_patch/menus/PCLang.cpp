@@ -1219,6 +1219,7 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "My own tracers", "Tia đạn của tôi" }, // [cs16-quickmenu]
 	{ "Shoot to see the change", "Bắn thử để thấy thay đổi" }, // [cs16-quickmenu]
 	{ "Hold to aim (sniper)", "Giữ ngắm, thả bắn" }, // [cs16-quickmenu]
+	{ "Old client library: hold to aim is missing", "File client còn cũ: chưa có giữ ngắm, thả bắn" }, // [cs16-quickmenu]
 	{ "Adjust the HUD", "Chỉnh HUD" }, // [cs16-quickmenu]
 	{ "Score board", "Bảng điểm" }, // [cs16-quickmenu]
 	{ "Health and armor", "Máu và giáp" }, // [cs16-quickmenu]
