@@ -1201,6 +1201,36 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Main menu", "Về menu chính" }, // [cs16-quickmenu]
 	{ "Quit game now", "Thoát game ngay" }, // [cs16-quickmenu]
 	{ "Back to the match", "Tiếp tục chơi" }, // [cs16-quickmenu]
+	{ "Tracers and smoke", "Tia đạn và khói" }, // [cs16-quickmenu]
+	{ "Bullet tracers", "Tia đạn" }, // [cs16-quickmenu]
+	{ "Tracer brightness", "Độ sáng tia đạn" }, // [cs16-quickmenu]
+	{ "Tracer width", "Độ dày tia đạn" }, // [cs16-quickmenu]
+	{ "Tracer length", "Độ dài tia đạn" }, // [cs16-quickmenu]
+	{ "Tracer color", "Màu tia đạn" }, // [cs16-quickmenu]
+	{ "Muzzle smoke", "Khói đầu nòng" }, // [cs16-quickmenu]
+	{ "Smoke size", "Độ lớn khói" }, // [cs16-quickmenu]
+	{ "Smoke density", "Độ đậm khói" }, // [cs16-quickmenu]
+	{ "Smoke duration", "Thời gian khói tan" }, // [cs16-quickmenu]
+	{ "Streak", "Vệt vàng" }, // [cs16-quickmenu]
+	{ "Flash", "Chớp" }, // [cs16-quickmenu]
+	{ "Neon", "Neon" }, // [cs16-quickmenu]
+	{ "Smoky", "Kéo khói" }, // [cs16-quickmenu]
+	{ "Mine", "Của tôi" }, // [cs16-quickmenu]
+	{ "My own tracers", "Tia đạn của tôi" }, // [cs16-quickmenu]
+	{ "Shoot to see the change", "Bắn thử để thấy thay đổi" }, // [cs16-quickmenu]
+	{ "Hold to aim (sniper)", "Giữ ngắm, thả bắn" }, // [cs16-quickmenu]
+	{ "Adjust the HUD", "Chỉnh HUD" }, // [cs16-quickmenu]
+	{ "Score board", "Bảng điểm" }, // [cs16-quickmenu]
+	{ "Health and armor", "Máu và giáp" }, // [cs16-quickmenu]
+	{ "Ammo count", "Đạn" }, // [cs16-quickmenu]
+	{ "Left - right", "Trái - phải" }, // [cs16-quickmenu]
+	{ "Up - down", "Trên - dưới" }, // [cs16-quickmenu]
+	{ "Shown while you are alive", "Chỉ hiện khi còn sống" }, // [cs16-quickmenu]
+	{ "Shown with a gun in your hand", "Chỉ hiện khi đang cầm súng" }, // [cs16-quickmenu]
+	{ "The old style cannot be moved. Choose the new style.", "Kiểu cũ không chỉnh được. Hãy chọn kiểu mới." }, // [cs16-quickmenu]
+	{ "Old", "Cũ" }, // [cs16-quickmenu]
+	{ "New", "Mới" }, // [cs16-quickmenu]
+	{ "Dark shade", "Nền tối phía sau" }, // [cs16-quickmenu]
 };
 
 // ---------------------------------------------------------------------------
@@ -2331,6 +2361,36 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Main menu", "主菜单" },
 	{ "Quit game now", "立即退出" },
 	{ "Back to the match", "返回游戏" },
+	{ "Tracers and smoke", "弹道和烟雾" },
+	{ "Bullet tracers", "弹道" },
+	{ "Tracer brightness", "弹道亮度" },
+	{ "Tracer width", "弹道宽度" },
+	{ "Tracer length", "弹道长度" },
+	{ "Tracer color", "弹道颜色" },
+	{ "Muzzle smoke", "枪口烟雾" },
+	{ "Smoke size", "烟雾大小" },
+	{ "Smoke density", "烟雾强度" },
+	{ "Smoke duration", "烟雾时间" },
+	{ "Streak", "黄光" },
+	{ "Flash", "闪" },
+	{ "Neon", "Neon" },
+	{ "Smoky", "烟雾" },
+	{ "Mine", "自己" },
+	{ "My own tracers", "自己的弹道" },
+	{ "Shoot to see the change", "射击后可看到变化" },
+	{ "Hold to aim (sniper)", "按住瞄准松开射击" },
+	{ "Adjust the HUD", "调整HUD" },
+	{ "Score board", "计分板" },
+	{ "Health and armor", "生命和护具" },
+	{ "Ammo count", "弹药" },
+	{ "Left - right", "左右位置" },
+	{ "Up - down", "上下位置" },
+	{ "Shown while you are alive", "存活时显示" },
+	{ "Shown with a gun in your hand", "持枪时显示" },
+	{ "The old style cannot be moved. Choose the new style.", "原版不能移动" },
+	{ "Old", "原版" },
+	{ "New", "新" },
+	{ "Dark shade", "深色背景" },
 };
 
 // Advanced Settings window: English text -> Chinese (the window has its own

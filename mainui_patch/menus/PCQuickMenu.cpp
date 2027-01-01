@@ -2,9 +2,12 @@
 PCQuickMenu.cpp -- [cs16-quickmenu] quick menu for the match (console: ui_quickmenu)
 
 One window over the running game:
-  left    1 change team, 2 bot menu, 3 command menu, 4 edit touch buttons, 5 crosshair, 6 iron sight
+  left    1 change team, 2 bot menu, 3 command menu, 4 edit touch buttons, 5 crosshair, 6 iron sight,
+          7 second page: bullet tracers (cl_tracer...) and smoke of the barrel (cl_muzzle_smoke...),
+          8 small window for the HUD: score board, health + armor, ammo (cl_dll/zscore_hud.cpp)
   middle  sliders: sensitivity, map light, gamma, sound effects, music, time of dropped guns
-  right   switches: aim assist, gyroscope, noclip, gun sway, ragdoll, dropped guns disappear
+  right   switches: aim assist, gyroscope, noclip, gun sway, ragdoll, dropped guns disappear,
+          sniper rifles: hold the fire button to aim, let go to fire (cl_sniper_hold)
   bottom  main menu, quit the game at once, back to the match
 Everything works at once, there is no OK / Cancel.
 Look: black see-through window, white texts and bars (QM_ colors below), not the green scheme.
@@ -13,6 +16,7 @@ Opened by the touch button "quickmenu" (UI_PCTouch_Frame in PCTouchEditor.cpp ad
 by "Quick menu" in the main menu during a match, or by a key: bind <key> ui_quickmenu
 
 ui_quickmenu_btn   1 = the touch button was added already (0 = add it again)
+ui_quick_bob       cl_bob (the usual bob) that comes back when "gun sway" is switched off
 ui_quick_guntime   seconds that come back when "dropped guns disappear" is switched on
 _cl_noclip         written by the client (hud_update.cpp): 1 = flying, 0 = walking, -1 = not alive
 
@@ -29,11 +33,12 @@ the Free Software Foundation, either version 3 of the License, or
 #include <string.h>
 #include <math.h>
 
-void UI_TouchEditor_Menu( void ); // PCTouchEditor.cpp
 void UI_QuickMenu( void );
 
 #define QM_GUN_FOREVER 99999.0f // mp_phys_lifetime: the gun stays until the next round
-#define QM_NUM_KEYS 6
+#define QM_NUM_KEYS 8
+#define QM_KEY_SHOTS 6 // the key of the second page
+#define QM_KEY_HUD 7   // the key of the HUD window
 #define QM_ID_DRAG -100 // PCW_ID_DRAG of PCWindow.cpp: CPCWindow::DrawAll moves the window
 #define QM_ID_CLOSE 34
 
@@ -56,10 +61,27 @@ static const struct { const char *label, *pic; } s_keys[QM_NUM_KEYS] =
 	{ "Edit touch buttons", "touch/gfx/settings.png" },
 	{ "Crosshair", "touch/gfx/attack2.png" },
 	{ "Adjust iron sight", "touch/ads/ads.png" },
+	{ "Tracers and smoke", "touch/gfx/tracer.png" },
+	{ "Adjust the HUD", "touch/gfx/hud_edit.png" },
 };
 
-enum { QS_SENS = 40, QS_LIGHT, QS_GAMMA, QS_SOUND, QS_MUSIC, QS_GUNS };
+enum { QS_SENS = 40, QS_LIGHT, QS_GAMMA, QS_SOUND, QS_MUSIC, QS_GUNS, QS_TR_ALPHA, QS_TR_WIDTH, QS_TR_LENGTH, QS_SM_SIZE, QS_SM_ALPHA, QS_SM_TIME, QS_HUD_SIZE, QS_HUD_X, QS_HUD_Y, QS_HUD_ALPHA };
 enum { QA_NONE = -1, QA_MAIN = QM_NUM_KEYS, QA_QUIT, QA_BACK, QA_CLOSE }; // after the keys 0..5, see Run
+
+// the parts of the HUD that can be changed, and their usual places
+static const struct { const char *label, *scale, *x, *y, *alpha; float defX, defY; } s_hud[] =
+{
+	{ "Score board", "hud_zscore_scale", "hud_zscore_x", "hud_zscore_y", "hud_zscore_alpha", 0.5f, 0.0f },
+	{ "Health and armor", "hud_zvital_hp_scale", "hud_zvital_hp_x", "hud_zvital_hp_y", "hud_zvital_hp_alpha", 0.01f, 0.985f },
+	{ "Ammo count", "hud_zvital_ammo_scale", "hud_zvital_ammo_x", "hud_zvital_ammo_y", "hud_zvital_ammo_alpha", 0.99f, 0.985f },
+};
+#define QM_HUD_PARTS 3
+
+// its window: small, so the parts of the HUD around it can be seen
+#define QH_X 120.0f
+#define QH_Y 56.0f
+#define QH_W 520.0f
+#define QH_H 278.0f
 
 static float QM_Cvar( const char *name, float def )
 {
@@ -82,6 +104,11 @@ public:
 		m_iShade = -1;
 		m_bPics = false;
 		m_bCheats = false;
+		m_bShots = m_bHud = false;
+		m_iHud = 0;
+		m_flBarX = 228;
+		for( int i = 0; i < QM_HUD_PARTS; i++ )
+			m_flSeen[i] = 1;
 		m_iFlyTime = 0;
 		memset( m_hPics, 0, sizeof( m_hPics ));
 	}
@@ -103,15 +130,45 @@ private:
 	void Bar( int id, int row, const char *label, const char *cvar, float def, float mn, float mx, float step, int decimals, bool percent );
 	void DrawBar( int id, float y, const char *label, const char *cvar, float def, float mn, float mx, float step, int decimals, bool percent );
 	bool Switch( int id, int row, const char *label, bool on, bool enabled = true );
+	bool SwitchAt( int id, float fx, float fy, float fw, const char *label, bool on, bool enabled = true );
 	void Sliders( int only );
+	void HudOpen( void );
+	void HudSliders( int only );
+	int Hud( void );
+	void Settings( void );
+	void Shots( void );
+	bool Cell( int id, float x, float y, float w, const char *label, bool on );
+	void Sway( bool on );
 	void Light( bool hold );
 
 	int m_iShade;         // ui_ingame_shade while the light is changed, -1 = not touched
 	bool m_bCheats;       // sv_cheats was switched on by the noclip switch
+	bool m_bShots;        // second page: tracers and smoke
+	bool m_bHud;          // small window for the HUD
+	int m_iHud;           // the part of it, s_hud
+	float m_flSeen[QM_HUD_PARTS]; // opacity that comes back when the part is shown again
+	float m_flBarX;       // left edge of the sliders
 	int m_iFlyTime;       // when the noclip switch was used
 	bool m_bPics;
 	HIMAGE m_hPics[QM_NUM_KEYS];
 };
+
+// the added gun sway: walking bob and lag when turning
+static bool SwayOn( void )
+{
+	return QM_Cvar( "cl_vm_bob", 1 ) != 0 || QM_Cvar( "cl_vm_sway", 1 ) != 0;
+}
+
+// on: the added sway with cl_bob 0, off: only the usual bob of the game (cl_bob as it was)
+void CMenuPCQuick::Sway( bool on )
+{
+	const float bob = QM_Cvar( "cl_bob", 0.01f );
+	if( bob != 0 ) QM_Set( "ui_quick_bob", bob );
+	else if( QM_Cvar( "ui_quick_bob", 0 ) == 0 ) QM_Set( "ui_quick_bob", 0.01f );
+	QM_Set( "cl_vm_bob", on );
+	QM_Set( "cl_vm_sway", on );
+	QM_Set( "cl_bob", on ? 0 : QM_Cvar( "ui_quick_bob", 0.01f ));
+}
 
 void CMenuPCQuick::Show( void )
 {
@@ -122,6 +179,15 @@ void CMenuPCQuick::Show( void )
 			m_hPics[i] = EngFuncs::FileExists( s_keys[i].pic ) ? EngFuncs::PIC_Load( s_keys[i].pic ) : 0;
 	}
 	m_iDragX = m_iDragY = 0;
+	m_bShots = m_bHud = false;
+
+	// the sway and the usual bob (cl_bob) must not be added up
+	const bool first = !EngFuncs::GetCvarString( "ui_quick_bob" )[0];
+	if( SwayOn( ))
+	{
+		if( first || QM_Cvar( "cl_bob", 0 ) != 0 ) Sway( true );
+	}
+	else if( first && QM_Cvar( "cl_bob", 0 ) == 0 ) Sway( false ); // the first version of this menu left it at 0
 	CPCWindow::Show();
 }
 
@@ -178,9 +244,11 @@ void CMenuPCQuick::Run( int key )
 	case 0: Game( "chooseteam\n" ); break;
 	case 1: Game( "exec touch/bots/bots.cfg\n" ); break; // opens the YaPB menu itself when YaPB runs
 	case 2: Game( "exec touch/cmd/cmd.cfg\n" ); break;
-	case 3: UI_TouchEditor_Menu(); break;
+	case 3: Game( "touch_enableedit\n" ); break; // editor of the engine, over the match
 	case 4: UI_Crosshair_Menu(); break;
 	case 5: Game( "ads_tune 1\n" ); break;
+	case QM_KEY_SHOTS: m_bShots = !m_bShots; m_bHud = false; break;
+	case QM_KEY_HUD: HudOpen(); break;
 	case QA_MAIN: Hide(); UI_Main_Menu(); break;
 	case QA_BACK: Hide(); UI_CloseMenu(); break;
 	case QA_CLOSE: OnClose(); break;
@@ -214,7 +282,7 @@ bool CMenuPCQuick::Key( int i, float x, float y, float w, float h )
 {
 	const bool hit = Button( 10 + i, x, y, w, h, "" );
 	char t[96];
-	snprintf( t, sizeof( t ), "%d. %s", i + 1, L( s_keys[i].label ));
+	snprintf( t, sizeof( t ), "%d. %s", i + 1, L( i == QM_KEY_SHOTS && m_bShots ? "Back" : s_keys[i].label ));
 	const int p = U( h - 10 );
 	if( m_hPics[i] )
 	{
@@ -229,7 +297,7 @@ bool CMenuPCQuick::Key( int i, float x, float y, float w, float h )
 void CMenuPCQuick::DrawBar( int id, float fy, const char *label, const char *cvar, float def, float mn, float mx, float step, int decimals, bool percent )
 {
 	const pcScheme_t &s = g_pcScheme;
-	const float fx = 228, fw = 292, bw = 30, bh = 26;
+	const float fx = m_flBarX, fw = 292, bw = 30, bh = 26;
 	const bool guns = id == QS_GUNS;
 	float v = QM_Cvar( cvar, def );
 	const float real = v;
@@ -303,10 +371,10 @@ void CMenuPCQuick::Sliders( int only )
 }
 
 // the whole row can be tapped
-bool CMenuPCQuick::Switch( int id, int row, const char *label, bool on, bool enabled )
+bool CMenuPCQuick::SwitchAt( int id, float fx, float fy, float fw, const char *label, bool on, bool enabled )
 {
 	const pcScheme_t &s = g_pcScheme;
-	const float fx = 536, fy = 36.0f + row * 45.0f, fw = 212, fh = 40;
+	const float fh = 35;
 	const bool hit = Button( id, fx, fy, fw, fh, "", false, enabled );
 	const int bw = U( 44 ), bh = U( 20 ), x = X( fx + fw ) - bw - U( 8 ), y = Y( fy ) + ( U( fh ) - bh ) / 2;
 	PC_Text( Font(), X( fx + 10 ), Y( fy ), U( fw - 20 ) - bw, U( fh ), label, enabled ? s.text : s.textDisabled, QM_LEFT );
@@ -317,16 +385,34 @@ bool CMenuPCQuick::Switch( int id, int row, const char *label, bool on, bool ena
 	return hit;
 }
 
+bool CMenuPCQuick::Switch( int id, int row, const char *label, bool on, bool enabled )
+{
+	return SwitchAt( id, 536, 36.0f + row * 39.0f, 212, label, on, enabled );
+}
+
 // the window draws its own frame: the usual one has a solid outline and a shadow under it
 bool CMenuPCQuick::DrawFrame( void )
 {
 	// while the light is changed only its slider stays, so the map can be seen
-	Light(( m_iActive == QS_LIGHT || m_iActive == QS_GAMMA ) && ( in.down || in.released ));
+	// the HUD window has no shade at all
+	Light( m_bHud || (( m_iActive == QS_LIGHT || m_iActive == QS_GAMMA ) && ( in.down || in.released )));
 	return true;
 }
 
 void CMenuPCQuick::Frame( void )
 {
+	if( m_bHud )
+	{
+		// only the slider stays while it is moved
+		if( m_iActive >= QS_HUD_SIZE && m_iActive <= QS_HUD_ALPHA )
+			PC_Box( X( QH_X + 4 ), Y( 133.0f + ( m_iActive - QS_HUD_SIZE ) * 48.0f ), U( 308 ), U( 52 ), QM_BACK, false );
+		else
+		{
+			PC_Box( X( QH_X ), Y( QH_Y ), U( QH_W ), U( QH_H ), QM_BACK, false );
+			PC_Text( TitleFont(), X( QH_X + 12 ), Y( QH_Y ), U( 170 ), U( 32 ), "Adjust the HUD", QM_WHITE, QM_LEFT );
+		}
+		return;
+	}
 	if( m_iShade >= 0 )
 	{
 		PC_Box( X( 218 ), Y( m_iActive == QS_LIGHT ? 81 : 132 ), U( 312 ), U( 56 ), QM_BACK, false );
@@ -355,29 +441,9 @@ void CMenuPCQuick::DrawContents( void )
 	if( what != QA_NONE ) Run( what );
 }
 
-// returns what was tapped (QA_ or the number of the key)
-int CMenuPCQuick::Contents( void )
+// first page: sliders and switches
+void CMenuPCQuick::Settings( void )
 {
-	if( m_iShade >= 0 )
-	{
-		Sliders( m_iActive );
-		return QA_NONE;
-	}
-
-	// close, and moving the window by its title
-	int what = QA_NONE;
-	if( Button( QM_ID_CLOSE, m_dw - 34, 5, 24, 24, "X" )) what = QA_CLOSE;
-	else if( !Modal() && !InRect( X( m_dw - 34 ), Y( 5 ), U( 24 ), U( 24 )) && PressedIn( wx, wy, ww, U( 30 )))
-	{
-		m_iActive = QM_ID_DRAG;
-		m_iDragStartX = m_iDragX;
-		m_iDragStartY = m_iDragY;
-	}
-
-	for( int i = 0; i < QM_NUM_KEYS; i++ )
-		if( Key( i, 12, 36.0f + i * 45.0f, 198, 40 ))
-			what = i;
-
 	Sliders( 0 );
 
 	bool aim = QM_Cvar( "cl_aimassist", 0 ) != 0, gyro = QM_Cvar( "cl_gyro", 0 ) != 0, rag = QM_Cvar( "cl_ragdoll", 1 ) != 0;
@@ -403,14 +469,8 @@ int CMenuPCQuick::Contents( void )
 		m_bCheats = false;
 	}
 
-	// walking bob and lag of the gun, and the old bob of the whole view
-	bool sway = QM_Cvar( "cl_vm_bob", 1 ) != 0 || QM_Cvar( "cl_vm_sway", 1 ) != 0;
-	if( Switch( 23, 3, "Gun sway", sway ))
-	{
-		QM_Set( "cl_vm_bob", !sway );
-		QM_Set( "cl_vm_sway", !sway );
-		EngFuncs::CvarSetString( "cl_bob", sway ? "0" : "0.01" );
-	}
+	const bool sway = SwayOn();
+	if( Switch( 23, 3, "Gun sway", sway )) Sway( !sway );
 	if( Switch( 24, 4, "Ragdoll", rag )) QM_Set( "cl_ragdoll", !rag );
 
 	const float guns = QM_Cvar( "mp_phys_lifetime", 300 );
@@ -421,7 +481,199 @@ int CMenuPCQuick::Contents( void )
 		QM_Set( "mp_phys_lifetime", gone ? QM_GUN_FOREVER : QM_Cvar( "ui_quick_guntime", 300 ));
 	}
 
+	const bool hold = QM_Cvar( "cl_sniper_hold", 0 ) != 0;
+	if( Switch( 27, 6, "Hold to aim (sniper)", hold )) QM_Set( "cl_sniper_hold", !hold );
+
 	LabelWrap( 540, 308, 206, 36, "Noclip, guns: only on your own server" );
+}
+
+// one of several choices, the chosen one is white
+bool CMenuPCQuick::Cell( int id, float fx, float fy, float fw, const char *label, bool on )
+{
+	const float fh = 38;
+	const bool hit = Button( id, fx, fy, fw, fh, on ? "" : label );
+	if( on )
+	{
+		UI_FillRect( X( fx ), Y( fy ), U( fw ), U( fh ), QM_WHITE );
+		PC_Text( Font(), X( fx ), Y( fy ), U( fw ), U( fh ), label, QM_BLACK, QM_CENTER );
+	}
+	return hit;
+}
+
+// second page: bullet tracers (cl_dll/tracer.cpp) and smoke of the barrel (cl_dll/gun_smoke.cpp)
+void CMenuPCQuick::Shots( void )
+{
+	Bar( QS_TR_ALPHA, 0, "Tracer brightness", "cl_tracer_alpha", 1, 0.1f, 1, 0.05f, 0, true );
+	Bar( QS_TR_WIDTH, 1, "Tracer width", "cl_tracer_width", 1, 0.2f, 4, 0.1f, 0, true );
+	Bar( QS_TR_LENGTH, 2, "Tracer length", "cl_tracer_length", 1, 0.2f, 4, 0.1f, 0, true );
+	Bar( QS_SM_SIZE, 3, "Smoke size", "cl_muzzle_smoke_size", 1, 0.2f, 4, 0.1f, 0, true );
+	Bar( QS_SM_ALPHA, 4, "Smoke density", "cl_muzzle_smoke_alpha", 1, 0.1f, 2, 0.1f, 0, true );
+	Bar( QS_SM_TIME, 5, "Smoke duration", "cl_muzzle_smoke_time", 1, 0.2f, 4, 0.1f, 0, true );
+
+	static const char *styles[] = { "Off", "Streak", "Flash", "Neon", "Smoky" };
+	static const char *who[] = { "Off", "All", "Mine" };
+	const pcScheme_t &s = g_pcScheme;
+	const float x0 = 536, w = 68, step = 72;
+	int now = (int)QM_Cvar( "cl_tracer", 1 );
+	if( now > 4 ) now = 4;
+	PC_Text( Font(), X( x0 ), Y( 36 ), U( 212 ), U( 16 ), "Bullet tracers", s.text, QM_LEFT );
+	for( int i = 0; i < 5; i++ )
+		if( Cell( 60 + i, x0 + i % 3 * step, 55.0f + i / 3 * 42, w, styles[i], now == i || ( !i && now < 0 )))
+			QM_Set( "cl_tracer", (float)i );
+
+	// own color of the tracers, "" = the color of the style
+	static const struct { const char *value; unsigned char r, g, b; } colors[] =
+	{
+		{ "", 0, 0, 0 }, { "255 215 60", 255, 215, 60 }, { "255 60 40", 255, 60, 40 }, { "60 255 90", 60, 255, 90 },
+		{ "40 170 255", 40, 170, 255 }, { "220 80 255", 220, 80, 255 }, { "255 255 255", 255, 255, 255 },
+	};
+	PC_Text( Font(), X( x0 ), Y( 142 ), U( 212 ), U( 16 ), "Tracer color", s.text, QM_LEFT );
+	const char *color = EngFuncs::GetCvarString( "cl_tracer_color" );
+	for( int i = 0; i < 7; i++ )
+	{
+		const float cw = i ? 24.0f : 44.0f, cx = i ? x0 + 48 + ( i - 1 ) * 27.5f : x0, cy = 161, ch = 30;
+		const bool on = !strcmp( color, colors[i].value );
+		if( Button( 70 + i, cx, cy, cw, ch, i ? "" : "Auto", on ))
+			EngFuncs::CvarSetString( "cl_tracer_color", colors[i].value );
+		if( i ) UI_FillRect( X( cx + 4 ), Y( cy + 4 ), U( cw - 8 ), U( ch - 8 ), PackRGBA( colors[i].r, colors[i].g, colors[i].b, 255 ));
+	}
+
+	PC_Text( Font(), X( x0 ), Y( 199 ), U( 212 ), U( 16 ), "Muzzle smoke", s.text, QM_LEFT );
+	now = (int)QM_Cvar( "cl_muzzle_smoke", 1 );
+	if( now > 2 ) now = 2;
+	for( int i = 0; i < 3; i++ )
+		if( Cell( 80 + i, x0 + i * step, 218, w, who[i], now == i || ( !i && now < 0 )))
+			QM_Set( "cl_muzzle_smoke", (float)i );
+
+	const bool self = QM_Cvar( "cl_tracer_self", 1 ) != 0;
+	if( Switch( 26, 6, "My own tracers", self )) QM_Set( "cl_tracer_self", !self );
+	LabelWrap( 540, 308, 206, 36, "Shoot to see the change" );
+}
+
+// opens or closes the small window for the HUD
+void CMenuPCQuick::HudOpen( void )
+{
+	m_bHud = !m_bHud;
+	if( !m_bHud )
+		return;
+
+	// one size for both (console) becomes two, so the sliders show the real size
+	const float both = QM_Cvar( "hud_zvital_scale", 1 );
+	if( both != 1 && both > 0 )
+	{
+		for( int i = 1; i < QM_HUD_PARTS; i++ )
+			QM_Set( s_hud[i].scale, QM_Cvar( s_hud[i].scale, 1 ) * both );
+		QM_Set( "hud_zvital_scale", 1 );
+	}
+}
+
+void CMenuPCQuick::HudSliders( int only )
+{
+	const float y = 138, step = 48;
+	m_flBarX = QH_X + 12;
+	if( !only || only == QS_HUD_SIZE ) DrawBar( QS_HUD_SIZE, y, "Size", s_hud[m_iHud].scale, 1, 0.3f, 3, 0.05f, 0, true );
+	if( !only || only == QS_HUD_X ) DrawBar( QS_HUD_X, y + step, "Left - right", s_hud[m_iHud].x, s_hud[m_iHud].defX, 0, 1, 0.01f, 0, true );
+	if( !only || only == QS_HUD_Y ) DrawBar( QS_HUD_Y, y + step * 2, "Up - down", s_hud[m_iHud].y, s_hud[m_iHud].defY, 0, 1, 0.01f, 0, true );
+	if( !only || only == QS_HUD_ALPHA ) DrawBar( QS_HUD_ALPHA, y + step * 3, "Opacity", s_hud[m_iHud].alpha, 1, 0, 1, 0.05f, 0, true );
+	m_flBarX = 228;
+}
+
+// small window: score board, health + armor, ammo. The HUD changes at once behind it
+int CMenuPCQuick::Hud( void )
+{
+	if( m_iActive >= QS_HUD_SIZE && m_iActive <= QS_HUD_ALPHA )
+	{
+		HudSliders( m_iActive );
+		return QA_NONE;
+	}
+
+	int what = QA_NONE;
+	if( Button( QM_ID_CLOSE, QH_X + QH_W - 32, QH_Y + 4, 24, 24, "X" )) what = QM_KEY_HUD;
+	for( int i = 0; i < QM_HUD_PARTS; i++ )
+		if( Cell( 90 + i, QH_X + 12 + i * 167.0f, 90, 162, s_hud[i].label, m_iHud == i ))
+			m_iHud = i;
+
+	const pcScheme_t &s = g_pcScheme;
+	const float x0 = QH_X + 316, w = 192;
+	const bool board = m_iHud == 0;
+	const char *style = board ? "hud_zscore" : "hud_zvital";
+	int now = (int)QM_Cvar( style, 1 );
+	if( now < 0 ) now = 0;
+	if( now > ( board ? 2 : 1 )) now = board ? 2 : 1;
+
+	if( m_iHud == 1 && QM_Cvar( "_cl_noclip", 0 ) < 0 )
+		PC_Text( Font(), X( QH_X + 180 ), Y( QH_Y ), U( 300 ), U( 32 ), "Shown while you are alive", QM_HINT, QM_RIGHT );
+	else if( m_iHud == 2 )
+		PC_Text( Font(), X( QH_X + 180 ), Y( QH_Y ), U( 300 ), U( 32 ), "Shown with a gun in your hand", QM_HINT, QM_RIGHT );
+
+	// the old health and ammo have a fixed place
+	const bool fixed = !board && !now;
+	if( fixed ) LabelWrap( QH_X + 12, 138, 292, 60, "The old style cannot be moved. Choose the new style." );
+	else HudSliders( 0 );
+
+	// 1 = the new board in the zombie mode, TDM and DM, the old one in rounds
+	static const char *boards[] = { "Old", "Automatic", "New" }, *vitals[] = { "Old", "New" };
+	PC_Text( Font(), X( x0 ), Y( 134 ), U( w ), U( 16 ), "Style", s.text, QM_LEFT );
+	const int n = board ? 3 : 2;
+	const float cw = ( w - ( n - 1 ) * 4 ) / n;
+	for( int i = 0; i < n; i++ )
+		if( Cell( 94 + i, x0 + i * ( cw + 4 ), 152, cw, board ? boards[i] : vitals[i], now == i ))
+			QM_Set( style, (float)i );
+
+	const float alpha = QM_Cvar( s_hud[m_iHud].alpha, 1 );
+	if( alpha > 0 ) m_flSeen[m_iHud] = alpha;
+	if( SwitchAt( 98, x0, 198, w, "Show", alpha > 0 || fixed, !fixed ))
+		QM_Set( s_hud[m_iHud].alpha, alpha > 0 ? 0 : m_flSeen[m_iHud] );
+	const bool back = QM_Cvar( "hud_zscore_back", 1 ) > 0;
+	if( SwitchAt( 99, x0, 238, w, "Dark shade", back )) QM_Set( "hud_zscore_back", !back );
+
+	if( Button( 100, x0, 284, 94, 38, "Default" ))
+	{
+		QM_Set( style, 1 );
+		QM_Set( s_hud[m_iHud].scale, 1 );
+		QM_Set( s_hud[m_iHud].x, s_hud[m_iHud].defX );
+		QM_Set( s_hud[m_iHud].y, s_hud[m_iHud].defY );
+		QM_Set( s_hud[m_iHud].alpha, 1 );
+	}
+	if( Button( 101, x0 + 98, 284, 94, 38, "Back", true )) what = QM_KEY_HUD;
+
+	// moving the window by its title
+	if( what == QA_NONE && !Modal() && !InRect( X( QH_X + QH_W - 32 ), Y( QH_Y + 4 ), U( 24 ), U( 24 )) && PressedIn( X( QH_X ), Y( QH_Y ), U( QH_W ), U( 30 )))
+	{
+		m_iActive = QM_ID_DRAG;
+		m_iDragStartX = m_iDragX;
+		m_iDragStartY = m_iDragY;
+	}
+	return what;
+}
+
+// returns what was tapped (QA_ or the number of the key)
+int CMenuPCQuick::Contents( void )
+{
+	if( m_bHud )
+		return Hud();
+	if( m_iShade >= 0 )
+	{
+		Sliders( m_iActive );
+		return QA_NONE;
+	}
+
+	// close, and moving the window by its title
+	int what = QA_NONE;
+	if( Button( QM_ID_CLOSE, m_dw - 34, 5, 24, 24, "X" )) what = QA_CLOSE;
+	else if( !Modal() && !InRect( X( m_dw - 34 ), Y( 5 ), U( 24 ), U( 24 )) && PressedIn( wx, wy, ww, U( 30 )))
+	{
+		m_iActive = QM_ID_DRAG;
+		m_iDragStartX = m_iDragX;
+		m_iDragStartY = m_iDragY;
+	}
+
+	for( int i = 0; i < QM_NUM_KEYS; i++ )
+		if( Key( i, 12, 36.0f + i * 39.0f, 198, 35 ))
+			what = i;
+
+	if( m_bShots ) Shots();
+	else Settings();
 
 	if( Button( 31, 12, 350, 198, 38, "Main menu" )) what = QA_MAIN;
 	if( Button( 32, 228, 350, 140, 38, "Quit game now" )) what = QA_QUIT;
@@ -436,6 +688,7 @@ static void PCQuick_Precache( void )
 {
 	// here, before config.cfg: registered later the saved values would be lost
 	EngFuncs::CvarRegister( "ui_quickmenu_btn", "0", FCVAR_ARCHIVE );
+	EngFuncs::CvarRegister( "ui_quick_bob", "", FCVAR_ARCHIVE );
 	EngFuncs::CvarRegister( "ui_quick_guntime", "300", FCVAR_ARCHIVE );
 	s_pPCQuick = new CMenuPCQuick();
 }
