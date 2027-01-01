@@ -1176,3 +1176,22 @@ ZH.update({
 "Defuse Kit": "拆弹工具",
 "Tactical Shield": "战术盾牌",
 })
+
+# [cs16-quickmenu] quick menu of the match
+ZH.update({
+"Quick menu": "快速菜单",
+"Adjust iron sight": "调整机械瞄具",
+"Dropped guns disappear after": "地上武器消失时间",
+"Until the next round": "到本局完",
+"At once": "立即",
+"%d s": "%d 秒",
+"Map light": "地图亮度",
+"Aim assist": "自动瞄准",
+"Noclip": "穿墙飞行",
+"Gun sway": "武器晃动",
+"Dropped guns disappear": "地上武器消失",
+"Noclip, guns: only on your own server": "穿墙、地上武器：只在自己的服务器",
+"Main menu": "主菜单",
+"Quit game now": "立即退出",
+"Back to the match": "返回游戏",
+})
