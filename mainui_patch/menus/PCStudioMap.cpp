@@ -83,6 +83,7 @@ static const char *const s_glyphQ[7] = { ".###.", "#...#", "....#", "...#.", "..
 struct stuTexture_t
 {
 	int w;
+	int span; // blocks it goes over, each way
 	bool own;
 	bytes_t rgba;
 };
@@ -448,7 +449,7 @@ static void Studio_DrawArt( int t, stuArt_t &a )
 static void Studio_BuiltIn( int t )
 {
 	stuTexture_t &q = s_tex[t];
-	q.own = false;
+	q.own = false; q.span = 1;
 	if( t == STUT_WATER || t == STUT_FALL ) { q.w = STU_WATERTEX; Studio_DrawWater( q.rgba ); return; }
 	if( Studio_DrawArt2( t, q.rgba, q.w )) return;
 	stuArt_t a;
@@ -471,6 +472,7 @@ static const stuTexture_t &Studio_Tex( int tex )
 	return s_tex[Clamp( tex, 0, STUT_COUNT - 1 )];
 }
 
+int Studio_TextureSpan( int tex ) { return Studio_Tex( tex ).span; }
 const uint8_t *Studio_TextureRGBA( int tex ) { return &Studio_Tex( tex ).rgba[0]; }
 int Studio_TextureSize( int tex ) { return Studio_Tex( tex ).w; }
 
@@ -478,6 +480,7 @@ int Studio_TextureSize( int tex ) { return Studio_Tex( tex ).w; }
 static inline const uint8_t *Studio_Texel( int tex, float u, float v )
 {
 	const stuTexture_t &t = s_tex[tex];
+	if( t.span > 1 ) { u /= t.span; v /= t.span; }
 	const int x = (int)(( u - floorf( u )) * t.w ), y = (int)(( v - floorf( v )) * t.w );
 	return &t.rgba[( std::min( y, t.w - 1 ) * t.w + std::min( x, t.w - 1 )) * 4];
 }
@@ -533,6 +536,7 @@ uint32_t Studio_TextureHash( void )
 		if( !s_tex[t].own ) continue;
 		any = true;
 		h = ( h ^ (uint32_t)t ) * 16777619u;
+		if( s_tex[t].span > 1 ) h = ( h ^ (uint32_t)s_tex[t].span ) * 16777619u;
 		for( size_t i = 0; i < s_tex[t].rgba.size(); i++ ) h = ( h ^ s_tex[t].rgba[i] ) * 16777619u;
 	}
 	return any ? ( h ? h : 1 ) : 0;
@@ -605,6 +609,26 @@ void Studio_ScaleImage( const uint8_t *src, int sw, int sh, uint8_t *dst, int dw
 	}
 }
 
+// A picture can go over several blocks: "span=4" in the comment of the .tga (its ID field) = over 4 x 4 blocks.
+// For walls and floors made from a big picture. 1 = once over every block
+static int Studio_ReadSpan( const uint8_t *d, int len )
+{
+	if( !d || len < 18 + d[0] || d[0] < 6 || memcmp( d + 18, "span=", 5 )) return 1;
+	int n = 0;
+	for( int i = 5; i < d[0] && d[18 + i] >= '0' && d[18 + i] <= '9' && n < 100; i++ ) n = n * 10 + d[18 + i] - '0';
+	return Clamp( n, 1, STU_MAXSPAN );
+}
+
+// side of the picture in the level: between two light samples (half a block) there must be a whole number of texels
+static int Studio_SpanSize( int big, int span )
+{
+	int step = 16;
+	while( step % ( 2 * span )) step += 16;
+	int w = step;
+	while( w + step <= 256 && w < big ) w += step;
+	return w;
+}
+
 bool Studio_SetTexture( int t, const uint8_t *tga, int len )
 {
 	if( !Studio_TextureFile( t )) return false;
@@ -616,10 +640,11 @@ bool Studio_SetTexture( int t, const uint8_t *tga, int len )
 		if( s_tex[t].own ) { Studio_BuiltIn( t ); if( t == STUT_WATER ) Studio_BuiltIn( STUT_FALL ); }
 		return !tga;
 	}
-	const int big = std::max( w, h ), size = big <= 48 ? 32 : ( big <= 96 ? 64 : 128 );
+	const int big = std::max( w, h ), span = Studio_HasHoles( t ) && Studio_IsPlantTexture( t ) ? 1 : Studio_ReadSpan( tga, len );
+	const int size = span > 1 ? Studio_SpanSize( big, span ) : ( big <= 48 ? 32 : ( big <= 96 ? 64 : 128 ));
 	stuTexture_t &q = s_tex[t];
 	q.own = true;
-	q.w = size;
+	q.w = size; q.span = span;
 	q.rgba.resize( size * size * 4 );
 	Studio_ScaleImage( &px[0], w, h, &q.rgba[0], size, size );
 	const bool holes = Studio_HasHoles( t );
@@ -2281,6 +2306,8 @@ static stuSun_t Studio_Sun( int sky )
 
 #define STU_AO_RAYS 20
 #define STU_LAMP_RANGE 7.0f
+#define STU_SPOT_HIGH  8    // free blocks below a white lamp that make it a spotlight
+#define STU_SPOT_WIDE  1.7f // square of the widest slope of its light
 // 6 sides (axis * 2 + negative), 4 slopes 1:1, 4 slopes 1:2 (by direction), then the sides of round blocks and
 // everything upside down
 #define STU_NORMALS1 14
@@ -2323,6 +2350,19 @@ struct stuLight_t
 	struct lamp_t { int cell[3]; float p[3]; int kind; float power; }; // kind: see LampKind
 	static int LampKind( int b ) { return b == STU_LAMP ? 0 : b == STU_NEON ? 1 : b == STU_NEONPINK ? 3 : b == STU_NEONBLUE ? 4 : Studio_Item( b ) == STU_I_STREETLAMP ? 5 : 2; }
 	std::vector<lamp_t> lamps;
+	// a white lamp high above the ground also lights what is below it, like a spotlight (several next to each other: one)
+	struct spot_t { float p[3]; };
+	std::vector<spot_t> spots;
+	void AddSpot( int x, int y, int z )
+	{
+		if( m.Get( x - 1, y, z ) == STU_NEON || m.Get( x, y - 1, z ) == STU_NEON || m.Get( x, y, z - 1 ) == STU_NEON ) return;
+		int w = 1, d = 1;
+		while( m.Get( x + w, y, z ) == STU_NEON ) w++;
+		while( m.Get( x, y + d, z ) == STU_NEON ) d++;
+		for( int k = 1; k <= STU_SPOT_HIGH; k++ ) if( z - k < 0 || m.Blocked( x, y, z - k )) return;
+		const spot_t s = { { x + w * 0.5f, y + d * 0.5f, z - 0.05f } };
+		spots.push_back( s );
+	}
 
 	explicit stuLight_t( const CStudioMap &map ) : m( map ), sun( Studio_Sun( map.sky ))
 	{
@@ -2366,6 +2406,7 @@ struct stuLight_t
 			const int b = m.cells[m.Index( x, y, z )];
 			lamp_t l = { { x, y, z }, { x + 0.5f, y + 0.5f, z + 0.5f }, LampKind( b ), 1.0f };
 			if( Studio_IsLight( b )) lamps.push_back( l );
+			if( b == STU_NEON ) AddSpot( x, y, z );
 			if( !Studio_IsMini( b )) continue;
 			// small lamps, those of one block together
 			studioPart_t part[8];
@@ -2433,6 +2474,21 @@ struct stuLight_t
 			w = ( w * 0.7f + 0.3f ) * f * f * l.power;
 			static const float color[6][3] = { { 210, 180, 120 }, { 150, 190, 215 }, { 170, 120, 62 }, { 215, 70, 160 }, { 60, 130, 230 }, { 220, 190, 130 } }; // lamp, neon lamp, lantern, pink, blue, street lamp
 			for( int k = 0; k < 3; k++ ) c[k] += color[l.kind][k] * w;
+		}
+		for( size_t i = 0; i < spots.size(); i++ )
+		{
+			float d[3];
+			for( int k = 0; k < 3; k++ ) d[k] = spots[i].p[k] - p[k];
+			if( d[2] < 0.5f ) continue;
+			const float side2 = ( d[0] * d[0] + d[1] * d[1] ) / ( d[2] * d[2] ), wide = 1.0f - side2 / STU_SPOT_WIDE;
+			if( wide <= 0.0f ) continue;
+			const float len = sqrtf( d[0] * d[0] + d[1] * d[1] + d[2] * d[2] );
+			for( int k = 0; k < 3; k++ ) d[k] /= len;
+			const float w = ( d[0] * n[0] + d[1] * n[1] + d[2] * n[2] ) * 0.8f + 0.2f;
+			if( w <= 0.0f || m.Ray( p, d, len - 0.1f, h )) continue;
+			const float f = w * wide * wide / ( 1.0f + len * len / 700.0f );
+			static const float color[3] = { 62, 59, 54 };
+			for( int k = 0; k < 3; k++ ) c[k] += color[k] * f;
 		}
 		for( int k = 0; k < 3; k++ ) out[k] = (uint8_t)Clamp( (int)( c[k] + 0.5f ), 6, 255 );
 	}
@@ -4145,7 +4201,44 @@ static void Studio_Doors( const CStudioMap &m, std::vector<stuBrushEnt_t> &ents 
 	}
 }
 
-static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyName, bool shell, bool bsp2, studioCompileInfo_t &info )
+// Highest layer a player can stand in when he comes from the start points: steps of one block and
+// ladders. -1 = no start point
+static int Studio_HighestPlace( const CStudioMap &m )
+{
+	std::vector<uint8_t> seen( m.cells.size(), 0 );
+	std::vector<std::array<int, 3> > q;
+	int top = -1;
+	for( int z = 0; z < m.sz; z++ ) for( int y = 0; y < m.sy; y++ ) for( int x = 0; x < m.sx; x++ )
+	{
+		const int b = m.Get( x, y, z );
+		if( b != STU_DEV_CT && b != STU_DEV_T && b != STU_DEV_RANDOM ) continue;
+		seen[m.Index( x, y, z )] = 1;
+		q.push_back( std::array<int, 3>{ { x, y, z } } );
+	}
+	for( size_t i = 0; i < q.size(); i++ )
+	{
+		const std::array<int, 3> p = q[i];
+		top = std::max( top, p[2] );
+		for( int k = 0; k < 5; k++ )
+		{
+			const int x = p[0] + ( k < 4 ? s_dirX[k] : 0 ), y = p[1] + ( k < 4 ? s_dirY[k] : 0 );
+			int z = p[2] + 1;
+			if( k == 4 ) { if( m.Get( x, y, p[2] ) != STU_DEV_LADDER ) continue; z = p[2] + 1; }
+			if( !m.Inside( x, y, 0 )) continue;
+			z = std::min( z, m.sz - 1 );
+			while( z > 0 && m.Blocked( x, y, z ) && !m.Shape( x, y, z )) z--;
+			while( z > 0 && !m.Blocked( x, y, z - 1 ) && m.Get( x, y, z ) != STU_DEV_LADDER ) z--;
+			const int c = m.Index( x, y, z );
+			if( seen[c] || ( m.Blocked( x, y, z ) && !m.Shape( x, y, z ))) continue;
+			seen[c] = 1;
+			q.push_back( std::array<int, 3>{ { x, y, z } } );
+		}
+	}
+	return top;
+}
+
+// roof: from this layer on the level is closed for players (not for bullets and grenades), 0 = nowhere
+static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyName, bool shell, bool bsp2, studioCompileInfo_t &info, int roof = 0 )
 {
 	const int size[3] = { m.sx, m.sy, m.sz };
 	stuWriter_t W;
@@ -4202,6 +4295,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 
 	std::vector<uint8_t> clsP = cls;
 	for( size_t i = 0; i < other.size(); i++ ) clsP[other[i].first] = (uint8_t)other[i].second;
+	if( roof > 0 && roof < m.sz ) std::fill( clsP.begin() + m.Index( 0, 0, roof ), clsP.end(), (uint8_t)CLS_SOLID );
 
 	// --- devices -------------------------------------------------------------
 	std::vector<stuBrushEnt_t> ents;
@@ -4579,7 +4673,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	std::vector<uint8_t> usedTex( NUM_BSPTEX, 0 );
 	// Big pictures need another step between the light samples (extra part of the file), which is
 	// only known for version 30
-	const auto texSize = [bsp2]( int t ) { const int w = Studio_TextureSize( t ), most = t == STUT_WATER || t == STUT_FALL ? STU_WATERTEX : STU_TEX; return bsp2 ? std::min( w, most ) : w; };
+	const auto texSize = [bsp2]( int t ) { const int w = Studio_TextureSize( t ), most = t == STUT_WATER || t == STUT_FALL ? STU_WATERTEX : STU_TEX; return bsp2 ? ( Studio_TextureSpan( t ) > 1 ? STU_TEX * Studio_TextureSpan( t ) : std::min( w, most )) : w; };
 	std::vector<int> steps; // texels between two samples, when it is not 16
 	for( size_t i = 0; i < faces.size(); i++ ) usedTex[faces[i].tex] = 1;
 	{
@@ -4620,7 +4714,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		float r[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 		const bool water = t == STUT_WATER || t == STUT_FALL, special = t == TEX_SKY || t == STUT_WATER;
 		const int w = t == TEX_SKY ? STU_TEX : texSize( t );
-		const float k = (float)w / ( water ? STU_WATERTEX : m.unit ) * ( set + 1 );
+		const float k = (float)w / ( water ? STU_WATERTEX : m.unit * Studio_TextureSpan( t == TEX_SKY ? 0 : t )) * ( set + 1 );
 		if( t == STUT_FALL && a < 2 ) { r[2] = -k; r[a == 0 ? 5 : 4] = k; } // s goes down: the way it moves
 		else
 		{
@@ -4631,7 +4725,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 		Put<int32_t>( W.L[6], t );
 		Put<int16_t>( W.L[6], special ? 1 : 0 );
 		int info16 = -1;
-		const int step = t == STUT_FALL ? w / 4 : w / 2;
+		const int step = t == STUT_FALL ? w / 4 : w / ( 2 * ( t == TEX_SKY ? 1 : Studio_TextureSpan( t )));
 		if( !special && step != 16 && !bsp2 )
 		{
 			info16 = (int)( std::find( steps.begin(), steps.end(), step ) - steps.begin( ));
@@ -4670,7 +4764,7 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 
 	info.faces = (int)faces.size(); info.nodes = numNodes; info.leafs = numLeafs; info.clipnodes = numClip; info.verts = (int)W.verts.size();
 	info.bsp2 = bsp2;
-	if( !bsp2 && ( numNodes > 32000 || numLeafs > 32000 || numClip > 32000 || W.verts.size() > 65000 || W.edges.size() > 65000 ||
+	if( !bsp2 && ( numNodes > 32000 || numLeafs > 32000 || numClip > 32000 || W.verts.size() > 65000 || W.edges.size() > 250000 ||
 		faces.size() > 65000 || marks.size() > 65000 || W.planes.list.size() > 65000 ))
 		return false; // too big for version 30
 
@@ -4696,12 +4790,19 @@ static bool Studio_WriteBSP( const CStudioMap &m, bytes_t &bsp, const char *skyN
 	return true;
 }
 
+#define STU_FREEROOF 10 // free blocks above the highest place a player can walk to
 bool CStudioMap::Compile( bytes_t &bsp, const char *skyName, studioCompileInfo_t *info ) const
 {
 	studioCompileInfo_t tmp;
 	memset( &tmp, 0, sizeof( tmp ));
 	Studio_TextureRGBA( 0 );
 	bool ok = Studio_WriteBSP( *this, bsp, skyName, false, false, tmp );
+	// too many nodes for version 30. A high hall or a big roof: nobody gets there, so the players need no walls up there
+	if( !ok && tmp.clipnodes && tmp.nodes <= 32000 )
+	{
+		const int high = Studio_HighestPlace( *this );
+		if( high >= 0 && high + STU_FREEROOF < sz ) ok = Studio_WriteBSP( *this, bsp, skyName, false, false, tmp, high + STU_FREEROOF );
+	}
 	if( !ok && tmp.clipnodes ) // too many nodes for version 30: BSP2, which Xash3D also reads
 		ok = Studio_WriteBSP( *this, bsp, skyName, false, true, tmp );
 	if( info ) *info = tmp;

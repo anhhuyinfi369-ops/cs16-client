@@ -207,6 +207,8 @@ const char *Studio_BlockName( int block );              // English key, translat
 int Studio_BlockTexture( int block, int side );         // side: 0 top, 1 side, 2 bottom
 const uint8_t *Studio_TextureRGBA( int tex );           // size x size x 4
 int Studio_TextureSize( int tex );
+#define STU_MAXSPAN 16
+int Studio_TextureSpan( int tex );                      // blocks the picture goes over, each way (own pictures only, else 1)
 // own pictures instead of the built-in ones: gfx/studio/<name>.tga, see PCStudio.cpp
 const char *Studio_TextureFile( int tex );              // NULL = cannot be changed
 bool Studio_SetTexture( int tex, const uint8_t *tga, int len ); // any size; tga NULL = built-in picture

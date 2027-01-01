@@ -1166,6 +1166,8 @@ void CStudioBuild::AddShape( const CStudioMap &map, const int off[3], std::vecto
 			v.uv[0] = a == 0 ? p[1] : p[0];
 			v.uv[1] = a == 2 ? -p[1] : -p[2];
 			if( q.fine ) { v.uv[0] *= 2; v.uv[1] *= 2; }
+			const int span = Studio_TextureSpan( q.tex );
+			if( span > 1 ) { v.uv[0] /= span; v.uv[1] /= span; }
 			for( int j = 0; j < 3; j++ ) v.color[j] = Studio_IsLightTexture( q.tex ) ? 255 : (uint8_t)( col[j] * shade );
 			v.color[3] = col[3];
 			v.side = (uint8_t)q.side;
@@ -1302,7 +1304,7 @@ int CStudioBuild::BuildMesh( const CStudioMap &map, const int lo[3], const int h
 				const float drop = 5.0f / map.unit;
 				AddQuad( out[tex], side, (float)( d + ( dir > 0 )) - ( tex == STUT_WATER ? drop : 0.0f ), (float)( lo[u] + i ), (float)( lo[v] + j ),
 					(float)( lo[u] + i + e ), (float)( lo[v] + j + f ) - (( m >> 18 & 1 ) ? drop : 0.0f ), off, map.unit, br,
-					water ? 125 : ( tex == STUT_GLASS ? 100 : 255 ), water ? map.unit / (float)STU_WATERTEX : 1.0f );
+					water ? 125 : ( tex == STUT_GLASS ? 100 : 255 ), water ? map.unit / (float)STU_WATERTEX : 1.0f / Studio_TextureSpan( tex ));
 			}
 		}
 	}
