@@ -418,8 +418,10 @@ static bool SaveOuter( CSkinGun &gun, const skinInfo_t &info, std::string &txt )
 }
 
 // The client library cannot look into a folder: the names of the designs, for the guns of the bots.
-void Skin_WriteList( void )
+bool Skin_WriteList( const char *models )
 {
+	static std::string s_models;
+	if( models ) s_models = models;
 	int n = 0, size = 0;
 	std::string txt;
 	std::vector<std::string> ids;
@@ -434,10 +436,12 @@ void Skin_WriteList( void )
 	std::sort( ids.begin(), ids.end( ));
 	for( size_t i = 0; i < ids.size(); i++ )
 		if( !i || ids[i] != ids[i - 1] ) txt += ids[i] + "\n";
+	txt += s_models;
 	byte *old = EngFuncs::COM_LoadFile( DESIGN_LIST, &size );
 	const bool same = old ? size == (int)txt.size() && !memcmp( old, txt.data(), size ) : txt.empty();
 	if( old ) EngFuncs::COM_FreeFile( old );
 	if( !same ) EngFuncs::COM_SaveFile( DESIGN_LIST, txt.c_str(), (int)txt.size( ));
+	return !same;
 }
 
 static void TellClient( void ) // it reads the pictures again

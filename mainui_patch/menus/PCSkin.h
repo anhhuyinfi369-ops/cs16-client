@@ -25,7 +25,7 @@ the Free Software Foundation, either version 3 of the License, or
 #define SKIN_DIR     "models/skin/"
 #define SKIN_FILE    48         // the client library takes no longer names
 #define DESIGN_DIR   SKIN_DIR "design/"
-#define DESIGN_LIST  SKIN_DIR "design.txt" // names of all designs, written for the client library
+#define DESIGN_LIST  SKIN_DIR "design.txt" // all designs, models and knives, written for the client library (bots take them)
 #define SKINPIC_DIR  SKIN_DIR "pic/"
 #define STICKER_DIR  SKIN_DIR "sticker/"
 
@@ -39,7 +39,7 @@ struct skinInfo_t
 
 void Skin_List( std::vector<skinInfo_t> &out );
 void Skin_Delete( const char *id );
-void Skin_WriteList( void );
+bool Skin_WriteList( const char *models = NULL ); // models: "<gun> <file>" lines, NULL = as the last time; true: it was changed
 #define SKIN_KNIFE "knife"  // the key of all knives; model "0" = the usual one, else v_knife_<n>
 // a gun with its design (id NULL = none); false: error text in gun.szError
 bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char *id, bool onlyLook = false );
