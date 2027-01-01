@@ -36,7 +36,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 static IStudioBuild *s_pBuild;
 static bool s_bActive;
-static int s_tex[128];            // engine textures
+static int s_tex[256];            // engine textures
 static vec3_t s_org, s_fwd, s_right, s_up;
 static float s_tanX, s_tanY;      // half of the view
 
