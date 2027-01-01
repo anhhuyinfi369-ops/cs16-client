@@ -2065,8 +2065,8 @@ static model_t *StudioKnifeSkin( void )
 //
 // Skins made in the game (menu "Inventory", button "New skin"): cl_skin_<gun> = @<name>, files in
 // models/skin/design/: <name>.txt says which model it is made for and which of its textures are
-// changed, <name>_t<n>.tga are the pictures laid over texture n. The .mdl itself stays as it is.
-// <name>_p<n>.tga and _w<n>.tga are the same for its p_ and w_ model. Knives have them as well:
+// changed, <name>_t<n>.png (.tga in the first versions) are the pictures laid over texture n. The .mdl itself stays as it is.
+// <name>_p<n>.png and _w<n>.png are the same for its p_ and w_ model. Knives have them as well:
 // cl_skin_knife = @<name>, the .txt says for which models/knife/v_knife_<n>.mdl.
 #define GUNSKIN_DIR   "models/skin/"
 #define GUNSKIN_FILE  48          // the engine keeps 64 characters of a model name
@@ -2142,9 +2142,11 @@ static void StudioInitGunSkins( void )
 	memset( s_gunSlots, 0, sizeof( s_gunSlots ));
 }
 
-static void StudioLayerName( char *out, int size, const gunLayer_t &l, int view, int i )
+static const char *s_gunExts[2] = { "png", "tga" }; // of the pictures of a design
+
+static void StudioLayerName( char *out, int size, const gunLayer_t &l, int view, int i, const char *ext )
 {
-	snprintf( out, size, "gundesign/%d_%c%d.tga", l.load, s_gunKinds[view], i ); // the engine keeps 63 letters
+	snprintf( out, size, "gundesign/%d_%c%d.%s", l.load, s_gunKinds[view], i, ext ); // the engine keeps 63 letters
 }
 
 static void StudioFreeLayers( gunSlot_t &s )
@@ -2155,9 +2157,13 @@ static void StudioFreeLayers( gunSlot_t &s )
 		gunLayer_t &l = s.layer[k];
 		for( int i = 0; l.load && i < l.count; i++ )
 		{
-			StudioLayerName( name, sizeof( name ), l, k, i );
-			if( l.texnum[i] && gRenderAPI.GL_FindTexture( name ) == l.texnum[i] )
+			for( int e = 0; l.texnum[i] && e < 2; e++ )
+			{
+				StudioLayerName( name, sizeof( name ), l, k, i, s_gunExts[e] );
+				if( gRenderAPI.GL_FindTexture( name ) != l.texnum[i] ) continue;
 				gRenderAPI.GL_FreeTexture( l.texnum[i] );
+				l.texnum[i] = 0;
+			}
 			l.texnum[i] = 0;
 		}
 		l.load = 0;
@@ -2278,13 +2284,16 @@ static bool StudioLoadLayer( gunSlot_t &s, int view, bool own )
 	l.load = ++s_iDesignLoad;
 	for( int i = 0; i < l.count; i++ )
 	{
-		snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s_%c%d.tga", s.want + 1, view ? s_gunKinds[view] : 't', l.number[i] );
-		byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
-		if( !buf )
-			continue;
-		StudioLayerName( name, sizeof( name ), l, view, i );
-		l.texnum[i] = gRenderAPI.GL_LoadTexture( name, buf, len, 0 );
-		gEngfuncs.COM_FreeFile( buf );
+		for( int e = 0; !l.texnum[i] && e < 2; e++ )
+		{
+			snprintf( path, sizeof( path ), GUNDESIGN_DIR "%s_%c%d.%s", s.want + 1, view ? s_gunKinds[view] : 't', l.number[i], s_gunExts[e] );
+			byte *buf = (byte *)gEngfuncs.COM_LoadFile( path, 5, &len );
+			if( !buf )
+				continue;
+			StudioLayerName( name, sizeof( name ), l, view, i, s_gunExts[e] );
+			l.texnum[i] = gRenderAPI.GL_LoadTexture( name, buf, len, 0 );
+			gEngfuncs.COM_FreeFile( buf );
+		}
 	}
 	return true;
 }

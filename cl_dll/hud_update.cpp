@@ -31,6 +31,19 @@ extern void HUD_SetCmdBits( int bits );
 
 float ZSkill_Fov( float fov ); // [zskill] zskill_hud.cpp
 
+// [quickmenu] tells the quick menu (PCQuickMenu.cpp) what the noclip switch has to show:
+// 1 = flying, 0 = walking, -1 = dead or watching
+static void QuickMenu_Noclip( void )
+{
+	static cvar_t *out = NULL;
+	if( !out ) out = gEngfuncs.pfnRegisterVariable( "_cl_noclip", "0", 0 );
+	cl_entity_t *me = gEngfuncs.GetLocalPlayer();
+	if( !out || !me ) return;
+	const int now = gHUD.m_Health.m_iHealth <= 0 || g_iUser1 ? -1 : me->curstate.movetype == MOVETYPE_NOCLIP;
+	if( now != (int)out->value )
+		gEngfuncs.Cvar_SetValue( "_cl_noclip", now );
+}
+
 int CHud::UpdateClientData(client_data_t *cdata, float time)
 {
 	m_vecOrigin = cdata->origin;
@@ -38,6 +51,7 @@ int CHud::UpdateClientData(client_data_t *cdata, float time)
 
 	m_iKeyBits = CL_ButtonBits( 0 );
 	m_iWeaponBits = cdata->iWeaponBits;
+	QuickMenu_Noclip(); // [quickmenu]
 
 	Think();
 
