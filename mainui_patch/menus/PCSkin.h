@@ -2,11 +2,12 @@
 PCSkin.h -- [cs16-gunskin] gun and knife skins made in the game: files, live picture and the design window
 
 models/skin/design/<gun>_<n>.txt        name, gun, model, pattern, stickers
-models/skin/design/<gun>_<n>_t<k>.tga   finished picture for texture k of the model, used by the client library
-models/skin/design/<gun>_<n>_p<k>.tga, _w<k>.tga   the same for its p_ and w_ model
-models/skin/design/<gun>_<n>_paint.tga  strokes, to go on with the work later
-models/skin/design/<gun>_<n>_pic.tga, _card.tga   pictures for the menu
-models/skin/pic/<model>_pic.tga, _card.tga        the same for guns without a design, made once
+models/skin/design/<gun>_<n>_t<k>.png   finished picture for texture k of the model, used by the client library
+models/skin/design/<gun>_<n>_p<k>.png, _w<k>.png   the same for its p_ and w_ model
+models/skin/design/<gun>_<n>_paint.png  strokes, to go on with the work later
+models/skin/design/<gun>_<n>_pic.png, _card.png   pictures for the menu
+models/skin/pic/<model>_pic.png, _card.png        the same for guns without a design, made once
+(the first versions wrote .tga, three times as large: the Inventory packs them again, see Skin_PackOld)
 models/skin/sticker/*.png, .tga, .bmp   own pictures for stickers
 
 This program is free software: you can redistribute it and/or modify
@@ -58,6 +59,9 @@ HIMAGE Skin_Pic( const char *path );
 void Skin_FreePics( void );
 void Skin_FreePic( const char *path );
 bool Skin_PicReady( const char *path );                   // it is in memory (or known to be missing)
+// .tga files of the first versions become .png without a change of the picture
+void Skin_FindOld( void );
+int Skin_PackOld( void );                                 // a few milliseconds of that work; how many are left
 
 HIMAGE Skin_Upload( const char *name, const skByte *rgba, int w, int h );
 void Skin_Background( int x, int y, int w, int h );

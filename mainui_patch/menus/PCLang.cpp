@@ -1186,6 +1186,21 @@ static const pcLangPair_t s_pcLangVi[] =
 	{ "Night Vision", "Kính đêm" }, // [buyteams]
 	{ "Defuse Kit", "Kìm gỡ bom" }, // [buyteams]
 	{ "Tactical Shield", "Khiên" }, // [buyteams]
+	{ "Quick menu", "Menu nhanh" }, // [cs16-quickmenu]
+	{ "Adjust iron sight", "Chỉnh tâm ruồi" }, // [cs16-quickmenu]
+	{ "Dropped guns disappear after", "Súng rơi biến mất sau" }, // [cs16-quickmenu]
+	{ "Until the next round", "Tới hết vòng" }, // [cs16-quickmenu]
+	{ "At once", "Ngay lập tức" }, // [cs16-quickmenu]
+	{ "%d s", "%d giây" }, // [cs16-quickmenu]
+	{ "Map light", "Ánh sáng map" }, // [cs16-quickmenu]
+	{ "Aim assist", "Hỗ trợ ngắm" }, // [cs16-quickmenu]
+	{ "Noclip", "Noclip (xuyên tường)" }, // [cs16-quickmenu]
+	{ "Gun sway", "Súng lắc lư" }, // [cs16-quickmenu]
+	{ "Dropped guns disappear", "Súng rơi biến mất" }, // [cs16-quickmenu]
+	{ "Noclip, guns: only on your own server", "Noclip, súng rơi: chỉ có tác dụng ở server do bạn tạo" }, // [cs16-quickmenu]
+	{ "Main menu", "Về menu chính" }, // [cs16-quickmenu]
+	{ "Quit game now", "Thoát game ngay" }, // [cs16-quickmenu]
+	{ "Back to the match", "Tiếp tục chơi" }, // [cs16-quickmenu]
 };
 
 // ---------------------------------------------------------------------------
@@ -2275,6 +2290,7 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Delete this skin? It cannot be brought back.", "删除这个外观？删除后无法恢复。" }, // [gunskin]
 	{ "This model cannot be shown", "该模型不能显示（文件已坏）" }, // [gunskin]
 	{ "In the list but not found:", "列表中的文件不能用：" }, // [gunskin]
+	{ "Making old skins smaller, files left:", "Đang nén skin cũ, còn số file:" }, // [gunskin]
 	{ "This needs the new client library.", "需要新的客户端文件。" },
 	{ "No gloves in the list. The pictures are models/texture/hands/#M_S_1.bmp, #M_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #M_S_1.bmp、#M_S_2.bmp..." },
 	{ "No gloves in the list. The pictures are models/texture/hands/#F_S_1.bmp, #F_S_2.bmp...", "列表中没有手套。图片放到 models/texture/hands/，文件名 #F_S_1.bmp、#F_S_2.bmp..." },
@@ -2300,6 +2316,21 @@ static const pcLangPair_t s_pcLangZh[] =
 	{ "Night Vision", "夜视仪" },
 	{ "Defuse Kit", "拆弹工具" },
 	{ "Tactical Shield", "战术盾牌" },
+	{ "Quick menu", "快速菜单" },
+	{ "Adjust iron sight", "调整机械瞄具" },
+	{ "Dropped guns disappear after", "地上武器消失时间" },
+	{ "Until the next round", "到本局完" },
+	{ "At once", "立即" },
+	{ "%d s", "%d 秒" },
+	{ "Map light", "地图亮度" },
+	{ "Aim assist", "自动瞄准" },
+	{ "Noclip", "穿墙飞行" },
+	{ "Gun sway", "武器晃动" },
+	{ "Dropped guns disappear", "地上武器消失" },
+	{ "Noclip, guns: only on your own server", "穿墙、地上武器：只在自己的服务器" },
+	{ "Main menu", "主菜单" },
+	{ "Quit game now", "立即退出" },
+	{ "Back to the match", "返回游戏" },
 };
 
 // Advanced Settings window: English text -> Chinese (the window has its own

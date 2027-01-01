@@ -26,18 +26,51 @@ static double Now( void ) // seconds
 // ---------------------------------------------------------------------------
 static std::map<std::string, HIMAGE> s_pics;
 
+// Files that are still .tga, see Skin_FindOld. Everything here asks for the .png.
+static std::vector<std::string> s_old;
+static bool s_bPacking = false;   // the last one of s_old is being packed
+static std::string OldName( const std::string &png )
+{
+	return png.size() > 4 && png[0] != '#' ? png.substr( 0, png.size() - 4 ) + ".tga" : std::string();
+}
+static bool IsOld( const std::string &tga ) { return std::find( s_old.begin(), s_old.end(), tga ) != s_old.end(); }
+static std::string Real( const char *path ) // the file that is there
+{
+	const std::string tga = s_old.empty() ? std::string() : OldName( path );
+	return !tga.empty() && IsOld( tga ) ? tga : std::string( path );
+}
+static void ForgetOld( const std::string &tga )
+{
+	const std::vector<std::string>::iterator it = std::find( s_old.begin(), s_old.end(), tga );
+	if( it == s_old.end( )) return;
+	s_bPacking = s_bPacking && it != s_old.end() - 1;
+	s_old.erase( it );
+}
+
+static bool SaveFile( const char *png, const std::vector<skByte> &data )
+{
+	if( !EngFuncs::COM_SaveFile( png, &data[0], (int)data.size( ))) return false;
+	const std::string tga = OldName( png );
+	if( IsOld( tga ))
+	{
+		EngFuncs::DeleteFile( tga.c_str( ));
+		ForgetOld( tga );
+	}
+	return true;
+}
+
 HIMAGE Skin_Pic( const char *path )
 {
 	std::map<std::string, HIMAGE>::iterator it = s_pics.find( path );
 	if( it != s_pics.end( )) return it->second;
-	return s_pics[path] = EngFuncs::PIC_Load( path );
+	return s_pics[path] = EngFuncs::PIC_Load( Real( path ).c_str( ));
 }
 
 void Skin_FreePic( const char *path )
 {
 	std::map<std::string, HIMAGE>::iterator it = s_pics.find( path );
 	if( it == s_pics.end( )) return;
-	if( it->second ) EngFuncs::PIC_Free( path );
+	if( it->second ) EngFuncs::PIC_Free( Real( path ).c_str( ));
 	s_pics.erase( it );
 }
 
@@ -46,7 +79,7 @@ bool Skin_PicReady( const char *path ) { return s_pics.count( path ) != 0; }
 void Skin_FreePics( void )
 {
 	for( std::map<std::string, HIMAGE>::iterator it = s_pics.begin(); it != s_pics.end(); ++it )
-		if( it->second ) EngFuncs::PIC_Free( it->first.c_str( ));
+		if( it->second ) EngFuncs::PIC_Free( Real( it->first.c_str( )).c_str( ));
 	s_pics.clear();
 }
 
@@ -85,19 +118,19 @@ void Skin_Background( int x, int y, int w, int h )
 static bool SavePicture( CSkinGun &gun, const char *path, bool card )
 {
 	const int w = card ? 320 : 1280, h = card ? 124 : 408;
-	std::vector<skByte> px, tga;
+	std::vector<skByte> px, png;
 	gun.Picture( skView_t(), w, h, 2, true, px );
-	Sk_WriteTGA( &px[0], w, h, true, true, tga );
+	Sk_WritePNG( &px[0], w, h, png );
+	Skin_FreePic( path );
 	EngFuncs::PIC_Free( path );
-	s_pics.erase( path );
-	return EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+	return SaveFile( path, png );
 }
 
 void Skin_PicName( const char *key, const char *model, const char *id, bool card, char *out, int size )
 {
-	if( id ) snprintf( out, size, DESIGN_DIR "%s_%s.tga", id, card ? "card" : "pic" );
-	else if( strcmp( model, "0" )) snprintf( out, size, SKINPIC_DIR "%s_%s.tga", model, card ? "card" : "pic" );
-	else snprintf( out, size, SKINPIC_DIR "gun_%s_%s.tga", key, card ? "card" : "pic" );
+	if( id ) snprintf( out, size, DESIGN_DIR "%s_%s.png", id, card ? "card" : "pic" );
+	else if( strcmp( model, "0" )) snprintf( out, size, SKINPIC_DIR "%s_%s.png", model, card ? "card" : "pic" );
+	else snprintf( out, size, SKINPIC_DIR "gun_%s_%s.png", key, card ? "card" : "pic" );
 }
 
 static bool Listed( const char *dir, const char *file )
@@ -119,7 +152,7 @@ bool Skin_ModelPics( const char *key, const char *model, bool make )
 	char pic[128], card[128];
 	Skin_PicName( key, model, NULL, false, pic, sizeof( pic ));
 	Skin_PicName( key, model, NULL, true, card, sizeof( card ));
-	if( !make ) return Listed( SKINPIC_DIR, strrchr( card, '/' ) + 1 );
+	if( !make ) return IsOld( OldName( card )) || Listed( SKINPIC_DIR, strrchr( card, '/' ) + 1 );
 	CSkinGun gun;
 	if( !Skin_LoadGun( gun, key, model, NULL, true )) return false;
 	return SavePicture( gun, pic, false ) && SavePicture( gun, card, true );
@@ -136,6 +169,68 @@ static bool ReadPicture( const char *path, skPic_t &out )
 	const bool ok = Sk_Decode( file, size, out );
 	EngFuncs::COM_FreeFile( file );
 	return ok;
+}
+
+// ---- .tga files of the first versions ----
+void Skin_FindOld( void )
+{
+	s_old.clear();
+	s_bPacking = false;
+	const char *dirs[2] = { SKINPIC_DIR, DESIGN_DIR };
+	for( int k = 0; k < 2; k++ )
+	{
+		int n = 0;
+		char **files = EngFuncs::GetFilesList(( std::string( dirs[k] ) + "*" ).c_str(), &n, false );
+		for( int i = 0; files && i < n; i++ )
+		{
+			const char *s = strrchr( files[i], '/' );
+			const std::string f( s ? s + 1 : files[i] );
+			if( f.size() > 4 && f.size() < 80 && !strcmp( f.c_str() + f.size() - 4, ".tga" )) s_old.push_back( dirs[k] + f );
+		}
+	}
+	std::sort( s_old.begin(), s_old.end( ));
+	s_old.erase( std::unique( s_old.begin(), s_old.end( )), s_old.end( ));
+}
+
+// The .tga is deleted only when the .png is on the disk, byte for byte.
+int Skin_PackOld( void )
+{
+	static skPng_t png;
+	if( s_old.empty( )) return 0;
+	const std::string tga = s_old.back(), name = tga.substr( 0, tga.size() - 4 ) + ".png";
+	if( !s_bPacking )
+	{
+		skPic_t p;
+		if( !ReadPicture( tga.c_str(), p ))
+		{
+			s_old.pop_back(); // not one of ours
+			return (int)s_old.size();
+		}
+		png.Begin( &p.rgba[0], p.w, p.h );
+		s_bPacking = true;
+		return (int)s_old.size();
+	}
+	const double end = Now() + .005;
+	bool done = false;
+	while( !done && Now() < end ) done = png.Step();
+	if( !done ) return (int)s_old.size();
+
+	s_bPacking = false;
+	bool ok = EngFuncs::COM_SaveFile( name.c_str(), &png.out[0], (int)png.out.size( )) != 0;
+	int size = 0;
+	byte *file = ok ? EngFuncs::COM_LoadFile( name.c_str(), &size ) : NULL;
+	ok = file && size == (int)png.out.size() && !memcmp( file, &png.out[0], size );
+	if( file ) EngFuncs::COM_FreeFile( file );
+	if( !ok ) // the disk is full?
+	{
+		EngFuncs::DeleteFile( name.c_str( ));
+		s_old.clear();
+		return 0;
+	}
+	Skin_FreePic( name.c_str( )); // while it is still known by its old name
+	EngFuncs::DeleteFile( tga.c_str( ));
+	s_old.pop_back();
+	return (int)s_old.size();
 }
 
 // a texture "#name" of a model is a picture in models/texture/, see the client library
@@ -274,7 +369,9 @@ void Skin_Delete( const char *id )
 	for( size_t i = 0; i < gone.size(); i++ )
 	{
 		const std::string path = DESIGN_DIR + gone[i];
-		if( s_pics.count( path )) { EngFuncs::PIC_Free( path.c_str( )); s_pics.erase( path ); }
+		if( path.size() > 4 && !stricmp( path.c_str() + path.size() - 4, ".tga" )) Skin_FreePic(( path.substr( 0, path.size() - 4 ) + ".png" ).c_str( ));
+		else Skin_FreePic( path.c_str( ));
+		ForgetOld( path );
 		EngFuncs::DeleteFile( path.c_str( ));
 	}
 	TellClient();
@@ -353,8 +450,8 @@ bool Skin_LoadGun( CSkinGun &gun, const char *key, const char *model, const char
 	gun.design = d.design;
 	if( d.paintOver )
 	{
-		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.tga", id );
-		file = EngFuncs::COM_LoadFile( path, &size );
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.png", id );
+		file = EngFuncs::COM_LoadFile( Real( path ).c_str(), &size );
 		if( file )
 		{
 			gun.LoadPaint( file, size );
@@ -405,12 +502,12 @@ static bool SaveOuter( CSkinGun &gun, const skinInfo_t &info, std::string &txt )
 		txt += std::string( 1, kind ) + "_model " + path + "\n" + kind + "_textures";
 		for( size_t i = 0; i < outer.tex.size(); i++ )
 		{
-			std::vector<skByte> tga;
+			std::vector<skByte> png;
 			snprintf( path, sizeof( path ), " %d", outer.tex[i].number );
 			txt += path;
-			snprintf( path, sizeof( path ), DESIGN_DIR "%s_%c%d.tga", info.id, kind, outer.tex[i].number );
-			outer.BakeTexture( (int)i, tga );
-			ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+			snprintf( path, sizeof( path ), DESIGN_DIR "%s_%c%d.png", info.id, kind, outer.tex[i].number );
+			outer.BakeTexture( (int)i, png );
+			ok &= SaveFile( path, png );
 		}
 		txt += "\n";
 	}
@@ -509,15 +606,15 @@ bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
 	const skDesign_t &d = gun.design;
 	const bool paint = gun.HasPaint();
 	txt += std::string( "name " ) + info.name + "\ngun " + info.gun + "\nmodel " + info.model + "\ntextures";
-	std::vector<skByte> tga;
+	std::vector<skByte> png;
 	bool ok = true;
 	for( size_t i = 0; i < gun.tex.size(); i++ )
 	{
 		snprintf( line, sizeof( line ), " %d", gun.tex[i].number );
 		txt += line;
-		snprintf( path, sizeof( path ), DESIGN_DIR "%s_t%d.tga", info.id, gun.tex[i].number );
-		gun.BakeTexture( (int)i, tga );
-		ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_t%d.png", info.id, gun.tex[i].number );
+		gun.BakeTexture( (int)i, png );
+		ok &= SaveFile( path, png );
 	}
 	// the names too: the female knife may have the same pictures in another order
 	txt += "\nnames";
@@ -537,9 +634,9 @@ bool Skin_Save( CSkinGun &gun, skinInfo_t &info )
 	}
 	if( paint )
 	{
-		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.tga", info.id );
-		gun.SavePaint( tga );
-		ok &= EngFuncs::COM_SaveFile( path, &tga[0], (int)tga.size( )) != 0;
+		snprintf( path, sizeof( path ), DESIGN_DIR "%s_paint.png", info.id );
+		gun.SavePaint( png );
+		ok &= SaveFile( path, png );
 	}
 	for( int card = 0; card < 2; card++ )
 	{

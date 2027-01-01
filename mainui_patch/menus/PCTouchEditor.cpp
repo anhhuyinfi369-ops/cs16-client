@@ -39,6 +39,9 @@ the Free Software Foundation, either version 3 of the License, or
 // the editor of the engine; its button opens this editor now
 #define PTE_ENGINE_EDITOR "touch_enableedit"
 #define PTE_THIS_EDITOR   "ui_touchbuttons"
+// [cs16-quickmenu] button of the quick menu (PCQuickMenu.cpp)
+#define PTE_QUICKMENU     "ui_quickmenu"
+#define PTE_QUICKPIC      "touch/gfx/quickmenu"
 
 #define PTE_MAX_BUTTONS 120
 #define PTE_MAX_UNDO    24
@@ -113,6 +116,7 @@ static const taction_t s_actions[] =
 	{ "Bot menu", "exec touch/bots/bots", "touch/gfx/botmenu" },
 	{ "Command menu", "exec touch/cmd/cmd", "touch/gfx/cmdmenu" },
 	{ "Game menu", "cancelselect", "touch/gfx/exit" },
+	{ "Quick menu", PTE_QUICKMENU, PTE_QUICKPIC }, // [cs16-quickmenu]
 	{ "Edit touch buttons", "ui_touchbuttons", "touch/gfx/settings" },
 	{ "Walk joystick", "_joy", "touch/gfx/joy" },
 	{ "Direction pad", "_dpad", "touch/gfx/dpad" },
@@ -323,6 +327,7 @@ static bool ReadCurrent( tlayout_t &list, float &ratio )
 // The engine tells the names with AddTouchButtonToList while "touch_list" runs.
 static CUtlVector<CUtlString> s_editButtons;
 static int s_iListed = -1; // -1: nobody asked for the list
+static bool s_bQuickListed; // [cs16-quickmenu] the quick menu has a button
 
 extern "C" EXPORT void AddTouchButtonToList( const char *name, const char *texture, const char *command, unsigned char *color, int flags )
 {
@@ -331,18 +336,82 @@ extern "C" EXPORT void AddTouchButtonToList( const char *name, const char *textu
 	s_iListed++;
 	if( command && !strcmp( command, PTE_ENGINE_EDITOR ))
 		s_editButtons.AddToTail( CUtlString( name ));
+	if( command && !strcmp( command, PTE_QUICKMENU ))
+		s_bQuickListed = true;
+}
+
+// [cs16-quickmenu] puts the button of the quick menu into the layout of the player, once
+// (ui_quickmenu_btn 1 = done), at a free place near the top. It can be moved or deleted
+// in the editor like any other button.
+static void PC_TouchAddQuickMenu( void )
+{
+	if( EngFuncs::GetCvarFloat( "ui_quickmenu_btn" ) != 0.0f )
+		return;
+	if( !s_bQuickListed )
+	{
+		tlayout_t list;
+		float ratio;
+		if( !ReadCurrent( list, ratio ) || list.Count() >= PTE_MAX_BUTTONS )
+			return;
+
+		tbutton_t b;
+		memset( &b, 0, sizeof( b ));
+		Q_strncpy( b.name, "quickmenu", sizeof( b.name ));
+		Q_strncpy( b.tex, PTE_QUICKPIC, sizeof( b.tex ));
+		Q_strncpy( b.cmd, PTE_QUICKMENU, sizeof( b.cmd ));
+		b.c[0] = b.c[1] = b.c[2] = 255;
+		b.c[3] = 150;
+		const float w = 0.06f, h = w / ratio;
+		int best = 1 << 30;
+		for( int row = 0; row < 8 && best > 0; row++ )
+			for( int col = 0; col < 24 && best > 0; col++ )
+			{
+				// from the middle of the screen to both sides
+				const float x = 0.47f + ( col & 1 ? 0.02f : -0.02f ) * (( col + 1 ) / 2 );
+				const float y = row * 0.04f;
+				int hits = 0;
+				for( int i = 0; i < list.Count(); i++ )
+				{
+					const tbutton_t &o = list[i];
+					if( o.Zone() || o.x1 >= x + w || o.x2 <= x || o.y1 >= y + h || o.y2 <= y ) continue;
+					hits += o.flags & TOUCH_FL_HIDE ? 1 : 100; // hidden ones come up now and then
+				}
+				if( hits < best )
+				{
+					best = hits;
+					b.x1 = x; b.y1 = y; b.x2 = x + w; b.y2 = y + h;
+				}
+			}
+		SendButton( b );
+
+		// do not write over the ready-made layouts
+		char file[96], base[64];
+		Q_strncpy( file, EngFuncs::GetCvarString( "touch_config_file" ), sizeof( file ));
+		if( !strncmp( file, "touch_presets/", 14 ))
+		{
+			COM_FileBase( file, base, sizeof( base ));
+			snprintf( file, sizeof( file ), "touch_profiles/%s.cfg", base );
+			EngFuncs::CvarSetString( "touch_config_file", file );
+		}
+		EngFuncs::ClientCmd( true, "touch_list\n" );        // marks the config as changed
+		EngFuncs::ClientCmd( true, "touch_writeconfig\n" );
+	}
+	EngFuncs::CvarSetString( "ui_quickmenu_btn", "1" );
+	EngFuncs::ClientCmd( false, "host_writeconfig\n" );
 }
 
 // returns false when there are no touch buttons (yet)
 static bool PC_TouchFixEditButton( void )
 {
 	s_editButtons.RemoveAll();
+	s_bQuickListed = false;
 	s_iListed = 0;
 	EngFuncs::ClientCmd( true, "touch_list\n" );
 	bool any = s_iListed > 0;
 	s_iListed = -1;
 	for( int i = 0; i < s_editButtons.Count(); i++ )
 		EngFuncs::ClientCmdF( true, "touch_setcommand \"%s\" \"%s\"\n", s_editButtons[i].Get(), PTE_THIS_EDITOR );
+	if( any ) PC_TouchAddQuickMenu(); // [cs16-quickmenu]
 	return any;
 }
 
@@ -1400,7 +1469,7 @@ static bool SkillButton( const tbutton_t &b )
 {
 	static const char *const dirs[] = { "touch/ads/", "touch/kick/", "touch/shove/", "touch/slide/",
 		"touch/portal/", "touch/portal2/", "touch/emotes/", "touch/giant/" };
-	static const char *const cmds[] = { "+ads", "+kick", "+shove", "+slide", "+portal", "portal2", "cam_toggle", "+gyro" };
+	static const char *const cmds[] = { "+ads", "+kick", "+shove", "+slide", "+portal", "portal2", "cam_toggle", "+gyro", PTE_QUICKMENU };
 	for( size_t i = 0; i < sizeof( dirs ) / sizeof( dirs[0] ); i++ )
 		if( !strnicmp( b.tex, dirs[i], strlen( dirs[i] ))) return true;
 	for( size_t i = 0; i < sizeof( cmds ) / sizeof( cmds[0] ); i++ )

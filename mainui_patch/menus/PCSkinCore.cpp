@@ -1078,16 +1078,16 @@ void CSkinGun::Color( int t, skByte o[3] )
 	}
 }
 
-void CSkinGun::BakeTexture( int n, std::vector<skByte> &tga )
+void CSkinGun::BakeTexture( int n, std::vector<skByte> &png )
 {
 	const skTex_t &x = tex[n];
 	std::vector<skByte> px( (size_t)x.w * x.h * 4, 255 );
 	for( int i = 0; i < x.w * x.h; i++ )
 	{
 		Color( x.first + i, &px[(size_t)i * 4] );
-		if( hole[x.first + i] ) px[(size_t)i * 4 + 3] = 0;
+		if( x.masked && hole[x.first + i] ) px[(size_t)i * 4 + 3] = 0;
 	}
-	Sk_WriteTGA( &px[0], x.w, x.h, x.masked, false, tga );
+	Sk_WritePNG( &px[0], x.w, x.h, png );
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,14 +1527,14 @@ void CSkinGun::ClearPaint( void ) // after PushUndo
 
 #define PAINT_W 1024
 
-void CSkinGun::SavePaint( std::vector<skByte> &tga ) const
+void CSkinGun::SavePaint( std::vector<skByte> &png ) const
 {
 	const int h = ( count + PAINT_W - 1 ) / PAINT_W;
 	std::vector<skByte> px( (size_t)PAINT_W * h * 4, 0 );
 	for( int i = 0; i < count && i < (int)paint.size(); i++ )
 		if( paint[i] >> 24 )
 			for( int q = 0; q < 4; q++ ) px[(size_t)i * 4 + q] = (skByte)( paint[i] >> ( q * 8 ));
-	Sk_WriteTGA( &px[0], PAINT_W, h, true, true, tga );
+	Sk_WritePNG( &px[0], PAINT_W, h, png );
 }
 
 bool CSkinGun::LoadPaint( const skByte *data, int size )

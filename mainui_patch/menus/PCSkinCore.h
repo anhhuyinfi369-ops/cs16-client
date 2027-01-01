@@ -132,7 +132,7 @@ public:
 	int FindPic( const char *src ) const;
 	void Changed( void );            // after every change of pattern or colours
 	void Color( int texel, skByte out[3] );
-	void BakeTexture( int tex, std::vector<skByte> &tga ); // finished picture as a .tga file
+	void BakeTexture( int tex, std::vector<skByte> &png ); // finished picture as a .png file
 
 	// ---- drawing ----
 	void Raster( const skView_t &v, int w, int h, skFrame_t &f ) const;
@@ -154,7 +154,7 @@ public:
 	void Stroke( int from, int to, float radius, int kind, unsigned int color, float alpha, float soft );
 	void Fill( int texel, unsigned int color, float alpha );
 	bool HasPaint( void ) const;
-	void SavePaint( std::vector<skByte> &tga ) const;
+	void SavePaint( std::vector<skByte> &png ) const;
 	bool LoadPaint( const skByte *data, int size );
 	void ClearPaint( void );
 
@@ -221,6 +221,29 @@ private:
 // pictures
 bool Sk_Decode( const skByte *d, int size, skPic_t &out ); // .bmp .tga .png
 void Sk_WriteTGA( const skByte *rgba, int w, int h, bool alpha, bool rle, std::vector<skByte> &out );
+void Sk_WritePNG( const skByte *rgba, int w, int h, std::vector<skByte> &out ); // alpha only when it is used
+
+// Packs a .png in small steps, so that the menu does not stop. Nothing is lost.
+class skPng_t
+{
+public:
+	void Begin( const skByte *rgba, int w, int h );
+	bool Step( void ); // true: done, the file is in out
+	std::vector<skByte> out;
+
+private:
+	void Filter( int y );
+	void Block( const std::vector<unsigned int> &sym, bool last );
+	void Put( unsigned int v, int bits );
+	void Chunk( const char *type, const std::vector<skByte> &data );
+
+	std::vector<skByte> m_px, m_raw, m_z; // pixels, filtered rows, packed
+	std::vector<int> m_head, m_prev;
+	int m_w, m_h, m_n, m_y;
+	size_t m_at;
+	unsigned int m_buf;
+	int m_have;
+};
 bool Sk_Sticker( const char *name, skPic_t &out ); // also the handles: "ui_x", "ui_turn", "ui_size"
 void Sk_Shrink( skPic_t &p, int most );         // not larger than this
 void Sk_Finish( const std::vector<skByte> &in, int w, int h, int ss, bool shadow, std::vector<skByte> &out );

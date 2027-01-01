@@ -1,6 +1,6 @@
 /*
 PCSkinArt.cpp -- [cs16-gunskin] pictures of the gun skin designer: reads .bmp .tga .png,
-writes .tga, draws the built in stickers
+writes .png (.tga for the engine), draws the built in stickers
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -335,6 +335,330 @@ bool Sk_Decode( const skByte *d, int size, skPic_t &out )
 	if( d[0] == 'B' && d[1] == 'M' ) return DecodeBMP( d, size, out );
 	if( !memcmp( d, "\x89PNG", 4 )) return DecodePNG( d, size, out );
 	return DecodeTGA( d, size, out );
+}
+
+// ---- .png files: deflate with its own codes for each piece ----
+#define PNG_PIECE  32768    // bytes of a step, about
+#define PNG_WINDOW 32768
+#define PNG_HASH   32768
+static const short s_lenBase[29] = { 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258 };
+static const skByte s_lenExtra[29] = { 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0 };
+static const short s_distBase[30] = { 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577 };
+static const skByte s_distExtra[30] = { 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13 };
+
+// code lengths of a Huffman code, none longer than most; codes are ready to be written from the low bit
+static void MakeCodes( std::vector<unsigned int> freq, int most, std::vector<skByte> &len, std::vector<unsigned short> &code )
+{
+	const int n = (int)freq.size();
+	int used = 0;
+	for( int i = 0; i < n; i++ ) used += freq[i] != 0;
+	for( int i = 0; i < n && used < 2; i++ ) if( !freq[i] ) { freq[i] = 1; used++; }
+	for( ;; )
+	{
+		struct node_t { unsigned int f; int up; };
+		std::vector<node_t> node;
+		std::vector<std::pair<unsigned int, int> > leaf;
+		for( int i = 0; i < n; i++ ) if( freq[i] ) leaf.push_back( std::make_pair( freq[i], i ));
+		std::sort( leaf.begin(), leaf.end( ));
+		const int m = (int)leaf.size();
+		for( int i = 0; i < m; i++ ) { const node_t t = { leaf[i].first, -1 }; node.push_back( t ); }
+		// the two lightest ones are joined: leaves are in order, joined ones come in order
+		int a = 0, b = m;
+		while( (int)node.size() < 2 * m - 1 )
+		{
+			node_t t = { 0, -1 };
+			for( int k = 0; k < 2; k++ )
+			{
+				const int take = a < m && ( b >= (int)node.size() || node[a].f <= node[b].f ) ? a++ : b++;
+				t.f += node[take].f;
+				node[take].up = (int)node.size();
+			}
+			node.push_back( t );
+		}
+		std::vector<int> deep( node.size(), 0 );
+		int longest = 0;
+		for( int i = (int)node.size() - 2; i >= 0; i-- )
+		{
+			deep[i] = deep[node[i].up] + 1;
+			longest = std::max( longest, deep[i] );
+		}
+		if( longest > most )
+		{
+			for( int i = 0; i < n; i++ ) if( freq[i] ) freq[i] = freq[i] / 2 + 1; // flatter
+			continue;
+		}
+		len.assign( n, 0 );
+		for( int i = 0; i < m; i++ ) len[leaf[i].second] = (skByte)deep[i];
+		break;
+	}
+	int count[17] = { 0 }, next[17] = { 0 };
+	for( int i = 0; i < n; i++ ) if( len[i] ) count[len[i]]++;
+	for( int i = 1, v = 0; i <= 16; i++ ) { next[i] = v; v = ( v + count[i] ) << 1; }
+	code.assign( n, 0 );
+	for( int i = 0; i < n; i++ )
+	{
+		if( !len[i] ) continue;
+		int v = next[len[i]]++, r = 0;
+		for( int k = 0; k < len[i]; k++, v >>= 1 ) r = r << 1 | ( v & 1 );
+		code[i] = (unsigned short)r;
+	}
+}
+
+void skPng_t::Put( unsigned int v, int bits )
+{
+	m_buf |= v << m_have;
+	m_have += bits;
+	while( m_have >= 8 )
+	{
+		m_z.push_back( (skByte)m_buf );
+		m_buf >>= 8;
+		m_have -= 8;
+	}
+}
+
+void skPng_t::Chunk( const char *type, const std::vector<skByte> &data )
+{
+	static unsigned int table[256];
+	if( !table[1] )
+		for( unsigned int i = 0; i < 256; i++ )
+		{
+			unsigned int v = i;
+			for( int k = 0; k < 8; k++ ) v = v & 1 ? 0xEDB88320u ^ v >> 1 : v >> 1;
+			table[i] = v;
+		}
+	const unsigned int n = (unsigned int)data.size();
+	for( int k = 24; k >= 0; k -= 8 ) out.push_back( (skByte)( n >> k ));
+	const size_t from = out.size();
+	out.insert( out.end(), type, type + 4 );
+	out.insert( out.end(), data.begin(), data.end( ));
+	unsigned int crc = ~0u;
+	for( size_t i = from; i < out.size(); i++ ) crc = table[( crc ^ out[i] ) & 255] ^ crc >> 8;
+	crc = ~crc;
+	for( int k = 24; k >= 0; k -= 8 ) out.push_back( (skByte)( crc >> k ));
+}
+
+void skPng_t::Begin( const skByte *rgba, int w, int h )
+{
+	m_n = 3;
+	for( size_t i = 0; i < (size_t)w * h && m_n == 3; i++ ) if( rgba[i * 4 + 3] != 255 ) m_n = 4;
+	m_w = w;
+	m_h = h;
+	m_y = 0;
+	m_at = 0;
+	m_buf = 0;
+	m_have = 0;
+	m_px.resize( (size_t)w * h * m_n );
+	for( size_t i = 0; i < (size_t)w * h; i++ ) memcpy( &m_px[i * m_n], rgba + i * 4, m_n );
+	m_raw.clear();
+	m_raw.reserve(( (size_t)w * m_n + 1 ) * h );
+	m_z.clear();
+	m_z.push_back( 0x78 );
+	m_z.push_back( 0x5E );
+	m_head.assign( PNG_HASH, -1 );
+	m_prev.assign( PNG_WINDOW, -1 );
+	out.clear();
+}
+
+// the way of writing a row that leaves the smallest numbers
+void skPng_t::Filter( int y )
+{
+	const int row = m_w * m_n;
+	const skByte *c = &m_px[(size_t)y * row], *up = y ? c - row : NULL;
+	const size_t to = m_raw.size();
+	std::vector<skByte> t( row );
+	m_raw.resize( to + row + 1 );
+	int best = -1;
+	for( int f = 0; f < 5; f++ )
+	{
+		int sum = 0;
+		for( int i = 0; i < row; i++ )
+		{
+			const int a = i >= m_n ? c[i - m_n] : 0, b = up ? up[i] : 0, e = up && i >= m_n ? up[i - m_n] : 0;
+			int v = 0;
+			if( f == 1 ) v = a;
+			else if( f == 2 ) v = b;
+			else if( f == 3 ) v = ( a + b ) / 2;
+			else if( f == 4 )
+			{
+				const int pa = abs( b - e ), pb = abs( a - e ), pc = abs( a + b - 2 * e );
+				v = pa <= pb && pa <= pc ? a : ( pb <= pc ? b : e );
+			}
+			t[i] = (skByte)( c[i] - v );
+			sum += t[i] < 128 ? t[i] : 256 - t[i];
+		}
+		if( best >= 0 && sum >= best ) continue;
+		best = sum;
+		m_raw[to] = (skByte)f;
+		memcpy( &m_raw[to + 1], &t[0], row );
+	}
+}
+
+void skPng_t::Block( const std::vector<unsigned int> &sym, bool last )
+{
+	static const skByte order[19] = { 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15 };
+	static skByte lenOf[259], distOf[512]; // code of a length, and of a distance: up to 256, then in steps of 128
+	if( !lenOf[258] )
+	{
+		for( int i = 0; i < 29; i++ )
+			for( int v = s_lenBase[i]; v <= 258 && v < s_lenBase[i] + ( 1 << s_lenExtra[i] ); v++ ) lenOf[v] = (skByte)i;
+		for( int i = 0; i < 30; i++ )
+			for( int v = s_distBase[i]; v < s_distBase[i] + ( 1 << s_distExtra[i] ); v++ )
+				distOf[v <= 256 ? v - 1 : 256 + (( v - 1 ) >> 7 )] = (skByte)i;
+	}
+	#define DIST_CODE( d ) distOf[( d ) <= 256 ? ( d ) - 1 : 256 + ((( d ) - 1 ) >> 7 )]
+
+	std::vector<unsigned int> fl( 286, 0 ), fd( 30, 0 ), fc( 19, 0 );
+	fl[256] = 1;
+	for( size_t i = 0; i < sym.size(); i++ )
+	{
+		if( sym[i] < 256 ) { fl[sym[i]]++; continue; }
+		fl[257 + lenOf[sym[i] >> 16]]++;
+		fd[DIST_CODE( (int)( sym[i] & 0xFFFF ))]++;
+	}
+	std::vector<skByte> ll, ld, lc;
+	std::vector<unsigned short> cl, cd, cc;
+	MakeCodes( fl, 15, ll, cl );
+	MakeCodes( fd, 15, ld, cd );
+
+	// the lengths of both codes, repeated ones in short: symbol | extra bits << 8
+	std::vector<skByte> all( ll );
+	all.insert( all.end(), ld.begin(), ld.end( ));
+	std::vector<int> pack;
+	for( size_t i = 0; i < all.size(); )
+	{
+		size_t run = 1;
+		while( i + run < all.size() && all[i + run] == all[i] ) run++;
+		if( !all[i] && run >= 3 )
+		{
+			run = std::min( run, (size_t)138 );
+			pack.push_back( run < 11 ? 17 | (int)( run - 3 ) << 8 : 18 | (int)( run - 11 ) << 8 );
+			i += run;
+			continue;
+		}
+		pack.push_back( all[i] );
+		i++;
+		for( run--; all[i - 1] && run >= 3; )
+		{
+			const size_t k = std::min( run, (size_t)6 );
+			pack.push_back( 16 | (int)( k - 3 ) << 8 );
+			i += k;
+			run -= k;
+		}
+	}
+	for( size_t i = 0; i < pack.size(); i++ ) fc[pack[i] & 255]++;
+	MakeCodes( fc, 7, lc, cc );
+	int nc = 19;
+	while( nc > 4 && !lc[order[nc - 1]] ) nc--;
+
+	Put( last ? 1 : 0, 1 );
+	Put( 2, 2 );
+	Put( 286 - 257, 5 );
+	Put( 30 - 1, 5 );
+	Put( nc - 4, 4 );
+	for( int i = 0; i < nc; i++ ) Put( lc[order[i]], 3 );
+	for( size_t i = 0; i < pack.size(); i++ )
+	{
+		const int s = pack[i] & 255;
+		Put( cc[s], lc[s] );
+		if( s >= 16 ) Put( pack[i] >> 8, s == 16 ? 2 : ( s == 17 ? 3 : 7 ));
+	}
+	for( size_t i = 0; i < sym.size(); i++ )
+	{
+		if( sym[i] < 256 ) { Put( cl[sym[i]], ll[sym[i]] ); continue; }
+		const int len = (int)( sym[i] >> 16 ), dist = (int)( sym[i] & 0xFFFF ), a = lenOf[len], b = DIST_CODE( dist );
+		Put( cl[257 + a], ll[257 + a] );
+		Put( len - s_lenBase[a], s_lenExtra[a] );
+		Put( cd[b], ld[b] );
+		Put( dist - s_distBase[b], s_distExtra[b] );
+	}
+	Put( cl[256], ll[256] );
+	#undef DIST_CODE
+}
+
+bool skPng_t::Step( void )
+{
+	const size_t from = m_at;
+	while( m_y < m_h && m_raw.size() < from + PNG_PIECE ) Filter( m_y++ );
+	const size_t end = m_raw.size();
+	const skByte *d = &m_raw[0];
+	std::vector<unsigned int> sym;
+	sym.reserve( end - from );
+	while( m_at < end )
+	{
+		int len = 0, dist = 0;
+		const size_t i = m_at;
+		#define PNG_HASHED( p ) ((( d[p] | d[( p ) + 1] << 8 | (unsigned int)d[( p ) + 2] << 16 ) * 2654435761u ) >> 17 )
+		if( i + 3 <= end )
+		{
+			const int most = (int)std::min( end - i, (size_t)258 );
+			int at = m_head[PNG_HASHED( i )];
+			for( int tries = 0; at >= 0 && tries < 32 && (int)i - at < PNG_WINDOW; tries++ )
+			{
+				const skByte *a = d + at, *b = d + i;
+				if( a[len] == b[len] && a[0] == b[0] )
+				{
+					int n = 0;
+					while( n < most && a[n] == b[n] ) n++;
+					if( n > len ) { len = n; dist = (int)i - at; }
+					if( len >= 64 || len == most ) break;
+				}
+				const int older = m_prev[at & ( PNG_WINDOW - 1 )];
+				if( older >= at ) break;
+				at = older;
+			}
+		}
+		if( len < 3 || ( len == 3 && dist > 4096 )) len = 0;
+		if( len ) sym.push_back( (unsigned int)len << 16 | dist );
+		else sym.push_back( d[i] );
+		for( int k = 0; k < std::max( len, 1 ); k++, m_at++ )
+		{
+			if( m_at + 3 > end ) continue;
+			int &head = m_head[PNG_HASHED( m_at )];
+			m_prev[m_at & ( PNG_WINDOW - 1 )] = head;
+			head = (int)m_at;
+		}
+		#undef PNG_HASHED
+	}
+	Block( sym, m_y >= m_h );
+	if( m_y < m_h ) return false;
+
+	if( m_have ) Put( 0, 8 - m_have );
+	unsigned int a = 1, b = 0;
+	for( size_t i = 0; i < m_raw.size(); i++ )
+	{
+		a += d[i];
+		if( a >= 65521 ) a -= 65521;
+		b += a;
+		if( b >= 65521 ) b -= 65521;
+	}
+	const unsigned int sum = b << 16 | a;
+	for( int k = 24; k >= 0; k -= 8 ) m_z.push_back( (skByte)( sum >> k ));
+
+	static const skByte sign[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+	std::vector<skByte> head( 13, 0 );
+	for( int k = 0; k < 4; k++ )
+	{
+		head[k] = (skByte)( m_w >> ( 24 - k * 8 ));
+		head[4 + k] = (skByte)( m_h >> ( 24 - k * 8 ));
+	}
+	head[8] = 8;
+	head[9] = m_n == 4 ? 6 : 2;
+	out.assign( sign, sign + 8 );
+	Chunk( "IHDR", head );
+	Chunk( "IDAT", m_z );
+	Chunk( "IEND", std::vector<skByte>( ));
+	m_px.clear();
+	m_raw.clear();
+	m_z.clear();
+	return true;
+}
+
+void Sk_WritePNG( const skByte *rgba, int w, int h, std::vector<skByte> &out )
+{
+	skPng_t p;
+	p.Begin( rgba, w, h );
+	while( !p.Step( )) {}
+	out.swap( p.out );
 }
 
 void Sk_WriteTGA( const skByte *rgba, int w, int h, bool alpha, bool rle, std::vector<skByte> &out )

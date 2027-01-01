@@ -306,6 +306,7 @@ void CMenuPCGloves::Show( void )
 {
 	ForgetSavedCvars();
 	memset( m_iCount, 0, sizeof( m_iCount ));
+	Skin_FindOld();
 	FindFiles();
 	ReadList( false );
 	ReadList( true );
@@ -1741,6 +1742,16 @@ void CMenuPCGloves::DrawContents( void )
 	}
 	DrawPopup();
 	MakePictures();
+
+	// skins of the first versions are packed while nothing is touched
+	static int s_iOldLeft = 0;
+	if( !in.down && m_make.empty( )) s_iOldLeft = Skin_PackOld();
+	if( s_iOldLeft > 0 )
+	{
+		char txt[96];
+		snprintf( txt, sizeof( txt ), "%s %d", L( "Making old skins smaller, files left:" ), s_iOldLeft );
+		PC_Text( Font(), X( 600 ), Y( 2 ), U( 360 ), U( 26 ), txt, g_pcScheme.textBright, QM_RIGHT );
+	}
 }
 
 // ---------------------------------------------------------------------------

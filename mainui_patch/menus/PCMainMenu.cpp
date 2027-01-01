@@ -301,6 +301,23 @@ void CMenuPCMain::LoadItems( void )
 		m_items[opt].flags = 0;
 	}
 
+	// [cs16-quickmenu] "Quick menu" under "Resume Game" (the first line without it), during a match
+	int quick = -1, at = 0;
+	for( int i = 0; i < m_iNumItems; i++ )
+	{
+		if( !stricmp( m_items[i].command, "ui_quickmenu" )) quick = i;
+		if( !stricmp( m_items[i].command, "ResumeGame" )) at = i + 1;
+	}
+	if( quick < 0 && m_iNumItems < PCM_MAX_ITEMS )
+	{
+		for( int i = m_iNumItems; i > at; i-- )
+			m_items[i] = m_items[i - 1];
+		m_iNumItems++;
+		Q_strncpy( m_items[at].label, "Quick menu", sizeof( m_items[at].label ));
+		Q_strncpy( m_items[at].command, "ui_quickmenu", sizeof( m_items[at].command ));
+		m_items[at].flags = PCF_INGAME;
+	}
+
 	// console button at the top, like the old menu (developer mode or ui_pc_console 1)
 	bool hasConsole = false;
 	for( int i = 0; i < m_iNumItems; i++ )
