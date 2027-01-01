@@ -1302,6 +1302,15 @@ if os.path.exists(os.path.join(root, 'menus', 'PCWindow.h')):
         shutil.copyfile(sk_src, os.path.join(root, 'menus', name))
         print('copied: menus/' + name)
 
+# ---- 14. [cs16-quickmenu] quick menu of the match PCQuickMenu.cpp (console: ui_quickmenu)
+qm_src = os.path.join(here, 'menus', 'PCQuickMenu.cpp')
+if os.path.exists(os.path.join(root, 'menus', 'PCWindow.h')):
+    if os.path.exists(qm_src):
+        shutil.copyfile(qm_src, os.path.join(root, 'menus', 'PCQuickMenu.cpp'))
+        print('copied: menus/PCQuickMenu.cpp')
+    else:
+        print('WARNING: PCQuickMenu.cpp is missing in mainui_patch/menus, no quick menu')
+
 # ---- 12. [cs16-studio] map builder: its build screen is drawn from UI_UpdateMenu, over the game
 if pcm_ok:
     bpath = os.path.join(root, 'BaseMenu.cpp')
@@ -1319,3 +1328,30 @@ if pcm_ok:
             s = s[:m.start()] + 'void UI_PCStudio_Frame( void ); // [cs16-studio]\n' + s[m.start():]
             write(bpath, s)
             print('patched (map builder): BaseMenu.cpp')
+
+# 14b. BaseMenu.cpp: a team / class window closed with Cancel was never taken off the list (the
+#      active window is not removed in CWindowStack::Update), so the next time the main menu was
+#      closed the keys did not go back to the game: no touch buttons, nothing could be pressed
+bpath = os.path.join(root, 'BaseMenu.cpp')
+if os.path.exists(bpath):
+    s = read(bpath)
+    if '[cs16-quickmenu]' in s:
+        print('already patched: BaseMenu.cpp (closed team window)')
+    else:
+        m = re.search(r'void\s+UI_UpdateMenu\s*\([^)]*\)\s*\{', s)
+        mm = re.compile(r'[ \t]*if\s*\(\s*uiStatic\.client\.IsActive\s*\(\s*\)\s*\)\s*uiStatic\.client\.Update\s*\(\s*\)\s*;').search(s, m.end()) if m else None
+        if mm:
+            s = s[:mm.start()] + '''	// [cs16-quickmenu] every client window (team, class) has been closed: empty the list
+	// and give the keys back to the game
+	if( uiStatic.client.Current() && FBitSet( uiStatic.client.Current()->iFlags, QMF_CLOSING ))
+	{
+		uiStatic.client.Clean();
+		if( !uiStatic.menu.IsActive() && CL_IsActive( ))
+			EngFuncs::KEY_SetDest( KEY_GAME );
+	}
+
+''' + s[mm.start():]
+            write(bpath, s)
+            print('patched (closed team window): BaseMenu.cpp')
+        else:
+            print('WARNING: client.Update not found in BaseMenu.cpp, closed team window not fixed')
