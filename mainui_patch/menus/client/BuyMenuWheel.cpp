@@ -193,6 +193,8 @@ static HIMAGE WH_Make( const char *what, int x0, int y0, int w, int h, float s, 
 // ---------------------------------------------------------------------------
 // window
 // ---------------------------------------------------------------------------
+#define WH_SLACK 22 // a finger may shake this much and it is still a tap
+
 class CClientBuyWheel : public CClientWindow
 {
 public:
@@ -549,7 +551,7 @@ bool CClientBuyWheel::KeyUp( int key )
 {
 	if( key == K_MOUSE1 )
 	{
-		if( m_scroll.Frame( Now(), U( 14 )))
+		if( m_scroll.Frame( Now(), U( WH_SLACK )))
 			m_iPressed = WHH_NONE; // the list was dragged
 		m_scroll.Up();
 		const int hit = m_iPressed;
@@ -717,7 +719,7 @@ void CClientBuyWheel::Draw()
 	// the carried things change while the window is open
 	if( m_iPart < 0 )
 		FillRows();
-	if( m_scroll.Frame( Now(), U( 14 )))
+	if( m_scroll.Frame( Now(), U( WH_SLACK )))
 		m_iPressed = WHH_NONE; // a drag buys nothing
 
 	UI_FillRect( 0, 0, ScreenWidth, ScreenHeight, PackRGBA( 40, 42, 44, 110 ));
