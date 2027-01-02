@@ -16,7 +16,7 @@ Money: cvar cscl_currentmoney (set by the client).
 
 Guns of AMXX plugins ([sungmua]): every line of addons/amxmodx/configs/plugins-sungmua.ini
   file.amxx ; | +smg | 2350 | Name | give_function
-is one more tile in that category (+pistol +shotgun +smg +rifle +sniper +mg), picture
+is one more tile in that category (+pistol +shotgun +smg +rifle +sniper +mg +equip), picture
 gfx/vgui/<file>.tga. It is bought with the command buy_plugin "Name" (buy_sung_plugin.amxx).
 A line with a gun of the game instead (p90) changes the name and the price of that tile.
 
@@ -112,6 +112,7 @@ static void BM_PluginLine( const char *line, const char *end, int *count )
 	{
 		{ "+pistol", BM_PISTOLS }, { "+shotgun", BM_SHOTGUNS }, { "+smg", BM_SMG },
 		{ "+rifle", BM_RIFLES }, { "+sniper", BM_SNIPERS }, { "+mg", BM_MG },
+		{ "+equip", BM_EQUIPMENT }, // a knife or sword
 	};
 
 	const char *semi = (const char *)memchr( line, ';', end - line );
