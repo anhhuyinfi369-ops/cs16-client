@@ -2,8 +2,8 @@
 """Hold the fire button to aim, let go to fire (client: cl_dll/sniper_hold.cpp).
 
 A player with "cl_sniper_hold 1" (sent by the client in the userinfo) gets his scope closed right
-after the shot: AWP and Scout do not open it again after the bolt, G3SG1 and SG550 close it too.
-Everybody else, and the bots, play as before.
+after the shot: AWP and Scout do not open it again after the bolt.
+Other guns (G3SG1 and SG550 too), other players and the bots work as before.
 
 usage: python3 patch_sniper_hold.py <ReGameDLL_CS folder>
 """
@@ -30,7 +30,7 @@ static void SniperHold_Shot(CBasePlayer *pPlayer)
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else '3rdparty/ReGameDLL_CS'
     out = {}
-    for gun in ('awp', 'scout', 'g3sg1', 'sg550'):
+    for gun in ('awp', 'scout'):
         p = os.path.join(root, 'regamedll', 'dlls', 'wpn_shared', 'wpn_%s.cpp' % gun)
         with open(p, encoding='utf-8', errors='surrogateescape', newline='') as f:
             raw = f.read()
