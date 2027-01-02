@@ -1,5 +1,5 @@
-// sniper_hold.cpp - [sniperhold] giu nut ban (+attack) de ngam, tha ra de ban. Chi cho sung ngam:
-// AWP, Scout, G3SG1, SG550. Sung khac ban binh thuong.
+// sniper_hold.cpp - [sniperhold] giu nut ban (+attack) de ngam, tha ra de ban. Chi cho sung ngam ban
+// tung phat: AWP, Scout. Sung khac (ca G3SG1, SG550) ban binh thuong.
 //
 //   cl_sniper_hold   0 tat (mac dinh), 1 bat. Cong tac nam trong menu nhanh.
 //
@@ -60,15 +60,13 @@ bool SniperHold_On( void )
 	return cl_sniper_hold && cl_sniper_hold->value != 0.0f;
 }
 
-// thoi gian giua 2 phat, 0 = khong phai sung ngam
+// thoi gian giua 2 phat, 0 = khong phai sung ngam ban tung phat
 static double Cycle( int id )
 {
 	switch( id )
 	{
 	case WEAPON_AWP: return 1.45;
 	case WEAPON_SCOUT: return 1.25;
-	case WEAPON_G3SG1:
-	case WEAPON_SG550: return 0.35; // that ra 0.25, them mot chut de ong ngam cu kip dong
 	}
 	return 0;
 }
@@ -76,8 +74,9 @@ static double Cycle( int id )
 // so cua server dung ca khi client khong doan truoc (cl_nopred 1) hay plugin dua sung
 static int Weapon( void )
 {
+	// da biet sung that thi khong xem so du doan nua: so do co the con la AWP sau khi doi sang SG550
 	const int id = HUD_ServerWeapon();
-	return Cycle( id ) > 0 ? id : HUD_GetWeapon();
+	return id > 0 ? id : HUD_GetWeapon();
 }
 
 static int Clip( int id )

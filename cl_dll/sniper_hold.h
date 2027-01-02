@@ -1,4 +1,4 @@
-// sniper_hold.h - [sniperhold] giu nut ban de ngam, tha de ban (sung ngam), xem sniper_hold.cpp
+// sniper_hold.h - [sniperhold] giu nut ban de ngam, tha de ban (AWP, Scout), xem sniper_hold.cpp
 #pragma once
 
 void SniperHold_Init( void );           // input.cpp InitInput

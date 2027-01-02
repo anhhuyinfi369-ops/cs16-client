@@ -10,6 +10,9 @@ tracer.cpp - tia dan: vet sang bay tu nong sung toi cho trung
   cl_tracer_alpha   do sang 0..1, mac dinh 1
   cl_tracer_color   "r g b" = mau rieng cho moi kieu, "" = mau co san
 
+Sung plugin AMXX thuong chan su kien ban cua game nen client khong biet co phat ban. Plugin phu
+sung_tia_dan.amxx bao phat ban qua tin nhan "GunFx", xem GunFx_Msg o duoi.
+
 Chi la hinh o may minh, khong doi sat thuong hay duong dan. Ve bang phep cong mau
 (additive) voi mot anh nho tu tao trong bo nho, khong can file nao.
 
@@ -29,6 +32,7 @@ do sang khong duoc dua vao mau tung dinh ma phai lay tu anh (TracerTexture).
 #include "eventscripts.h"
 #include "studio.h"
 #include "r_studioint.h"
+#include "parsemsg.h"
 #include "tracer.h"
 
 #include <stdio.h>
@@ -74,8 +78,76 @@ static int g_iShotCount[MAX_PLAYERS + 1];
 static cvar_t *cl_tracer, *cl_tracer_self, *cl_tracer_freq, *cl_tracer_speed;
 static cvar_t *cl_tracer_length, *cl_tracer_width, *cl_tracer_alpha, *cl_tracer_color;
 
+// [gunfx] phat ban do sung_tia_dan.amxx bao. Giu lai mot chut xem su kien ban that co toi khong:
+// co roi thi bo, de khong ve 2 lan.
+#define SHOT_MAX	32
+#define SHOT_WAIT	0.02f
+#define SHOT_SAME	0.09f
+
+struct shot_t
+{
+	bool   used;
+	int    shooter;
+	int    count;       // 0 = dan bay (plasma, ten lua): chi co khoi
+	float  time;
+	Vector src;
+	Vector end[8];
+};
+
+static shot_t g_Shots[SHOT_MAX];
+static int g_iNextShot = 0;
+static float g_flEventShot[MAX_PLAYERS + 1];
+
+static void AddShot( int shooter, const Vector &src, const Vector &end, bool pellet );
+
+static int GunFx_Msg( const char *pszName, int iSize, void *pbuf )
+{
+	BufferReader reader( pszName, pbuf, iSize );
+	shot_t s;
+
+	s.used = true;
+	s.time = gEngfuncs.GetClientTime();
+	s.shooter = reader.ReadByte();
+	s.count = reader.ReadByte();
+	for( int i = 0; i < 3; i++ )
+		s.src[i] = reader.ReadCoord();
+	if( s.shooter < 1 || s.shooter > MAX_PLAYERS || s.count > 8 )
+		return 1;
+	for( int k = 0; k < max( s.count, 1 ); k++ )
+		for( int i = 0; i < 3; i++ )
+			s.end[k][i] = reader.ReadCoord();
+	if( reader.Bad() )
+		return 1;
+
+	g_Shots[g_iNextShot] = s;
+	g_iNextShot = ( g_iNextShot + 1 ) % SHOT_MAX;
+	return 1;
+}
+
+static void RunShots( void )
+{
+	const float now = gEngfuncs.GetClientTime();
+	for( int i = 0; i < SHOT_MAX; i++ )
+	{
+		shot_t *s = &g_Shots[i];
+		if( !s->used )
+			continue;
+		const float age = now - s->time;
+		if( age >= 0.0f && age < SHOT_WAIT )
+			continue;
+		s->used = false;
+		if( age < 0.0f || age > 0.5f || fabsf( g_flEventShot[s->shooter] - s->time ) < SHOT_SAME )
+			continue;
+		if( s->count == 0 )
+			GunSmoke_Shot( s->shooter, s->src, s->end[0], false );
+		for( int k = 0; k < s->count; k++ )
+			AddShot( s->shooter, s->src, s->end[k], s->count > 1 );
+	}
+}
+
 void Tracer_Init( void )
 {
+	gEngfuncs.pfnHookUserMsg( "GunFx", GunFx_Msg );
 	GunSmoke_Init();
 	cl_tracer = CVAR_CREATE( "cl_tracer", "1", FCVAR_ARCHIVE );
 	cl_tracer_self = CVAR_CREATE( "cl_tracer_self", "1", FCVAR_ARCHIVE );
@@ -90,6 +162,9 @@ void Tracer_Init( void )
 void Tracer_Reset( void )
 {
 	GunSmoke_Reset();
+	memset( g_flEventShot, 0, sizeof( g_flEventShot ));
+	for( int i = 0; i < SHOT_MAX; i++ )
+		g_Shots[i].used = false;
 	memset( g_iShotCount, 0, sizeof( g_iShotCount ));
 	for( int i = 0; i < TRACER_MAX; i++ )
 		g_Tracers[i].used = false;
@@ -100,7 +175,15 @@ static float Clamp( float v, float lo, float hi )
 	return v < lo ? lo : ( v > hi ? hi : v );
 }
 
+// su kien ban that cua game (ev_cs16.cpp)
 void Tracer_Add( int shooter, const Vector &src, const Vector &end, bool pellet )
+{
+	if( shooter >= 1 && shooter <= MAX_PLAYERS )
+		g_flEventShot[shooter] = gEngfuncs.GetClientTime();
+	AddShot( shooter, src, end, pellet );
+}
+
+static void AddShot( int shooter, const Vector &src, const Vector &end, bool pellet )
 {
 	GunSmoke_Shot( shooter, src, end, pellet );
 
@@ -486,6 +569,7 @@ static void DrawTracers( void )
 
 void Tracer_Draw( void )
 {
+	RunShots();
 	DrawTracers();
 	GunSmoke_Draw();
 }
