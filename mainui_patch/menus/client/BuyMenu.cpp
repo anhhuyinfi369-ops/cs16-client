@@ -411,8 +411,9 @@ private:
 	int m_iTeam;       // 1 T, 2 CT
 	int m_iCat;
 	int m_iFilter;     // BM_BOTH, BM_T, BM_CT
-	int m_iShown[BM_TILES];
+	int m_iShown[BM_NUM_BASE + BM_MAX_PLUGINS];
 	int m_iNumShown;
+	bmScroll_t m_scroll; // more guns than tiles
 	int m_iSlot[BM_SLOTS]; // primary, pistol, item (index in s_bmWeapons or -1)
 	int m_iPressed;    // BMH_*, the finger went down here
 	int m_iFlash;      // BMH_*, lit for a moment after a purchase
@@ -438,6 +439,9 @@ private:
 
 	void Layout( void );
 	void FillTiles( void );
+	int TileStep( void ) const { return rTile[BM_COLS].y - rTile[0].y; }
+	bmRect_t TileRect( int i ) const;
+	void DrawArrow( int y, bool down );
 	void LoadSet( void );
 	void SaveSet( void );
 	void BuyWeapon( int w );
@@ -495,6 +499,9 @@ void CClientBuyMenu::Layout( void )
 		const bmRect_t r = BM_R( gx + ( i % BM_COLS ) * step, 98 + ( i / BM_COLS ) * 124, step - 4, 121 );
 		rTile[i] = r;
 	}
+	const bmRect_t &last = rTile[BM_TILES - 1];
+	const bmRect_t view = { rTile[0].x, rTile[0].y, last.x + last.w - rTile[0].x, last.y + last.h - rTile[0].y };
+	m_scroll.view = view;
 
 	// bottom row
 	for( int i = 0; i < BM_SLOTS; i++ )
@@ -558,7 +565,7 @@ void CClientBuyMenu::Reload()
 void CClientBuyMenu::FillTiles( void )
 {
 	m_iNumShown = 0;
-	for( int w = 0; w < g_bmNumWeapons && m_iNumShown < BM_TILES; w++ )
+	for( int w = 0; w < g_bmNumWeapons; w++ )
 	{
 		const bmWeapon_t &wp = s_bmWeapons[w];
 		if( wp.cat != m_iCat || !CanUse( w ))
@@ -567,6 +574,18 @@ void CClientBuyMenu::FillTiles( void )
 			continue;
 		m_iShown[m_iNumShown++] = w;
 	}
+
+	// more than BM_ROWS rows: the tiles are scrolled
+	m_iFlash = BMH_NONE;
+	m_scroll.Reset();
+	m_scroll.total = ( m_iNumShown + BM_COLS - 1 ) / BM_COLS * TileStep() - ( TileStep() - rTile[0].h );
+}
+
+bmRect_t CClientBuyMenu::TileRect( int i ) const
+{
+	bmRect_t r = rTile[i % BM_COLS];
+	r.y += i / BM_COLS * TileStep() - m_scroll.Pos();
+	return r;
 }
 
 // name of a gun in ui_buy_set: the buy command, "+Red_Dragon_Cannon" for a gun of a plugin
@@ -628,8 +647,8 @@ void CClientBuyMenu::BuyWeapon( int w )
 
 int CClientBuyMenu::HitTest( void ) const
 {
-	for( int i = 0; i < m_iNumShown; i++ )
-		if( BM_In( rTile[i] )) return BMH_TILE + i;
+	for( int i = 0; i < m_iNumShown && BM_In( m_scroll.view ); i++ )
+		if( BM_In( TileRect( i ))) return BMH_TILE + i;
 	for( int i = 0; i < BM_NUM_CATS; i++ )
 		if( BM_In( rCat[i] )) return BMH_CAT + i;
 	for( int i = 0; i < BM_SLOTS; i++ )
@@ -732,6 +751,7 @@ bool CClientBuyMenu::KeyDown( int key )
 	if( key == K_MOUSE1 )
 	{
 		m_iPressed = HitTest();
+		m_scroll.Down( Now( ));
 		return true;
 	}
 
@@ -739,6 +759,8 @@ bool CClientBuyMenu::KeyDown( int key )
 	else if( key == '8' ) Press( BMH_PRIMAMMO );
 	else if( key == '9' ) Press( BMH_SECAMMO );
 	else if( key == '0' || UI::Key::IsEscape( key )) Press( BMH_EXIT );
+	else if( key == K_MWHEELUP || key == K_UPARROW ) m_scroll.Step( -TileStep( ));
+	else if( key == K_MWHEELDOWN || key == K_DOWNARROW ) m_scroll.Step( TileStep( ));
 	else if( key == 'a' || key == 'A' ) Press( BMH_AUTOBUY );
 	else if( key == 'r' || key == 'R' ) Press( BMH_REBUY );
 	else return BaseClass::KeyDown( key );
@@ -749,6 +771,9 @@ bool CClientBuyMenu::KeyUp( int key )
 {
 	if( key == K_MOUSE1 )
 	{
+		if( m_scroll.Frame( Now(), (int)( 14 * uiStatic.scaleY )))
+			m_iPressed = BMH_NONE; // the tiles were dragged
+		m_scroll.Up();
 		const int hit = m_iPressed;
 		m_iPressed = BMH_NONE;
 		// the finger must go up on the same button
@@ -831,13 +856,13 @@ void CClientBuyMenu::DrawListButton( int box, const bmRect_t &r, int number, con
 void CClientBuyMenu::DrawTile( int i )
 {
 	const float s = uiStatic.scaleY;
-	const bmRect_t &r = rTile[i];
+	const bmRect_t r = TileRect( i ), &view = m_scroll.view;
 	const int foot = (int)( 32 * s ), b = Q_max( 1, (int)( 3 * s ));
 
 	if( i >= m_iNumShown )
 	{
 		DrawBox( BMB_TILE, r );
-		UI_FillRect( r.x + b, r.y + r.h - foot, r.w - b * 2, foot - b, PackRGBA( 24, 24, 24, 220 ));
+		BM_FillClipped( { r.x + b, r.y + r.h - foot, r.w - b * 2, foot - b }, PackRGBA( 24, 24, 24, 220 ), view );
 		return;
 	}
 
@@ -846,10 +871,10 @@ void CClientBuyMenu::DrawTile( int i )
 	const bool poor = wp.price > BM_Money();
 	const bool lit = m_iPressed == BMH_TILE + i || ( m_iFlash == BMH_TILE + i && Now() < m_flFlashEnd );
 	DrawBox( lit ? BMB_TILE_ON : BMB_TILE, r );
-	UI_FillRect( r.x + b, r.y + r.h - foot, r.w - b * 2, foot - b, PackRGBA( 24, 24, 24, 220 ));
+	BM_FillClipped( { r.x + b, r.y + r.h - foot, r.w - b * 2, foot - b }, PackRGBA( 24, 24, 24, 220 ), view );
 
 	if( wp.team != BM_BOTH )
-		UI_FillRect( r.x + b, r.y + r.h - foot - b, r.w - b * 2, b, wp.team == BM_T ? PackRGBA( 240, 100, 40, 255 ) : PackRGBA( 70, 140, 255, 255 ));
+		BM_FillClipped( { r.x + b, r.y + r.h - foot - b, r.w - b * 2, b }, wp.team == BM_T ? PackRGBA( 240, 100, 40, 255 ) : PackRGBA( 70, 140, 255, 255 ), view );
 
 	const int in = (int)( 12 * s );
 	const bmRect_t pic = { r.x + in, r.y + b * 2, r.w - in * 2, r.h - foot - b * 4 };
@@ -869,8 +894,22 @@ void CClientBuyMenu::DrawTile( int i )
 		PC_FontH( nameFont ), QM_LEFT, ETF_NO_WRAP | ETF_FORCECOL );
 }
 
+// small triangle in the middle above / below the tiles: there are more
+void CClientBuyMenu::DrawArrow( int y, bool down )
+{
+	const int h = Q_max( 4, (int)( 11 * uiStatic.scaleY )), x = m_scroll.view.x + m_scroll.view.w / 2;
+	for( int i = 0; i < h; i++ )
+	{
+		const int half = ( down ? h - i : i + 1 ) * 3 / 2;
+		UI_FillRect( x - half, y + i, half * 2, 1, PackRGBA( 240, 240, 240, 255 ));
+	}
+}
+
 void CClientBuyMenu::Draw()
 {
+	if( m_scroll.Frame( Now(), (int)( 14 * uiStatic.scaleY )))
+		m_iPressed = BMH_NONE; // a drag buys nothing
+
 	const float s = uiStatic.scaleY;
 	const unsigned int white = PackRGBA( 245, 245, 245, 255 );
 	char text[96];
@@ -918,8 +957,19 @@ void CClientBuyMenu::Draw()
 	DrawListButton( BMB_EXIT, rExit, 0, "Exit menu", BMH_EXIT );
 	UI_FillRect( rLine.x, rLine.y, rLine.w, rLine.h, PackRGBA( 170, 170, 170, 200 ));
 
-	for( int i = 0; i < BM_TILES; i++ )
-		DrawTile( i );
+	const bmRect_t &view = m_scroll.view;
+	const int places = Q_max( BM_TILES, ( m_iNumShown + BM_COLS - 1 ) / BM_COLS * BM_COLS );
+	EngFuncs::PIC_EnableScissor( view.x, view.y, view.w, view.h );
+	for( int i = 0; i < places; i++ )
+	{
+		const bmRect_t r = TileRect( i );
+		if( r.y < view.y + view.h && r.y + r.h > view.y )
+			DrawTile( i );
+	}
+	EngFuncs::PIC_DisableScissor();
+	m_scroll.DrawBar( { view.x + view.w + (int)( 4 * s ), view.y, Q_max( 3, (int)( 9 * s )), view.h }, PackRGBA( 0, 0, 0, 150 ), PackRGBA( 200, 200, 200, 240 ));
+	if( m_scroll.Pos() > 0 ) DrawArrow( view.y - (int)( 15 * s ), false );
+	if( m_scroll.Pos() < m_scroll.Most( )) DrawArrow( view.y + view.h + (int)( 4 * s ), true );
 
 	// what was bought last
 	for( int i = 0; i < BM_SLOTS; i++ )

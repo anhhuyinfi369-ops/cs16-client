@@ -51,7 +51,8 @@ GNU General Public License for more details.
 #define WH_RIGHT     1020.0f
 #define WH_PARTS     6
 #define WH_SLICE     1.0471976f // 2 pi / WH_PARTS, the middle of part 0 is at the top
-#define WH_MAX_ROWS  16
+#define WH_MAX_ROWS  ( BM_NUM_BASE + BM_MAX_PLUGINS )
+#define WH_FIT_ROWS  10 // more rows than this in one part: the list is scrolled
 
 static const unsigned int WH_BLUE  = PackRGBA( 150, 172, 192, 235 );
 static const unsigned int WH_LIGHT = PackRGBA( 214, 230, 244, 255 );
@@ -230,6 +231,7 @@ private:
 	int m_iTeam;     // 1 T, 2 CT
 	int m_iPart;     // chosen part of the wheel, -1 = none (the carried things are shown)
 	int m_iRow[WH_MAX_ROWS], m_iNumRows; // index in s_bmWeapons
+	bmScroll_t m_scroll; // more rows than places
 	int m_iPressed;  // WHH_*, the finger went down here
 	int m_iFlash;    // WHH_*, lit for a moment after a purchase
 	float m_flFlashEnd;
@@ -252,6 +254,8 @@ private:
 	void Layout( void );
 	bmRect_t LitRect( int part ) const;
 	void FillRows( void );
+	void ListRows( void );
+	int RowStep( void ) const;
 	bmRect_t RowRect( int i ) const;
 	int HitTest( void ) const;
 	void Press( int hit );
@@ -289,6 +293,8 @@ void CClientBuyWheel::Layout( void )
 	const bmRect_t fill = WH_R( WH_LIST_X, 310, third, 56 );
 	const bmRect_t prim = WH_R( WH_LIST_X + third, 310, third, 56 );
 	const bmRect_t sec = WH_R( WH_LIST_X + third * 2, 310, third, 56 );
+	const bmRect_t view = { list.x, head.y + head.h + U( 4 ), list.w, foot.y - head.y - head.h - U( 8 ) };
+	m_scroll.view = view;
 	rList = list; rHead = head; rFoot = foot; rFill = fill; rPrim = prim; rSec = sec;
 
 	const float end = WH_LIST_X + lw;
@@ -354,10 +360,18 @@ void CClientBuyWheel::Reload()
 	m_flLeft = EngFuncs::GetCvarFloat( "_buy_left" );
 	m_flLeftBase = Now();
 	BM_ForgetPictures();
+	m_scroll.Reset();
 	FillRows();
 }
 
 void CClientBuyWheel::FillRows( void )
+{
+	ListRows();
+	m_scroll.total = m_iNumRows > WH_FIT_ROWS ? m_iNumRows * RowStep() : 0;
+	m_scroll.Clamp();
+}
+
+void CClientBuyWheel::ListRows( void )
 {
 	m_iNumRows = 0;
 
@@ -398,11 +412,20 @@ void CClientBuyWheel::FillRows( void )
 	}
 }
 
+// up to WH_FIT_ROWS rows get smaller until they fit, more rows are scrolled:
+// then one is always cut in the middle, which shows that the list goes on
+int CClientBuyWheel::RowStep( void ) const
+{
+	if( m_iNumRows > WH_FIT_ROWS )
+		return (int)( m_scroll.view.h / ( WH_FIT_ROWS - 0.5f ));
+	return Q_min( U( 78 ), m_scroll.view.h / Q_max( m_iNumRows, 1 ));
+}
+
 bmRect_t CClientBuyWheel::RowRect( int i ) const
 {
-	const int top = rHead.y + rHead.h + U( 8 ), room = rFoot.y - U( 4 ) - top;
-	const int step = Q_min( U( 78 ), room / Q_max( m_iNumRows, 1 ));
-	const bmRect_t r = { rList.x + U( 8 ), top + i * step, rList.w - U( 16 ), step - Q_max( 2, step / 9 ) };
+	const int step = RowStep();
+	const int bar = m_scroll.Most() > 0 ? U( 16 ) : 0;
+	const bmRect_t r = { rList.x + U( 8 ), m_scroll.view.y + i * step - m_scroll.Pos(), rList.w - U( 16 ) - bar, step - Q_max( 2, step / 9 ) };
 	return r;
 }
 
@@ -413,7 +436,7 @@ int CClientBuyWheel::HitTest( void ) const
 	if( r <= WH_RING_OUT * m_s )
 		return WHH_PART + WH_PartAt( x, y, NULL );
 
-	if( m_iPart >= 0 )
+	if( m_iPart >= 0 && BM_In( m_scroll.view ))
 	{
 		for( int i = 0; i < m_iNumRows; i++ )
 			if( BM_In( RowRect( i ))) return WHH_ROW + i;
@@ -454,6 +477,7 @@ void CClientBuyWheel::Press( int hit )
 	{
 		m_iPart = hit - WHH_PART;
 		m_iFlash = WHH_NONE;
+		m_scroll.Reset();
 		FillRows();
 		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_GLOW] );
 		return;
@@ -467,6 +491,7 @@ void CClientBuyWheel::Press( int hit )
 			return;
 		m_iPart = -1;
 		m_iFlash = WHH_NONE;
+		m_scroll.Reset();
 		FillRows();
 		EngFuncs::PlayLocalSound( uiStatic.sounds[SND_GLOW] );
 		return;
@@ -501,6 +526,7 @@ bool CClientBuyWheel::KeyDown( int key )
 	if( key == K_MOUSE1 )
 	{
 		m_iPressed = HitTest();
+		m_scroll.Down( Now( ));
 		return true;
 	}
 
@@ -511,6 +537,8 @@ bool CClientBuyWheel::KeyDown( int key )
 		if( m_iPart >= 0 ) Press( WHH_ROW + n );
 		else if( n < WH_PARTS ) Press( WHH_PART + n );
 	}
+	else if( key == K_MWHEELUP || key == K_UPARROW ) m_scroll.Step( -RowStep( ));
+	else if( key == K_MWHEELDOWN || key == K_DOWNARROW ) m_scroll.Step( RowStep( ));
 	else if( key == 'a' || key == 'A' ) Press( WHH_AUTOBUY );
 	else if( key == 'r' || key == 'R' ) Press( WHH_REBUY );
 	else return BaseClass::KeyDown( key );
@@ -521,6 +549,9 @@ bool CClientBuyWheel::KeyUp( int key )
 {
 	if( key == K_MOUSE1 )
 	{
+		if( m_scroll.Frame( Now(), U( 14 )))
+			m_iPressed = WHH_NONE; // the list was dragged
+		m_scroll.Up();
 		const int hit = m_iPressed;
 		m_iPressed = WHH_NONE;
 		// the finger must go up on the same button
@@ -597,12 +628,17 @@ void CClientBuyWheel::DrawRow( int i )
 	const bool poor = shop && wp.price > BM_Money();
 	const bool lit = shop && ( m_iPressed == WHH_ROW + i || ( m_iFlash == WHH_ROW + i && Now() < m_flFlashEnd ));
 
-	Box( r, lit ? PackRGBA( 190, 116, 66, 170 ) : PackRGBA( 0, 0, 0, 70 ));
-	UI_DrawRectangleExt( r.x, r.y, r.w, r.h, lit ? WH_ORANGE : PackRGBA( 150, 172, 192, 130 ), line );
+	const bmRect_t &view = m_scroll.view;
+	BM_FillClipped( r, lit ? PackRGBA( 190, 116, 66, 170 ) : PackRGBA( 0, 0, 0, 70 ), view );
+	const unsigned int edge = lit ? WH_ORANGE : PackRGBA( 150, 172, 192, 130 );
+	BM_FillClipped( { r.x - line, r.y - line, line, r.h + line * 2 }, edge, view );
+	BM_FillClipped( { r.x + r.w, r.y - line, line, r.h + line * 2 }, edge, view );
+	BM_FillClipped( { r.x, r.y - line, r.w, line }, edge, view );
+	BM_FillClipped( { r.x, r.y + r.h, r.w, line }, edge, view );
 	if( wp.team != BM_BOTH )
 	{
 		const bmRect_t mark = { r.x + line, r.y + line, U( 7 ), r.h - line * 2 };
-		Box( mark, wp.team == BM_T ? PackRGBA( 240, 110, 50, 255 ) : PackRGBA( 80, 150, 255, 255 ));
+		BM_FillClipped( mark, wp.team == BM_T ? PackRGBA( 240, 110, 50, 255 ) : PackRGBA( 80, 150, 255, 255 ), view );
 	}
 
 	const int alpha = poor ? 90 : 255;
@@ -636,8 +672,16 @@ void CClientBuyWheel::DrawList( void )
 	char text[96];
 	Text( title, m_iPart >= 0 ? BM_Localized( s_whParts[m_iPart].key, s_whParts[m_iPart].title, text, sizeof( text )) : "Current inventory", WH_LIGHT, QM_LEFT, true );
 
+	const bmRect_t &view = m_scroll.view;
+	EngFuncs::PIC_EnableScissor( view.x, view.y, view.w, view.h );
 	for( int i = 0; i < m_iNumRows; i++ )
-		DrawRow( i );
+	{
+		const bmRect_t r = RowRect( i );
+		if( r.y < view.y + view.h && r.y + r.h > view.y )
+			DrawRow( i );
+	}
+	EngFuncs::PIC_DisableScissor();
+	m_scroll.DrawBar( { rList.x + rList.w - U( 15 ), view.y + U( 4 ), U( 9 ), view.h - U( 8 ) }, PackRGBA( 0, 0, 0, 120 ), PackRGBA( 176, 200, 222, 230 ));
 
 	// ammo
 	const int hits[3] = { WHH_AUTOFILL, WHH_PRIMAMMO, WHH_SECAMMO };
@@ -673,6 +717,8 @@ void CClientBuyWheel::Draw()
 	// the carried things change while the window is open
 	if( m_iPart < 0 )
 		FillRows();
+	if( m_scroll.Frame( Now(), U( 14 )))
+		m_iPressed = WHH_NONE; // a drag buys nothing
 
 	UI_FillRect( 0, 0, ScreenWidth, ScreenHeight, PackRGBA( 40, 42, 44, 110 ));
 

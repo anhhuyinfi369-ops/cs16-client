@@ -15,6 +15,9 @@ GNU General Public License for more details.
 
 #pragma once
 
+#include <math.h>
+#include <stdlib.h>
+
 #include "BaseMenu.h"
 #include "PCScheme.h"
 
@@ -46,7 +49,7 @@ struct bmWeapon_t
 };
 
 #define BM_NUM_BASE 32       // guns and equipment of the game
-#define BM_MAX_PLUGINS 48    // [sungmua] guns of AMXX plugins, addons/amxmodx/configs/plugins-sungmua.ini
+#define BM_MAX_PLUGINS 64    // [sungmua] guns of AMXX plugins, addons/amxmodx/configs/plugins-sungmua.ini
 extern bmWeapon_t s_bmWeapons[BM_NUM_BASE + BM_MAX_PLUGINS]; // BuyMenu.cpp
 extern int g_bmNumWeapons;   // how many of them are used now
 
@@ -80,6 +83,94 @@ static inline unsigned char *BM_PicPixels( unsigned char *buf, int w, int h )
 }
 
 static inline bool BM_In( const bmRect_t &r ) { return UI_CursorInRect( r.x, r.y, r.w, r.h ); }
+
+// a list that is higher than its window: drag it with the finger, mouse wheel, arrow keys
+struct bmScroll_t
+{
+	bmRect_t view;    // the window
+	int total;        // height of the whole list in pixels
+	float pos;        // pixels that are scrolled out at the top
+	float speed;      // pixels per second, the list runs on after a quick drag
+	bool held, moved; // the finger is down in the list / it is a drag, not a tap
+	int lastY;
+	float lastTime;
+
+	bmScroll_t() : total( 0 ) { view.x = view.y = view.w = view.h = 0; Reset(); }
+	void Reset( void ) { pos = speed = 0.0f; held = moved = false; lastY = 0; lastTime = 0.0f; }
+	int Most( void ) const { return Q_max( 0, total - view.h ); }
+	int Pos( void ) const { return (int)( pos + 0.5f ); }
+	void Clamp( void )
+	{
+		if( pos <= 0.0f || pos >= Most( ))
+			speed = 0.0f;
+		pos = bound( 0.0f, pos, (float)Most( ));
+	}
+	void Step( int pixels ) { speed = 0.0f; pos += pixels; Clamp(); }
+
+	void Down( float now )
+	{
+		held = Most() > 0 && BM_In( view );
+		moved = held && fabsf( speed ) > view.h * 0.2f; // this touch only stops the running list
+		speed = 0.0f;
+		lastY = uiStatic.cursorY;
+		lastTime = now;
+	}
+	void Up( void ) { held = moved = false; }
+
+	// in every frame, true = the finger drags the list: nothing may be bought by this touch
+	bool Frame( float now, int slack )
+	{
+		const float dt = bound( 0.0f, now - lastTime, 0.1f );
+		if( held )
+		{
+			const int d = uiStatic.cursorY - lastY;
+			if( !moved && abs( d ) > slack )
+			{
+				moved = true;
+				lastY = uiStatic.cursorY;
+				lastTime = now;
+			}
+			else if( moved && dt > 0.0f )
+			{
+				pos -= d;
+				speed = speed * 0.6f - d / dt * 0.4f;
+				lastY = uiStatic.cursorY;
+				lastTime = now;
+			}
+		}
+		else
+		{
+			lastTime = now;
+			if( speed != 0.0f )
+			{
+				pos += speed * dt;
+				speed *= 1.0f - Q_min( 1.0f, dt * 4.0f );
+				if( fabsf( speed ) < 20.0f ) speed = 0.0f;
+			}
+		}
+		const float keep = speed;
+		Clamp();
+		if( held ) speed = keep;
+		return held && moved;
+	}
+
+	void DrawBar( const bmRect_t &r, unsigned int back, unsigned int front ) const
+	{
+		if( Most() <= 0 )
+			return;
+		const int len = Q_max( r.w * 3, r.h * view.h / total );
+		UI_FillRect( r.x, r.y, r.w, r.h, back );
+		UI_FillRect( r.x, r.y + (int)(( r.h - len ) * pos / Most( )), r.w, len, front );
+	}
+};
+
+// the scissor of the engine holds for pictures and text, not for filled boxes
+static inline void BM_FillClipped( const bmRect_t &r, unsigned int color, const bmRect_t &view )
+{
+	const int top = Q_max( r.y, view.y ), bottom = Q_min( r.y + r.h, view.y + view.h );
+	if( r.w > 0 && bottom > top )
+		UI_FillRect( r.x, top, r.w, bottom - top, color );
+}
 
 const char *BM_Localized( const char *key, const char *fallback, char *out, size_t size );
 int BM_Money( void );
