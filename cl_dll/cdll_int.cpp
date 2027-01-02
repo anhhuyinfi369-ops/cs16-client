@@ -361,12 +361,21 @@ void DLLEXPORT HUD_Frame( double time )
 	// Handle menu input and mouse movement
 	if( g_pMenu )
 	{
-		int x = 0, y = 0;
-		if( g_pMenu->IsActive() )
+		// Only when the mouse has really moved: on a touch screen it never does, and sending its
+		// old place in every frame pulled the finger away (a list could not be dragged, taps were lost)
+		static int oldX = -1, oldY = -1;
+		static bool wasActive = false;
+		const bool active = g_pMenu->IsActive();
+		if( active )
 		{
+			int x = 0, y = 0;
 			gEngfuncs.GetMousePosition( &x, &y );
-			g_pMenu->MouseMove( x, y );
+			if( !wasActive || x != oldX || y != oldY )
+				g_pMenu->MouseMove( x, y );
+			oldX = x;
+			oldY = y;
 		}
+		wasActive = active;
 	}
 
 	GetClientVoice()->Frame( time );
