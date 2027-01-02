@@ -14,6 +14,12 @@ Bottom: the last primary gun, pistol and item that were bought (cvar ui_buy_set,
 Top:    "Auto buy ammo" (cvar ui_cs_autofill): a gun is bought with its ammo
 Money: cvar cscl_currentmoney (set by the client).
 
+Guns of AMXX plugins ([sungmua]): every line of addons/amxmodx/configs/plugins-sungmua.ini
+  file.amxx ; | +smg | 2350 | Name | give_function
+is one more tile in that category (+pistol +shotgun +smg +rifle +sniper +mg), picture
+gfx/vgui/<file>.tga. It is bought with the command buy_plugin "Name" (buy_sung_plugin.amxx).
+A line with a gun of the game instead (p90) changes the name and the price of that tile.
+
 The server must allow the guns of the other team: regamedll_patch/patch_buyteams.py,
 cvar mp_buy_anyteam 1. Other servers answer that the gun is not available.
 
@@ -34,9 +40,10 @@ GNU General Public License for more details.
 #include "BuyMenu.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-const bmWeapon_t s_bmWeapons[] =
+static const bmWeapon_t s_bmBase[] =
 {
 	{ BM_PISTOLS, BM_BOTH, "Glock 18", "glock18", "glock", 400, 17 },
 	{ BM_PISTOLS, BM_BOTH, "USP .45", "usp45", "usp", 500, 16 },
@@ -78,7 +85,112 @@ const bmWeapon_t s_bmWeapons[] =
 	{ BM_EQUIPMENT, BM_CT, "Tactical Shield", "shield", "shield", 2200, 0, true },
 };
 
-static_assert( sizeof( s_bmWeapons ) / sizeof( s_bmWeapons[0] ) == BM_NUM_WEAPONS, "BM_NUM_WEAPONS in BuyMenu.h" );
+static_assert( sizeof( s_bmBase ) / sizeof( s_bmBase[0] ) == BM_NUM_BASE, "BM_NUM_BASE in BuyMenu.h" );
+
+bmWeapon_t s_bmWeapons[BM_NUM_BASE + BM_MAX_PLUGINS];
+int g_bmNumWeapons = 0;
+
+// ---------------------------------------------------------------------------
+// [sungmua] guns of AMXX plugins
+// ---------------------------------------------------------------------------
+struct bmPluginText_t { char name[32], image[64], command[48]; };
+static bmPluginText_t s_bmPluginText[BM_MAX_PLUGINS];
+
+// copies the text between two places without the spaces around it
+static void BM_CopyPart( char *out, int size, const char *from, const char *to )
+{
+	while( from < to && (unsigned char)*from <= ' ' ) from++;
+	while( to > from && (unsigned char)to[-1] <= ' ' ) to--;
+	const int n = Q_min( (int)( to - from ), size - 1 );
+	memcpy( out, from, n );
+	out[n] = 0;
+}
+
+static void BM_PluginLine( const char *line, const char *end, int *count )
+{
+	static const struct { const char *name; int cat; } cats[] =
+	{
+		{ "+pistol", BM_PISTOLS }, { "+shotgun", BM_SHOTGUNS }, { "+smg", BM_SMG },
+		{ "+rifle", BM_RIFLES }, { "+sniper", BM_SNIPERS }, { "+mg", BM_MG },
+	};
+
+	const char *semi = (const char *)memchr( line, ';', end - line );
+	if( !semi || *count >= BM_MAX_PLUGINS )
+		return;
+
+	// file.amxx [debug]
+	bmPluginText_t &t = s_bmPluginText[*count];
+	char file[64], part[4][32];
+	BM_CopyPart( file, sizeof( file ), line, semi );
+	if( !file[0] || strstr( file, "disabled" ))
+		return;
+	file[strcspn( file, " \t" )] = 0;
+	char *ext = strstr( file, ".amxx" );
+	if( ext ) *ext = 0;
+
+	// | tile | price | name
+	memset( part, 0, sizeof( part ));
+	const char *p = semi + 1;
+	for( int i = 0; i < 4; i++ )
+	{
+		const char *bar = (const char *)memchr( p, '|', end - p );
+		BM_CopyPart( part[i], sizeof( part[i] ), p, bar ? bar : end );
+		if( !bar )
+			break;
+		p = bar + 1;
+	}
+	if( !part[3][0] || strpbrk( part[3], "\";" ))
+		return;
+
+	const int price = Q_max( 0, atoi( part[2] ));
+	for( size_t c = 0; c < sizeof( cats ) / sizeof( cats[0] ); c++ )
+	{
+		if( stricmp( part[1], cats[c].name ))
+			continue;
+
+		Q_strncpy( t.name, part[3], sizeof( t.name ));
+		Q_strncpy( t.image, file, sizeof( t.image ));
+		snprintf( t.command, sizeof( t.command ), "buy_plugin \"%s\"", t.name );
+		const bmWeapon_t w = { cats[c].cat, BM_BOTH, t.name, t.image, t.command, price, 0, false, true };
+		s_bmWeapons[g_bmNumWeapons++] = w;
+		( *count )++;
+		return;
+	}
+
+	// the tile of a gun of the game: the plugin answers to its command
+	for( int w = 0; w < BM_NUM_BASE; w++ )
+	{
+		if( s_bmBase[w].cat == BM_EQUIPMENT || s_bmWeapons[w].plugin || stricmp( part[1], s_bmBase[w].command ))
+			continue;
+		Q_strncpy( t.name, part[3], sizeof( t.name ));
+		s_bmWeapons[w].name = t.name;
+		s_bmWeapons[w].price = price;
+		s_bmWeapons[w].plugin = true;
+		( *count )++;
+		return;
+	}
+}
+
+void BM_LoadPlugins( void )
+{
+	memcpy( s_bmWeapons, s_bmBase, sizeof( s_bmBase ));
+	g_bmNumWeapons = BM_NUM_BASE;
+
+	int size = 0, count = 0;
+	char *text = (char *)EngFuncs::COM_LoadFile( "addons/amxmodx/configs/plugins-sungmua.ini", &size );
+	if( !text )
+		return;
+
+	for( const char *line = text, *last = text + size; line < last; )
+	{
+		const char *end = (const char *)memchr( line, '\n', last - line );
+		if( !end ) end = last;
+		BM_PluginLine( line, end, &count );
+		line = end + 1;
+	}
+	EngFuncs::COM_FreeFile( text );
+}
+
 #define BM_COLS 5
 #define BM_ROWS 4
 #define BM_TILES ( BM_COLS * BM_ROWS )
@@ -134,12 +246,12 @@ void BM_SendBuy( int w )
 {
 	const bmWeapon_t &wp = s_bmWeapons[w];
 	EngFuncs::ClientCmd( false, wp.command );
-	if( wp.cat != BM_EQUIPMENT && EngFuncs::GetCvarFloat( "ui_cs_autofill" ))
+	if( wp.cat != BM_EQUIPMENT && !wp.plugin && EngFuncs::GetCvarFloat( "ui_cs_autofill" ))
 		EngFuncs::ClientCmd( false, wp.cat == BM_PISTOLS ? "secammo" : "primammo" );
 }
 
-static HIMAGE s_hPic[BM_NUM_WEAPONS];
-static bool s_bPicTried[BM_NUM_WEAPONS];
+static HIMAGE s_hPic[BM_NUM_BASE + BM_MAX_PLUGINS];
+static bool s_bPicTried[BM_NUM_BASE + BM_MAX_PLUGINS];
 
 // only when a menu is opened: searching a missing file is slow
 void BM_ForgetPictures( void )
@@ -151,7 +263,7 @@ HIMAGE BM_Picture( int w )
 {
 	if( !s_bPicTried[w] )
 	{
-		char pic[64];
+		char pic[96];
 		snprintf( pic, sizeof( pic ), "gfx/vgui/%s.tga", s_bmWeapons[w].image );
 		s_hPic[w] = EngFuncs::PIC_Load( pic );
 		s_bPicTried[w] = true;
@@ -445,7 +557,7 @@ void CClientBuyMenu::Reload()
 void CClientBuyMenu::FillTiles( void )
 {
 	m_iNumShown = 0;
-	for( int w = 0; w < BM_NUM_WEAPONS && m_iNumShown < BM_TILES; w++ )
+	for( int w = 0; w < g_bmNumWeapons && m_iNumShown < BM_TILES; w++ )
 	{
 		const bmWeapon_t &wp = s_bmWeapons[w];
 		if( wp.cat != m_iCat || !CanUse( w ))
@@ -454,6 +566,20 @@ void CClientBuyMenu::FillTiles( void )
 			continue;
 		m_iShown[m_iNumShown++] = w;
 	}
+}
+
+// name of a gun in ui_buy_set: the buy command, "+Red_Dragon_Cannon" for a gun of a plugin
+static const char *BM_SetName( int w, char *out, size_t size )
+{
+	if( w < 0 ) Q_strncpy( out, "-", size );
+	else if( w < BM_NUM_BASE ) Q_strncpy( out, s_bmWeapons[w].command, size );
+	else
+	{
+		snprintf( out, size, "+%s", s_bmWeapons[w].name );
+		for( char *p = out; *p; p++ )
+			if( *p == ' ' ) *p = '_';
+	}
+	return out;
 }
 
 // cvar ui_buy_set "ak47 deagle hegren": the three slots at the bottom ("-" = empty)
@@ -465,23 +591,23 @@ void CClientBuyMenu::LoadSet( void )
 	if( !set )
 		return;
 
-	char cmd[BM_SLOTS][24] = { "", "", "" };
-	sscanf( set, "%23s %23s %23s", cmd[0], cmd[1], cmd[2] );
-	for( int w = 0; w < BM_NUM_WEAPONS; w++ )
+	char cmd[BM_SLOTS][40] = { "", "", "" }, name[40];
+	sscanf( set, "%39s %39s %39s", cmd[0], cmd[1], cmd[2] );
+	for( int w = 0; w < g_bmNumWeapons; w++ )
 	{
 		const int s = SlotOf( w );
-		if( !strcmp( cmd[s], s_bmWeapons[w].command ))
+		if( !strcmp( cmd[s], BM_SetName( w, name, sizeof( name ))))
 			m_iSlot[s] = w;
 	}
 }
 
 void CClientBuyMenu::SaveSet( void )
 {
-	char set[96];
+	char set[128], name[BM_SLOTS][40];
 	snprintf( set, sizeof( set ), "%s %s %s",
-		m_iSlot[0] >= 0 ? s_bmWeapons[m_iSlot[0]].command : "-",
-		m_iSlot[1] >= 0 ? s_bmWeapons[m_iSlot[1]].command : "-",
-		m_iSlot[2] >= 0 ? s_bmWeapons[m_iSlot[2]].command : "-" );
+		BM_SetName( m_iSlot[0], name[0], sizeof( name[0] )),
+		BM_SetName( m_iSlot[1], name[1], sizeof( name[1] )),
+		BM_SetName( m_iSlot[2], name[2], sizeof( name[2] )));
 	EngFuncs::CvarSetString( "ui_buy_set", set );
 }
 
@@ -818,6 +944,7 @@ void CClientBuyMenu::Draw()
 void BM_OpenCSO( int team, int cat )
 {
 	static CClientBuyMenu menu;
+	BM_LoadPlugins();
 	menu.Open( team, cat );
 }
 

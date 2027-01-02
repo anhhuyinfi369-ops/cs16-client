@@ -1,12 +1,13 @@
 /*
 BuyMenuWheel.cpp - [buyteams] buy menu like Counter-Strike: Global Offensive, the guns of BOTH teams
 
-Left:   a wheel with 4 parts: 1 Rifles, 2 SMG / shotguns / M249, 3 Pistols, 4 Equipment
+Left:   a wheel with 6 parts, clockwise from the top: 1 Rifles and snipers, 2 SMG, 3 Shotguns,
+        4 Machine guns, 5 Pistols, 6 Equipment
 Middle: "Select weapon", or "Back" when a part is chosen
 Right:  what the player carries, or the guns of the chosen part. One press on a row buys,
         the window stays open. Orange / blue mark = gun of T / CT, red price = no money
 Below:  Auto buy, Re-buy, Close. Under the list: ammo
-Keys:   1-4 = part, then 1-9 = row, 0 / Esc = back / close
+Keys:   1-6 = part, then 1-9 = row, 0 / Esc = back / close
 
 Money: cvar cscl_currentmoney. Carried things: _buy_inv "<weapon bits> <armor> <items>".
 Time left: _buy_left, seconds, sent by the server (regamedll_patch/patch_buyteams.py) when
@@ -48,8 +49,9 @@ GNU General Public License for more details.
 #define WH_LIST_X    400.0f
 #define WH_LIST_W    608.0f
 #define WH_RIGHT     1020.0f
-#define WH_PARTS     4
-#define WH_MAX_ROWS  12
+#define WH_PARTS     6
+#define WH_SLICE     1.0471976f // 2 pi / WH_PARTS, the middle of part 0 is at the top
+#define WH_MAX_ROWS  16
 
 static const unsigned int WH_BLUE  = PackRGBA( 150, 172, 192, 235 );
 static const unsigned int WH_LIGHT = PackRGBA( 214, 230, 244, 255 );
@@ -66,10 +68,12 @@ struct whPart_t
 
 static const whPart_t s_whParts[WH_PARTS] =
 {
-	{ { BM_RIFLES, BM_SNIPERS, -1 },    "", "Rifles and snipers",  { "m4a1", NULL },        0, -324,    0, -246, 170, 80 },
-	{ { BM_SMG, BM_SHOTGUNS, BM_MG },   "", "SMG, shotguns, M249", { "ump45", NULL },     246, -160,  243,   -8, 160, 90 },
-	{ { BM_PISTOLS, -1, -1 },           "Cstrike_Pistols", "Pistols",         { "deagle", NULL },      0,  162,    0,  232, 130, 80 },
-	{ { BM_EQUIPMENT, -1, -1 },         "Cstrike_Equipment", "Equipment",       { "sgren", "hegren" }, -246, -160, -243,  -8, 160, 90 },
+	{ { BM_RIFLES, BM_SNIPERS, -1 }, "", "Rifles and snipers",                    { "m4a1", NULL },       0, -322,    0, -244, 170, 80 },
+	{ { BM_SMG, -1, -1 },       "Cstrike_SubMachineGuns", "Submachine guns",       { "ump45", NULL },    202, -232,  218, -120, 150, 84 },
+	{ { BM_SHOTGUNS, -1, -1 },  "Cstrike_Shotguns", "Shotguns",                    { "xm1014", NULL },   202,  232,  218,  120, 150, 84 },
+	{ { BM_MG, -1, -1 },        "Cstrike_MachineGuns", "Machine guns",             { "m249", NULL },       0,  322,    0,  244, 160, 80 },
+	{ { BM_PISTOLS, -1, -1 },   "Cstrike_Pistols", "Pistols",                      { "deagle", NULL },  -202,  232, -218,  120, 130, 80 },
+	{ { BM_EQUIPMENT, -1, -1 }, "Cstrike_Equipment", "Equipment",                  { "sgren", "hegren" }, -202, -232, -218, -120, 150, 84 },
 };
 
 enum
@@ -105,20 +109,32 @@ static void WH_Over( whColor_t &dst, float r, float g, float b, float a )
 	dst.a = out;
 }
 
+// part of the wheel at this point, away = how far from the middle line of the part (radians)
+static int WH_PartAt( float x, float y, float *away )
+{
+	const float turn = atan2f( x, -y ) / WH_SLICE; // clockwise from the top
+	const float part = floorf( turn + 0.5f );
+	if( away ) *away = fabsf( turn - part ) * WH_SLICE;
+	return ( (int)part + WH_PARTS ) % WH_PARTS;
+}
+
 // one point of the wheel, x y from the middle in pixels, s = pixels per unit
-static whColor_t WH_WheelPoint( float x, float y, float s, bool lit )
+// lit = the part that is chosen (only this one is drawn then), -1 = the whole wheel
+static whColor_t WH_WheelPoint( float x, float y, float s, int lit )
 {
 	whColor_t c = { 0, 0, 0, 0 };
 	const float r = sqrtf( x * x + y * y );
-	const float ax = fabsf( x ), ay = fabsf( y );
-	const float side = ( Q_max( ax, ay ) - Q_min( ax, ay )) * 0.70711f - WH_GAP * s; // from the space between two parts
+	float away;
+	const int here = WH_PartAt( x, y, &away );
+	if( lit >= 0 && here != lit ) return c;
+	const float side = r * sinf( WH_SLICE * 0.5f - away ) - WH_GAP * s; // from the space between two parts
 
 	const float part = Q_min( Q_min( WH_FILL_OUT * s - r, r - WH_FILL_IN * s ), side );
 	const float ring = Q_min( Q_min( WH_RING_OUT * s - r, r - WH_RING_IN * s ), side );
 	const float small = Q_min( Q_min( WH_SMALL_OUT * s - r, r - WH_SMALL_IN * s ), side );
 	const float line = Q_max( 1.0f, 1.8f * s );
 
-	if( lit )
+	if( lit >= 0 )
 	{
 		WH_Over( c, 190, 116, 66, 0.62f * WH_Cover( part ));
 		WH_Over( c, 255, 206, 166, 0.95f * WH_Cover( part ) * ( 1.0f - WH_Cover( part - line )));
@@ -138,7 +154,7 @@ static whColor_t WH_WheelPoint( float x, float y, float s, bool lit )
 }
 
 // the left half of the panel
-static whColor_t WH_PanelPoint( float x, float y, float s, bool )
+static whColor_t WH_PanelPoint( float x, float y, float s, int )
 {
 	whColor_t c = { 0, 0, 0, 0 };
 	const float in = WH_PANEL_R * s - sqrtf( x * x + y * y );
@@ -149,7 +165,7 @@ static whColor_t WH_PanelPoint( float x, float y, float s, bool )
 }
 
 // x0 y0 = left top corner from the middle, pixels
-static HIMAGE WH_Make( const char *what, int x0, int y0, int w, int h, float s, bool lit, whColor_t (*point)( float, float, float, bool ))
+static HIMAGE WH_Make( const char *what, int x0, int y0, int w, int h, float s, int lit, whColor_t (*point)( float, float, float, int ))
 {
 	char name[64];
 	snprintf( name, sizeof( name ), "#buywheel_%s_%dx%d.tga", what, w, h );
@@ -282,18 +298,22 @@ void CClientBuyWheel::Layout( void )
 	#undef WH_R
 }
 
-// the square around a part, from its middle point outwards
+// the rectangle around a part, from the middle of the wheel
 bmRect_t CClientBuyWheel::LitRect( int part ) const
 {
-	const int a = U( WH_RING_OUT ) + 2, b = U( WH_RING_OUT * 0.71f ) + 2, in = U( 50 );
-	const bmRect_t top = { -b, -a, b * 2, a - in }, right = { in, -b, a - in, b * 2 }, bottom = { -b, in, b * 2, a - in }, left = { -a, -b, a - in, b * 2 };
-	return part == 0 ? top : part == 1 ? right : part == 2 ? bottom : left;
+	const float out = WH_RING_OUT * m_s, in = WH_SMALL_IN * m_s * 0.8f;
+	float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+	for( int i = 0; i < 6; i++ ) // both sides and the middle line, outside and inside
+	{
+		const float turn = ( part + ( i % 3 - 1 ) * 0.5f ) * WH_SLICE, r = i < 3 ? out : in;
+		const float x = sinf( turn ) * r, y = -cosf( turn ) * r;
+		x0 = Q_min( x0, x ); x1 = Q_max( x1, x );
+		y0 = Q_min( y0, y ); y1 = Q_max( y1, y );
+	}
+	const int left = (int)floorf( x0 ) - 2, top = (int)floorf( y0 ) - 2;
+	const bmRect_t rect = { left, top, (int)ceilf( x1 ) + 2 - left, (int)ceilf( y1 ) + 2 - top };
+	return rect;
 }
-
-// the lit pictures may only hold their own part
-static whColor_t WH_LitPoint( float x, float y, float s, bool ) { return WH_WheelPoint( x, y, s, true ); }
-static whColor_t WH_LitUpDown( float x, float y, float s, bool ) { const whColor_t no = { 0, 0, 0, 0 }; return fabsf( y ) > fabsf( x ) ? WH_LitPoint( x, y, s, true ) : no; }
-static whColor_t WH_LitSides( float x, float y, float s, bool ) { const whColor_t no = { 0, 0, 0, 0 }; return fabsf( x ) > fabsf( y ) ? WH_LitPoint( x, y, s, true ) : no; }
 
 void CClientBuyWheel::VidInit()
 {
@@ -314,14 +334,14 @@ void CClientBuyWheel::VidInit()
 	if( m_iBuiltW != ScreenWidth || m_iBuiltH != ScreenHeight )
 	{
 		const int r = U( WH_RING_OUT ) + 2, pr = U( WH_PANEL_R );
-		m_hWheel = WH_Make( "wheel", -r, -r, r * 2, r * 2, m_s, false, WH_WheelPoint );
-		m_hPanel = WH_Make( "panel", -pr, -pr, pr, pr * 2, m_s, false, WH_PanelPoint );
+		m_hWheel = WH_Make( "wheel", -r, -r, r * 2, r * 2, m_s, -1, WH_WheelPoint );
+		m_hPanel = WH_Make( "panel", -pr, -pr, pr, pr * 2, m_s, -1, WH_PanelPoint );
 		for( int p = 0; p < WH_PARTS; p++ )
 		{
 			char name[16];
 			snprintf( name, sizeof( name ), "lit%d", p );
 			const bmRect_t q = LitRect( p );
-			m_hLit[p] = WH_Make( name, q.x, q.y, q.w, q.h, m_s, true, ( p & 1 ) ? WH_LitSides : WH_LitUpDown );
+			m_hLit[p] = WH_Make( name, q.x, q.y, q.w, q.h, m_s, p, WH_WheelPoint );
 		}
 		m_iBuiltW = ScreenWidth;
 		m_iBuiltH = ScreenHeight;
@@ -345,7 +365,7 @@ void CClientBuyWheel::FillRows( void )
 	{
 		for( int c = 0; c < 3; c++ )
 		{
-			for( int w = 0; w < BM_NUM_WEAPONS && m_iNumRows < WH_MAX_ROWS; w++ )
+			for( int w = 0; w < g_bmNumWeapons && m_iNumRows < WH_MAX_ROWS; w++ )
 				if( s_bmWeapons[w].cat == s_whParts[m_iPart].cats[c] && CanUse( w ))
 					m_iRow[m_iNumRows++] = w;
 		}
@@ -361,7 +381,7 @@ void CClientBuyWheel::FillRows( void )
 
 	for( int pass = 0; pass < 3; pass++ )
 	{
-		for( int w = 0; w < BM_NUM_WEAPONS && m_iNumRows < WH_MAX_ROWS; w++ )
+		for( int w = 0; w < g_bmNumWeapons && m_iNumRows < WH_MAX_ROWS; w++ )
 		{
 			const bmWeapon_t &wp = s_bmWeapons[w];
 			if( pass != ( wp.cat == BM_PISTOLS ? 1 : wp.cat == BM_EQUIPMENT ? 2 : 0 ))
@@ -391,10 +411,7 @@ int CClientBuyWheel::HitTest( void ) const
 	const float x = uiStatic.cursorX - m_cx, y = uiStatic.cursorY - m_cy, r = sqrtf( x * x + y * y );
 	if( r <= WH_SMALL_OUT * m_s ) return WHH_MIDDLE;
 	if( r <= WH_RING_OUT * m_s )
-	{
-		if( fabsf( x ) > fabsf( y )) return WHH_PART + ( x > 0 ? 1 : 3 );
-		return WHH_PART + ( y > 0 ? 2 : 0 );
-	}
+		return WHH_PART + WH_PartAt( x, y, NULL );
 
 	if( m_iPart >= 0 )
 	{
@@ -558,7 +575,7 @@ void CClientBuyWheel::DrawPart( int p )
 	const int count = part.pics[1] ? 2 : 1;
 	for( int i = 0; i < count; i++ )
 	{
-		for( int w = 0; w < BM_NUM_WEAPONS; w++ )
+		for( int w = 0; w < g_bmNumWeapons; w++ )
 		{
 			if( strcmp( s_bmWeapons[w].command, part.pics[i] ))
 				continue;
@@ -724,5 +741,6 @@ void CClientBuyWheel::Draw()
 void BM_OpenWheel( int team, int cat )
 {
 	static CClientBuyWheel menu;
+	BM_LoadPlugins(); // [sungmua] guns of AMXX plugins
 	menu.Open( team, cat );
 }

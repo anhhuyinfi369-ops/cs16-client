@@ -42,10 +42,13 @@ struct bmWeapon_t
 	int price;
 	int id;              // WEAPON_* of the server (bit of the carried weapons), 0 = none
 	bool teamOnly;       // the other team can never buy it (defuse kit, shield)
+	bool plugin;         // gun of an AMXX plugin, comes with its own ammo
 };
 
-#define BM_NUM_WEAPONS 32
-extern const bmWeapon_t s_bmWeapons[BM_NUM_WEAPONS]; // BuyMenu.cpp
+#define BM_NUM_BASE 32       // guns and equipment of the game
+#define BM_MAX_PLUGINS 48    // [sungmua] guns of AMXX plugins, addons/amxmodx/configs/plugins-sungmua.ini
+extern bmWeapon_t s_bmWeapons[BM_NUM_BASE + BM_MAX_PLUGINS]; // BuyMenu.cpp
+extern int g_bmNumWeapons;   // how many of them are used now
 
 struct bmRect_t { int x, y, w, h; };
 
@@ -80,6 +83,7 @@ static inline bool BM_In( const bmRect_t &r ) { return UI_CursorInRect( r.x, r.y
 
 const char *BM_Localized( const char *key, const char *fallback, char *out, size_t size );
 int BM_Money( void );
+void BM_LoadPlugins( void );                  // reads plugins-sungmua.ini again, before a menu is opened
 void BM_SendBuy( int w );                     // buy command (and the ammo when "Auto buy ammo" is on)
 HIMAGE BM_Picture( int w );                   // gfx/vgui/<image>.tga, NULL when missing
 void BM_DrawPicture( int w, const bmRect_t &r, unsigned int color, bool right ); // keeps the shape
